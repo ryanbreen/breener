@@ -76,6 +76,8 @@ pub struct Page {
     body: Body,
     kind: String,
     charset: Option<String>,
+    /// The encoding of the page, which its sheets have too when nothing else is said of them.
+    encoding: Option<Encoding>,
     fonts: Fonts,
     requests: HashMap<u32, Request>,
     last: u32,
@@ -115,6 +117,7 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
         body: Body::Unread(Vec::new()),
         kind: String::new(),
         charset: None,
+        encoding: None,
         fonts,
         requests: HashMap::new(),
         last: 0,
@@ -336,6 +339,7 @@ impl Page {
         }
         if is_xml(&self.kind) {
             let encoding = if bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0xff, 0xfe]) || self.charset.is_some() { encoding } else { xml_encoding(&bytes) };
+            self.encoding = Some(encoding);
             let text = Decoder::new(encoding).decode(&bytes, true);
             let (doc, bad) = breener_html::xml::parse(&text);
             let is_known = doc.html().and_then(|h| doc.el(h)).is_some_and(|e| matches!(e.name, a::HTML | a::SVG));
@@ -348,6 +352,7 @@ impl Page {
         if !is_page {
             parser.feed("<!doctype html><meta name=color-scheme content='light dark'><style>pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><plaintext>");
         }
+        self.encoding = Some(encoding);
         let mut decoder = Decoder::new(encoding);
         parser.feed(&decoder.decode(&bytes, false));
         self.body = Body::Reading(Box::new(parser), Box::new(decoder));
@@ -401,8 +406,7 @@ impl Page {
                 let strict = !matches!(&self.body, Body::Done(d) if d.quirks == Quirks::Yes) && !matches!(&self.body, Body::Reading(p, _) if p.document().quirks == Quirks::Yes);
                 let kind = r.kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
                 let loaded = if good && (kind == "text/css" || kind.is_empty() || !strict && kind != "text/html") {
-                    let encoding = Encoding::sniff(&r.bytes, charset_of(&r.kind).as_deref());
-                    let encoding = if r.bytes.is_ascii() { Encoding::Utf8 } else if charset_of(&r.kind).is_none() && std::str::from_utf8(&r.bytes).is_ok() { Encoding::Utf8 } else { encoding };
+                    let encoding = Encoding::of_sheet(&r.bytes, charset_of(&r.kind).as_deref(), self.encoding);
                     let text = Decoder::new(encoding).decode(&r.bytes, true);
                     let base = r.url.clone();
                     Loaded::Here(Rc::new(breener_css::parse(&text, &|u| base.join(u).map_or_else(String::new, |u| u.to_string()))))

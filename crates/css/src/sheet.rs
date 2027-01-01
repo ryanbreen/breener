@@ -259,7 +259,8 @@ impl Builder<'_> {
                         }
                         n = end + 1;
                     }
-                    self.imports_done |= !matches!(&**name, "import" | "charset" | "layer");
+                    // A rule that nobody knows is as if it were not there.
+                    self.imports_done |= matches!(&**name, "media" | "supports" | "font-face" | "namespace" | "page" | "keyframes" | "counter-style" | "container" | "property" | "scope") || &**name == "layer" && t.get(end) == Some(&Token::Open('{'));
                 }
                 _ => {
                     self.imports_done = true;

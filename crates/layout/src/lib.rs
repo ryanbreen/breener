@@ -113,6 +113,22 @@ struct Placed {
     y: f32,
     /// The width that it would have there, for text from the right.
     w: f32,
+    /// How it would stand in a flex or grid box, if it were alone there.
+    alone: Option<Rc<Alone>>,
+}
+impl Placed {
+    fn new(id: BoxId, x: f32, y: f32, w: f32) -> Self {
+        Self { id, x, y, w, alone: None }
+    }
+}
+/// A box without others in a flex or grid box.
+#[derive(Debug)]
+struct Alone {
+    /// The height of the room, and how it stands in it, across and down.
+    h: f32,
+    sides: [flex::Side; 2],
+    /// The lines of this grid that it is placed by: left, right, upper, and lower.
+    lines: Option<(BoxId, [Option<f32>; 4])>,
 }
 type Out = Vec<Placed>;
 fn shift(out: &mut Out, from: usize, x: f32, y: f32) {
@@ -499,8 +515,7 @@ impl<'a> Layout<'a> {
             Display::Grid | Display::InlineGrid => self.grid(id, inner_w, inner_h, &mut *out),
             _ if s.column_count.is_some() || s.column_width.is_some() => self.columns(id, inner_w, inner_h, out),
             _ => {
-                let floor = Self::outer(s, s.min_height.of(space.h), ay).unwrap_or(0.0);
-                let open_below = height.is_none() && floor <= 0.0 && border[2] == 0.0 && padding[2] == 0.0;
+                let open_below = height.is_none() && border[2] == 0.0 && padding[2] == 0.0;
                 match around.filter(|_| !self.apart(id)) {
                     Some((floats, at)) => {
                         let open_above = border[0] == 0.0 && padding[0] == 0.0;
@@ -535,6 +550,10 @@ impl<'a> Layout<'a> {
             Some(h) => h,
             None => self.clamp_height(id, natural, space, ay),
         };
+        if frag.h != natural {
+            // A margin at the end of the content ends in a box that is taller or lower than that.
+            left = below;
+        }
         frag.children = inside.children;
         // What is left of a height can go above the content.
         let free = frag.h - ay - inside.h;
@@ -631,8 +650,18 @@ impl<'a> Layout<'a> {
         // One that is placed can hold others that are placed by the same box.
         while !waiting.is_empty() {
             let mut next = Out::new();
-            for p in waiting {
+            for mut p in waiting {
                 let from = next.len();
+                let mut area = area;
+                // In a grid that places it, the lines that it names are the edges of its area.
+                if let Some((_, [l, r, t, b])) = p.alone.as_ref().and_then(|a| a.lines).filter(|l| l.0 == frag.id) {
+                    let (x, y) = (frag.border[3] + frag.padding[3], frag.border[0] + frag.padding[0]);
+                    let (x0, y0) = (l.map_or(area.0, |l| x + l), t.map_or(area.1, |t| y + t));
+                    let (x1, y1) = (r.map_or(area.0 + area.2, |r| x + r), b.map_or(area.1 + area.3, |b| y + b));
+                    area = (x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0));
+                    (p.x, p.y, p.w) = (area.0, area.1, area.2);
+                    p.alone = p.alone.map(|a| Rc::new(Alone { h: area.3, sides: a.sides, lines: None }));
+                }
                 let own = self.place(&p, area, &mut next);
                 shift(&mut next, from, own.x, own.y);
                 frag.children.push(own);
@@ -695,8 +724,13 @@ impl<'a> Layout<'a> {
             (None, None) => flow,
         };
         let flow_x = if rtl { p.x + p.w - frag.w - zero(margin(1)) } else { p.x + zero(margin(3)) } - ox;
-        frag.x = ox + solve(left, right, margin(3), margin(1), frag.w, w, flow_x, rtl, true);
-        frag.y = oy + solve(top, bottom, margin(0), margin(2), frag.h, h, p.y + zero(margin(0)) - oy, false, false);
+        let mut flow = (flow_x, p.y + zero(margin(0)) - oy);
+        if let Some(a) = &p.alone {
+            let free = (p.w - frag.w - zero(margin(1)) - zero(margin(3)), a.h - frag.h - zero(margin(0)) - zero(margin(2)));
+            flow = (p.x + a.sides[0].start(free.0) + zero(margin(3)) - ox, p.y + a.sides[1].start(free.1) + zero(margin(0)) - oy);
+        }
+        frag.x = ox + solve(left, right, margin(3), margin(1), frag.w, w, flow.0, rtl, true);
+        frag.y = oy + solve(top, bottom, margin(0), margin(2), frag.h, h, flow.1, false, false);
         frag
     }
 

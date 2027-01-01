@@ -379,6 +379,7 @@ impl Layout<'_> {
     }
 
     pub(crate) fn grid(&self, id: BoxId, w: f32, h: Option<f32>, out: &mut Out) -> Inside {
+        let grid_id = id;
         let s = self.style(id);
         let (ids, placed) = self.items(id);
         let (gap_y, gap_x) = (s.row_gap.of(Some(h.unwrap_or(0.0))).unwrap_or(0.0), s.column_gap.of(Some(w)).unwrap_or(0.0));
@@ -459,7 +460,33 @@ impl Layout<'_> {
             inside.last = f.last.map(|b| b + f.y).or(inside.last);
             inside.children.push(f);
         }
-        out.extend(placed.into_iter().map(|id| self.placed_in(id, s, w, whole)));
+        // A line counts from the first track that the page names, and one that does not exist is none.
+        let edge = |axis: &Axis, starts: &[f32], sizes: &[f32], line: Option<i32>, end: bool| {
+            let n = usize::try_from(line? + axis.before as i32).ok()?;
+            let (before, after) = (n.checked_sub(1).filter(|n| *n < starts.len()), Some(n).filter(|n| *n < starts.len()));
+            let n = if end { before.or(after)? } else { after.or(before)? };
+            let low = (if end { before } else { after }).is_some() != end;
+            Some((starts[n], sizes[n], low))
+        };
+        for id in placed {
+            let l = &self.style(id).grid_lines;
+            let of = |axis: &Axis, starts: &[f32], sizes: &[f32], a: &GridLine, b: &GridLine, rtl: bool| {
+                let known = |l: &GridLine| matches!(l, GridLine::At(..));
+                if !known(a) && !known(b) {
+                    return (None, None);
+                }
+                let (first, n) = Self::ask(axis, a, b);
+                let spans = |l: &GridLine| matches!(l, GridLine::Span(..));
+                let first_line = first.filter(|_| known(a) || spans(a));
+                let last_line = first.map(|f| f + n).filter(|_| known(b) || spans(b));
+                let at = |e: Option<(f32, f32, bool)>| e.map(|(x, w, low)| if low != rtl { x } else { x + w });
+                let (x, y) = (at(edge(axis, starts, sizes, first_line, false)), at(edge(axis, starts, sizes, last_line, true)));
+                if rtl { (y, x) } else { (x, y) }
+            };
+            let (left, right) = of(&columns, &lefts, &widths, &l[1], &l[3], s.is_rtl());
+            let (top, bottom) = of(&rows, &tops, &heights, &l[0], &l[2], false);
+            out.push(self.placed_in(id, s, w, whole, Some((grid_id, [left, right, top, bottom]))));
+        }
         inside.h = sum;
         inside
     }

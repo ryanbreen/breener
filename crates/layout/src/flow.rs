@@ -198,7 +198,7 @@ impl Layout<'_> {
             };
             let s = self.style(b);
             if s.is_placed() {
-                out.push(Placed { id: b, x: 0.0, y: here, w });
+                out.push(Placed::new(b, 0.0, here, w));
                 continue;
             }
             if s.float != Float::None {

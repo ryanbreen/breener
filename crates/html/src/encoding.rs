@@ -71,6 +71,22 @@ impl Encoding {
         })
     }
 
+    /// The encoding of a style sheet (CSS Syntax, section 3.2): by its first bytes, by what came with it, by its own first
+    /// rule, and by what the page says of it.
+    pub fn of_sheet(bytes: &[u8], charset: Option<&str>, page: Option<Self>) -> Self {
+        if let [0xef, 0xbb, 0xbf, ..] | [0xfe, 0xff, ..] | [0xff, 0xfe, ..] = bytes {
+            return Self::sniff(bytes, None);
+        }
+        let own = || {
+            let rest = bytes.strip_prefix(b"@charset \"")?;
+            let end = rest.iter().take(100).position(|b| *b == b'"')?;
+            let name = std::str::from_utf8(&rest[..end]).ok().filter(|_| rest.get(end + 1) == Some(&b';'))?;
+            // Whoever can read these bytes one by one does not read UTF-16.
+            Self::of(name).map(|e| if matches!(e, Self::Utf16Be | Self::Utf16Le) { Self::Utf8 } else { e })
+        };
+        charset.and_then(Self::of).or_else(own).or(page).unwrap_or(Self::Utf8)
+    }
+
     /// The encoding of a page by its first bytes, by what came with it, and by what it says itself.
     pub fn sniff(bytes: &[u8], charset: Option<&str>) -> Self {
         match bytes {

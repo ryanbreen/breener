@@ -762,7 +762,7 @@ impl Layout<'_> {
         }
         if !any {
             // What is placed elsewhere still needs to know where it was.
-            let own: Out = bits.iter().filter(|b| b.what == What::Placed).map(|b| Placed { id: b.id, x: left, y: 0.0, w: room }).collect();
+            let own: Out = bits.iter().filter(|b| b.what == What::Placed).map(|b| if self.style(b.id).in_line { Placed::new(b.id, left, 0.0, room) } else { Placed::new(b.id, 0.0, 0.0, w) }).collect();
             if own.is_empty() {
                 return None;
             }
@@ -951,7 +951,7 @@ impl Layout<'_> {
             g.base = if g.top > g.bottom { 0.0 } else if g.at_top { -g.top } else { high - g.bottom };
         }
 
-        let drawn = Drawn { layout: self, shaped, leaves: &leaves, nodes: &nodes, groups: &groups, tops: &tops, atoms, size: (w, h), stretched, place: &place };
+        let drawn = Drawn { layout: self, shaped, leaves: &leaves, nodes: &nodes, groups: &groups, tops: &tops, atoms, size: (w, h), stretched, place: &place, at: (left, high) };
         let (children, mut own) = drawn.kids(0, (0.0, 0.0));
         let mut frag = Frag::new(block, Piece::Line);
         (frag.x, frag.w, frag.h) = (left, room, high);
@@ -1030,6 +1030,8 @@ struct Drawn<'a, 'b> {
     size: (f32, Option<f32>),
     stretched: bool,
     place: &'a dyn Fn((usize, f32)) -> f32,
+    /// How far the line is from the edge of the block, and how high it is.
+    at: (f32, f32),
 }
 impl Drawn<'_, '_> {
     /// What is in a node, from CORNER.
@@ -1041,7 +1043,9 @@ impl Drawn<'_, '_> {
         let style = self.layout.style(node.id);
         for k in &node.kids {
             match *k {
-                Kid::Placed(id, leaf, lead) => out.push(Placed { id, x: (self.place)((leaf, lead)) - corner.0, y: -corner.1, w: self.size.0 }),
+                // A block would begin at the edge, below what is before it in the line.
+                Kid::Placed(id, leaf, _) if !self.layout.style(id).in_line => out.push(Placed::new(id, -self.at.0 - corner.0, if leaf > 0 { self.at.1 } else { 0.0 } - corner.1, self.size.0)),
+                Kid::Placed(id, leaf, lead) => out.push(Placed::new(id, (self.place)((leaf, lead)) - corner.0, -corner.1, self.size.0)),
                 Kid::Node(k) => {
                     let (f, own) = self.node(k, corner);
                     frags.push(f);

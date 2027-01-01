@@ -723,6 +723,7 @@ fn adjust(s: &mut Style, container: Display, root: bool) {
     }
     let item = matches!(container, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
     if s.display != Display::None && s.display != Display::Contents && (root || item || s.is_placed() || s.float != Float::None) {
+        s.in_line = s.display.is_inline();
         s.display = s.display.blockified();
     }
     if root && s.display == Display::Contents {
@@ -730,6 +731,10 @@ fn adjust(s: &mut Style, container: Display, root: bool) {
     }
     if item && !s.is_placed() {
         s.float = Float::None;
+    }
+    // Only what is placed, and what is in a flex or grid box, has a place in front or behind.
+    if s.position == Position::Static && !item {
+        s.z_index = None;
     }
     // One side cannot stay open when the other is cut.
     let open = |o: Overflow| matches!(o, Overflow::Visible | Overflow::Clip);

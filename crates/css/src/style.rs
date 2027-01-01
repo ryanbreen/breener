@@ -523,6 +523,8 @@ pub struct Style {
     pub fill: Color,
 
     pub display: Display,
+    /// Whether it would stand in a line, if it were not placed or floating.
+    pub in_line: bool,
     pub position: Position,
     pub float: Float,
     pub clear: Clear,
@@ -695,6 +697,7 @@ impl Style {
             dark_scheme: (false, false),
             underline_offset: None,
             fill: Color::Is(Rgba::BLACK),
+            in_line: false,
             display: Display::Inline,
             position: Position::Static,
             float: Float::None,

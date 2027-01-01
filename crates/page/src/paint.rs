@@ -159,7 +159,7 @@ pub fn size(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
 
 fn is_context(s: &Style) -> bool {
     s.opacity < 1.0 || !s.transform.is_empty() || s.translate.is_some() || s.isolation == Isolation::Isolate || matches!(s.position, Position::Fixed | Position::Sticky)
-        || s.z_index.is_some() && s.position != Position::Static
+        || s.z_index.is_some()
 }
 
 impl<'a> Painter<'a> {
@@ -316,6 +316,9 @@ impl<'a> Painter<'a> {
                 let below = later.iter().position(|l| l.z >= 0).unwrap_or(later.len());
                 later[..below].iter().for_each(|l| p.late(l));
                 p.walk(f, x, y, Phase::Blocks, &env);
+                if matches!(s.display, Display::Table | Display::InlineTable) {
+                    p.cell_edges(f, x, y, env.fade);
+                }
                 p.walk(f, x, y, Phase::Floats, &env);
                 p.walk(f, x, y, Phase::Lines, &env);
                 later[below..].iter().for_each(|l| p.late(l));
@@ -404,8 +407,16 @@ impl<'a> Painter<'a> {
     }
 
     fn walk(&mut self, f: &Frag, x: f32, y: f32, phase: Phase, env: &Env) {
+        // What is in a flex or grid box is drawn as one, like a box in a line.
+        let whole = matches!(f.piece, Piece::Box) && matches!(self.style(f.id).display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
         for c in &f.children {
             if self.is_apart(c) {
+                continue;
+            }
+            if whole {
+                if phase == Phase::Lines {
+                    self.one(c, x, y, env, false);
+                }
                 continue;
             }
             match &c.piece {
@@ -488,10 +499,6 @@ impl<'a> Painter<'a> {
                 self.line(c, x, y, &env);
             } else {
                 self.one(c, x, y, env, false);
-                if matches!(self.style(c.id).display, Display::Table | Display::InlineTable) {
-                    let (cx, cy) = self.corner(c, x, y);
-                    self.cell_edges(c, cx, cy, env.fade);
-                }
             }
         }
     }

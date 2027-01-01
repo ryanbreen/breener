@@ -40,7 +40,7 @@ def fetch(name, pin):
         if stand_in.is_symlink():
             stand_in.unlink()
             git(folder, 'checkout-index', '--all', '--quiet')
-            git(folder, 'update-index', '--refresh', '--quiet')
+            git(folder, 'update-index', '-q', '--refresh')
         # A tree that was never checked out has nothing to lose, and looks as if all of it was deleted.
         if (folder / 'README.md').exists() and git(folder, 'status', '--porcelain', '--untracked-files=no'):
             sys.exit(f'deps: {folder} has changes of its own. Commit them where they belong first')
@@ -48,7 +48,7 @@ def fetch(name, pin):
             git(folder, 'switch', '--quiet', '--detach', pin['commit']) if (folder / 'README.md').exists() else \
                 git(folder, 'checkout', '--quiet', '--force', '--detach', pin['commit'])
     except subprocess.CalledProcessError:
-        sys.exit(f"deps: {name} has no commit {pin['commit']}")
+        sys.exit(f"deps: {name} cannot be put at {pin['commit']}, for the reason above")
     return folder
 
 

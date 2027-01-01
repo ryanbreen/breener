@@ -481,7 +481,7 @@ impl Layout<'_> {
             }
         }
         inside.children.extend(group);
-        out.extend(t.placed.iter().map(|b| Placed { id: *b, x: 0.0, y: 0.0, w }));
+        out.extend(t.placed.iter().map(|b| Placed::new(*b, 0.0, 0.0, w)));
         inside.h = bottom;
         inside.last = inside.base;
         inside.w = (whole > w + 0.01).then_some(whole);

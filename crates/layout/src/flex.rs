@@ -1,10 +1,11 @@
 //! Boxes side by side that share out the room: CSS Flexible Box Layout, section 9.
 
 use crate::tree::{BoxId, Kind};
-use crate::{Frag, Inside, Layout, Out, Placed, Space};
+use crate::{Alone, Frag, Inside, Layout, Out, Placed, Space};
 use breener_css::style::*;
 use breener_css::{Len, Style};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 struct Item {
     id: BoxId,
@@ -43,6 +44,38 @@ pub(crate) fn spread(place: Place, free: f32, n: usize, back: bool) -> (f32, f32
         Place::Evenly if free > 0.0 => (free / (count + 1.0), free / (count + 1.0)),
 
         _ => (0.0, 0.0),
+    }
+}
+
+/// How a box that is alone stands in one direction.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Side {
+    place: Place,
+    /// Whether it is the direction in which the boxes of a flex box follow each other.
+    main: bool,
+    /// Whether the start is at the right or the lower end, and whether the box itself thinks so.
+    far: bool,
+    own_far: bool,
+    turned: bool,
+}
+impl Side {
+    pub fn start(self, free: f32) -> f32 {
+        if self.main {
+let x = spread(self.place, free, 1, self.far).0;
+            return if self.far { free - x } else { x };
+        }
+        let at_end = match self.place.with(free) {
+            Place::Center => return free / 2.0,
+            Place::End | Place::LastBaseline => !self.far,
+            Place::SelfEnd => !self.own_far,
+            Place::SelfStart => self.own_far,
+            Place::FlexEnd => self.far == self.turned,
+            Place::FlexStart | Place::Stretch => self.far != self.turned,
+            Place::Left => false,
+            Place::Right => true,
+            _ => self.far,
+        };
+        if at_end { free } else { 0.0 }
     }
 }
 
@@ -340,25 +373,28 @@ impl Layout<'_> {
             inside.last = i.frag.last.map(|b| b + i.frag.y).or(inside.last);
             inside.children.push(i.frag);
         }
-        out.extend(placed.into_iter().map(|id| self.placed_in(id, s, w, if row { across } else { along })));
+        out.extend(placed.into_iter().map(|id| self.placed_in(id, s, w, if row { across } else { along }, None)));
         inside.h = if row { across } else { along };
         inside
     }
 
     /// Where a box that is placed elsewhere would stand if it were alone in a flex or grid box.
-    pub(crate) fn placed_in(&self, id: BoxId, parent: &Style, w: f32, h: f32) -> Placed {
+    pub(crate) fn placed_in(&self, id: BoxId, parent: &Style, w: f32, h: f32, lines: Option<(BoxId, [Option<f32>; 4])>) -> Placed {
         let own = self.style(id);
-        let row = !matches!(parent.flex_direction, FlexDirection::Column | FlexDirection::ColumnReverse);
-        let (along, across) = (parent.justify_content, Self::place_of(own, parent, true));
-        let (x, y) = if row { (along, across) } else { (across, along) };
-        let mut p = Placed { id, x: 0.0, y: 0.0, w };
-        if x == Place::Center && own.inset[1].is_auto() && own.inset[3].is_auto() {
-            p.x = ((w - self.widths(id).1) / 2.0).max(0.0);
-        }
-        if y == Place::Center && own.inset[0].is_auto() && own.inset[2].is_auto() {
-            p.y = (h - own.height.of(None).unwrap_or(0.0)) / 2.0;
-        }
-        p
+        let across = Self::place_of(own, parent, true);
+        let grid = matches!(parent.display, Display::Grid | Display::InlineGrid);
+        let row = matches!(parent.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
+        let reverse = matches!(parent.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
+        let turned = !grid && parent.flex_wrap == FlexWrap::WrapReverse;
+        let side = |place, main, far, own_far| Side { place, main, far, own_far, turned };
+        let sides = if grid {
+            [side(Self::place_of(own, parent, false), false, parent.is_rtl(), own.is_rtl()), side(across, false, false, false)]
+        } else if row {
+            [side(parent.justify_content, true, reverse != parent.is_rtl(), false), side(across, false, false, false)]
+        } else {
+            [side(across, false, parent.is_rtl(), own.is_rtl()), side(parent.justify_content, true, reverse, false)]
+        };
+        Placed { alone: Some(Rc::new(Alone { h, sides, lines })), ..Placed::new(id, 0.0, 0.0, w) }
     }
 
     /// The room of a box in a column: as wide as the column, or as what is in it.
