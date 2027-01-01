@@ -335,6 +335,11 @@ impl Cascade {
                 key.push('\0');
                 key += s;
             }
+            // What a form asks with is never cut by the end of a line.
+            let asks = [a::INPUT, a::BUTTON, a::SELECT, a::TEXTAREA, a::METER, a::PROGRESS].iter().any(|n| e.is(*n));
+            if asks {
+                key.push('\u{1}');
+            }
             let has_attr = matched.iter().any(|&n| self.entries[n as usize].selector().pseudo.is_some());
             let key = (Rc::as_ptr(&above), container, matched.clone(), key);
             let computed = match cache.get(&key) {
@@ -346,6 +351,9 @@ impl Cascade {
                     let root = id == html;
                     let mut style = self.compute(&above, &plain, &hinted, own.as_deref(), if root { None } else { Some(rem) }, measure);
                     adjust(&mut style, container, root);
+                    if asks && style.display == Display::Inline {
+                        style.display = Display::InlineBlock;
+                    }
                     // The window has what the root says of its overflow, or else what the body says.
                     if root {
                         whole_open = style.overflow == [Overflow::Visible; 2];

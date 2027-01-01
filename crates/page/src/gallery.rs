@@ -40,6 +40,7 @@ struct Slot {
     /// Where it is highest on the page.
     y: f32,
     used: bool,
+    always: bool,
     sent: bool,
 }
 
@@ -104,8 +105,8 @@ impl Pictures {
         let files = &self.files;
         self.slots.retain(|_, s| {
             let tall = s.size.1 as f32;
-            let is_near = s.used && s.y < bottom && s.y + tall > top;
-            let is_far = !s.used || s.y > bottom + high || s.y + tall < top - high;
+            let is_near = s.used && (s.always || s.y < bottom && s.y + tall > top);
+            let is_far = !s.used || !s.always && (s.y > bottom + high || s.y + tall < top - high);
             if is_near && !s.sent {
                 if let Some(image) = make(files, &s.art, s.size, doc, fonts) {
                     send(s.id, Some(image));
@@ -155,7 +156,9 @@ impl Gallery for Pictures {
             _ => None,
         }
     }
-    fn number(&mut self, art: &Art, size: (u32, u32), y: f32) -> Option<u32> {
+    fn number(&mut self, art: &Art, size: (u32, u32), y: Option<f32>) -> Option<u32> {
+        let always = y.is_none();
+        let y = y.unwrap_or(self.near.0);
         let key = self.key(art, y)?;
         if size.0 == 0 || size.1 == 0 {
             return None;
@@ -163,9 +166,10 @@ impl Gallery for Pictures {
         let last = &mut self.last;
         let slot = self.slots.entry((key, size)).or_insert_with(|| {
             *last += 1;
-            Slot { id: *last, art: art.clone(), size, y, used: false, sent: false }
+            Slot { id: *last, art: art.clone(), size, y, used: false, always: false, sent: false }
         });
         slot.y = if slot.used { slot.y.min(y) } else { y };
+        slot.always = always || slot.used && slot.always;
         slot.used = true;
         // One that is drawn in several places is always near.
         if slot.used && (slot.y - y).abs() > 1.0 {

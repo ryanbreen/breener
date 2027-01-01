@@ -29,8 +29,9 @@ pub enum Art {
 /// Who has the pictures. Sizes are in pixels of the screen, and places in those of CSS.
 pub trait Gallery {
     fn natural(&self, url: &str) -> Option<Natural>;
-    /// The number of a picture in this size. None if it is not there yet or never will be.
-    fn number(&mut self, art: &Art, size: (u32, u32), y: f32) -> Option<u32>;
+    /// The number of a picture in this size, which is so far down the page or always to be seen. None if it is not
+    /// there yet or never will be.
+    fn number(&mut self, art: &Art, size: (u32, u32), y: Option<f32>) -> Option<u32>;
 }
 
 #[derive(Clone)]
@@ -86,6 +87,8 @@ pub struct Painter<'a> {
     scrollers: u32,
     /// The boxes with round corners that cut off what is drawn now.
     round: Vec<(Rect, [f32; 4])>,
+    /// In how many parts that do not scroll away with the page this is.
+    staying: u32,
     /// What the pictures of a background are drawn in, if they are a mask.
     tint: Option<Rgba>,
 }
@@ -96,7 +99,7 @@ fn rgba(c: Rgba, fade: f32) -> Color {
 
 /// Everything there is to draw, and the color behind all of it.
 pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a mut dyn Gallery, scale: f32, dark: bool, root: &Frag, resolve: &'a dyn Fn(&str) -> String) -> (Vec<Item>, Vec<Arc<str>>, Color) {
-    let mut p = Painter { tree, doc, fonts, art, scale, items: Vec::new(), links: Vec::new(), resolve, numbers: HashMap::new(), presses: HashMap::new(), root_look: None, scrollers: 0, round: Vec::new(), tint: None };
+    let mut p = Painter { tree, doc, fonts, art, scale, items: Vec::new(), links: Vec::new(), resolve, numbers: HashMap::new(), presses: HashMap::new(), root_look: None, scrollers: 0, round: Vec::new(), staying: 0, tint: None };
     let first = |f: &Frag, name| f.children.iter().find(|c| tree[c.id].node.is_some_and(|n| doc.is(n, name))).cloned();
     let seen = |id: BoxId| {
         let s = &tree[id].style;
@@ -133,7 +136,7 @@ fn meets(a: Rect, b: Rect, soft: f32) -> bool {
 }
 /// How far what can be seen of the boxes of a fragment goes to the right and down.
 pub fn size(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
-    let (x, y) = (x + f.x + f.shift.0, y + f.y + f.shift.1);
+    let (x, y) = corner(tree, f, x, y);
     let s = &tree[f.id].style;
     if s.position == Position::Fixed {
         return (0.0, 0.0);
@@ -157,6 +160,25 @@ pub fn size(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
         far.1 = high;
     }
     far
+}
+
+/// The place of a fragment inside one at X and Y, with all that moves it.
+fn corner(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
+    let (mut x, mut y) = (x + f.x + f.shift.0, y + f.y + f.shift.1);
+    if matches!(f.piece, Piece::Box) {
+        let s = &tree[f.id].style;
+        if let Some((a, b)) = &s.translate {
+            (x, y) = (x + a.or_zero(f.w), y + b.or_zero(f.h));
+        }
+        for t in s.transform.iter() {
+            match t {
+                Transform::Move(a, b) => (x, y) = (x + a.or_zero(f.w), y + b.or_zero(f.h)),
+                Transform::Matrix(m) => (x, y) = (x + m[4], y + m[5]),
+                _ => {}
+            }
+        }
+    }
+    (x, y)
 }
 
 fn is_context(s: &Style) -> bool {
@@ -212,23 +234,8 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// The place of a fragment inside one at X and Y, with all that moves it.
     fn corner(&self, f: &Frag, x: f32, y: f32) -> (f32, f32) {
-        let (mut x, mut y) = (x + f.x + f.shift.0, y + f.y + f.shift.1);
-        if matches!(f.piece, Piece::Box) {
-            let s = self.style(f.id);
-            if let Some((a, b)) = &s.translate {
-                (x, y) = (x + a.or_zero(f.w), y + b.or_zero(f.h));
-            }
-            for t in s.transform.iter() {
-                match t {
-                    Transform::Move(a, b) => (x, y) = (x + a.or_zero(f.w), y + b.or_zero(f.h)),
-                    Transform::Matrix(m) => (x, y) = (x + m[4], y + m[5]),
-                    _ => {}
-                }
-            }
-        }
-        (x, y)
+        corner(self.tree, f, x, y)
     }
     /// What cuts off the content of a box. None if nothing does.
     fn layer(&mut self, f: &Frag, x: f32, y: f32) -> Option<Layer> {
@@ -331,7 +338,10 @@ impl<'a> Painter<'a> {
         });
     }
     fn late(&mut self, l: &Later) {
+        let stays = l.layers.iter().any(|l| matches!(l, Layer::Fixed | Layer::Sticky { .. }));
+        self.staying += u32::from(stays);
         self.inside(&l.layers, |p| p.one(l.frag, l.x, l.y, &l.env, l.whole));
+        self.staying -= u32::from(stays);
     }
 
     /// What goes down from a box to those in it.
@@ -546,6 +556,11 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Where a picture is on the page, or nothing for one that can be seen from everywhere.
+    fn height(&self, y: f32) -> Option<f32> {
+        (self.staying == 0).then_some(y)
+    }
+
     fn text(&mut self, f: &Frag, x: f32, y: f32, env: &Env) {
         let Piece::Text(t) = &f.piece else { return };
         let marker = self.tree[f.id].marker.as_ref().filter(|m| f.x < 0.0 || t.shown.chars().eq(m.text.iter().copied()));
@@ -591,7 +606,7 @@ impl<'a> Painter<'a> {
                     let side = self.snap(t.size * 1.25).max(1.0);
                     let at = [self.snap(pen + (w - side) / 2.0), self.snap(base - t.size * 1.02), side, side];
                     let px = (side * self.scale).round() as u32;
-                    if let Some(id) = self.art.number(&Art::Letter(c), (px, px), y) {
+                    if let Some(id) = self.art.number(&Art::Letter(c), (px, px), self.height(y)) {
                         self.items.push(Item::Picture { id, area: at, first: at, step: (side, side) });
                     }
                 }
@@ -622,7 +637,7 @@ impl<'a> Painter<'a> {
             return;
         }
         let art = Art::Sign(what, (thick * self.scale).max(1.0), Rgba(rgba(s.color, env.fade)));
-        if let Some(id) = self.art.number(&art, size, y) {
+        if let Some(id) = self.art.number(&art, size, self.height(y)) {
             self.items.push(Item::Picture { id, area: at, first: at, step: (at[2], at[3]) });
         }
         self.link(f.id, at);
@@ -838,7 +853,7 @@ impl<'a> Painter<'a> {
                     Some(n) => n,
                     None => {
                         // Say that it is wanted.
-                        self.art.number(&art, (0, 0), at[1]);
+                        self.art.number(&art, (0, 0), self.height(at[1]));
                         continue;
                     }
                 },
@@ -881,7 +896,8 @@ impl<'a> Painter<'a> {
                 // One that is seen once loses its corners, and a pattern keeps them.
                 let once = area[0] + 0.5 >= first.0 && area[1] + 0.5 >= first.1 && area[0] + area[2] <= first.0 + w + 0.5 && area[1] + area[3] <= first.1 + h + 0.5;
                 let art = if once { p.rounded(art, first, area) } else { art };
-                if let Some(id) = p.art.number(&art, (pw as u32, ph as u32), at[1]) {
+                let high = p.height(at[1]);
+                if let Some(id) = p.art.number(&art, (pw as u32, ph as u32), high) {
                     p.items.push(Item::Picture { id, area, first: [first.0, first.1, w, h], step });
                 }
             });
@@ -1075,7 +1091,8 @@ impl<'a> Painter<'a> {
             let layers = [Layer::Clip { at: room, radius }];
             self.inside(if radius == [0.0; 4] { &[] } else { &layers }, |p| {
                 let art = p.rounded(art, (first[0], first[1]), area);
-                if let Some(id) = p.art.number(&art, (pw as u32, ph as u32), y) {
+                let high = p.height(y);
+                if let Some(id) = p.art.number(&art, (pw as u32, ph as u32), high) {
                     p.items.push(Item::Picture { id, area, first, step: (first[2], first[3]) });
                 }
             });
