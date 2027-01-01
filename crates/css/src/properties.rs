@@ -542,7 +542,9 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
             let has = |name: &str| t.iter().any(|t| t.is_ident(name));
             s.dark_scheme = (has("dark"), has("dark") && !has("light"));
         }
-        P::Display => s.display = match w {
+        P::Display => {
+            s.old_box = matches!(w, Some("-webkit-box" | "-webkit-inline-box"));
+            s.display = match w {
             Some("-webkit-box" | "-webkit-flex") => Display::Flex,
             Some("-webkit-inline-box" | "-webkit-inline-flex") => Display::InlineFlex,
             Some("flow" | "run-in") => Display::Block,
@@ -570,7 +572,7 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
                     _ => return None,
                 }
             }
-        },
+        }}
         P::Position => s.position = if w == Some("-webkit-sticky") { Position::Sticky } else { read!(Position) },
         P::Float => s.float = match w {
             Some("inline-start") => if s.is_rtl() { Float::Right } else { Float::Left },

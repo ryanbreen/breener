@@ -462,8 +462,14 @@ impl Layout<'_> {
         // `text-wrap: balance`: as narrow as it can be in the same number of lines.
         let mut count = |less: f32| self.lines_within(block, run, w, h, floats, at, first, None, less, &mut Out::new()).count;
         let all = count(0.0);
-        let (mut good, mut bad) = (0.0f32, w);
-        if (2..=10).contains(&all) {
+        // No word is cut for it.
+        let (mut longest, mut word) = (0.0f32, 0.0f32);
+        for b in &self.shape(block, run).bits {
+            word = if b.ends != Break::No || !matches!(b.what, What::Word | What::Open(_) | What::Close(_)) { 0.0 } else { word } + b.w;
+            longest = longest.max(word);
+        }
+        let (mut good, mut bad) = (0.0f32, (w - longest).max(0.0));
+        if (2..=10).contains(&all) && most.is_none_or(|m| all <= m) {
             while bad - good > 1.0 {
                 let less = (good + bad) / 2.0;
                 if count(less) > all { bad = less } else { good = less }
@@ -630,7 +636,7 @@ impl Layout<'_> {
                     y = floats.lower_from(at.1, y);
                     continue;
                 }
-                let line = self.line(block, &shaped, &bits[i..end], &carry, (w, h), (l, room + less, indent), forced || end == bits.len(), &atoms, strut);
+                let line = self.line(block, &shaped, &bits[i..end], &carry, (w, h), (l, room + less, indent), forced || end == bits.len(), most == Some(all.count + 1) && end < bits.len(), &atoms, strut);
                 // A line that became higher than it was thought to be can meet a float further down.
                 let Some((mut frag, mut own)) = line else { break (end, forced, None) };
                 if frag.h > guess && tries < 3 {
@@ -706,7 +712,7 @@ impl Layout<'_> {
 
     /// One line. None if there is nothing in it that anybody sees.
     #[allow(clippy::too_many_arguments)]
-    fn line(&self, block: BoxId, shaped: &Shaped, bits: &[Bit], carry: &[BoxId], (w, h): (f32, Option<f32>), (left, room, indent): (f32, f32, f32), last: bool,
+    fn line(&self, block: BoxId, shaped: &Shaped, bits: &[Bit], carry: &[BoxId], (w, h): (f32, Option<f32>), (left, room, indent): (f32, f32, f32), last: bool, clamped: bool,
         atoms: &HashMap<BoxId, (Frag, Out)>, strut: Rise) -> Option<(Frag, Out)> {
         let s = self.style(block);
         let quirks = self.quirks == Quirks::Yes;
@@ -814,6 +820,14 @@ impl Layout<'_> {
         if free < -0.02 && s.ellipsis && s.clips() {
             self.cut_short(shaped, &mut leaves, room, indent);
             free = 0.0;
+        } else if clamped {
+            // More would follow, and is not shown.
+            self.cut_short(shaped, &mut leaves, room, indent);
+            if let (false, Some(l)) = (leaves.iter().any(|l| l.dots), leaves.iter_mut().rev().find(|l| l.bit.what == What::Word)) {
+                l.dots = true;
+                l.w += self.fonts.width(l.bit.face, l.bit.size, "\u{2026}");
+            }
+            free = (room - leaves.iter().map(|l| l.lead + l.w + l.trail).sum::<f32>() - indent).max(0.0);
         }
         let rtl = s.is_rtl();
         let align = match (last, s.text_align_last, s.text_align) {

@@ -526,6 +526,8 @@ pub struct Style {
     pub display: Display,
     /// Whether it would stand in a line, if it were not placed or floating.
     pub in_line: bool,
+    /// Whether it is a box of the kind that was there before flex boxes. Pages still use it to show a few lines only.
+    pub old_box: bool,
     pub position: Position,
     pub float: Float,
     pub clear: Clear,
@@ -699,6 +701,7 @@ impl Style {
             underline_offset: None,
             fill: Color::Is(Rgba::BLACK),
             in_line: false,
+            old_box: false,
             display: Display::Inline,
             position: Position::Static,
             float: Float::None,

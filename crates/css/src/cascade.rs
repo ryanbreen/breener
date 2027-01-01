@@ -729,6 +729,9 @@ fn adjust(s: &mut Style, container: Display, root: bool) {
     if s.is_placed() {
         s.float = Float::None;
     }
+    if s.old_box && s.line_clamp.is_some() {
+        s.display = if s.display == Display::InlineFlex { Display::InlineBlock } else { Display::FlowRoot };
+    }
     let item = matches!(container, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
     if s.display != Display::None && s.display != Display::Contents && (root || item || s.is_placed() || s.float != Float::None) {
         s.in_line = s.display.is_inline();

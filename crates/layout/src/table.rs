@@ -180,10 +180,16 @@ impl Layout<'_> {
             BorderStyle::Double => 8,
             BorderStyle::Hidden => 9,
         };
-        let better = |a: (Edge, u8), b: (Edge, u8)| {
+        // Of two that are alike the one further up or further left wins, which is B if it is BEFORE.
+        let wins = |a: (Edge, u8), b: (Edge, u8), before: bool| {
             let key = |(e, rank): &(Edge, u8)| (e.style == BorderStyle::Hidden, if e.style == BorderStyle::None { 0.0 } else { e.width }, order(e.style), *rank);
-            if key(&b).partial_cmp(&key(&a)) == Some(std::cmp::Ordering::Greater) { b } else { a }
+            match key(&b).partial_cmp(&key(&a)) {
+                Some(std::cmp::Ordering::Greater) => b,
+                Some(std::cmp::Ordering::Equal) if before => b,
+                _ => a,
+            }
         };
+        let better = |a, b| wins(a, b, false);
         let nothing = (Edge { width: 0.0, style: BorderStyle::None, color: Rgba::CLEAR }, 0);
         let column = |col: usize, n: usize| {
             t.cols.iter().filter(|c| if n == 3 { c.1 == col } else { c.1 + c.2 == col + 1 } && c.2 > 0).fold(nothing, |e, c| better(e, side(c.0, n, 2)))
@@ -192,8 +198,10 @@ impl Layout<'_> {
         let mut all: Vec<Box<[Edge; 4]>> = Vec::with_capacity(t.cells.len());
         for c in &t.cells {
             let own = [0, 1, 2, 3].map(|n: usize| {
-                let mut e = side(c.id, n, 5);
-                let mut with = |o: (Edge, u8)| e = better(e, o);
+                let won = std::cell::Cell::new(side(c.id, n, 5));
+                let judge = |o: (Edge, u8), before: bool| won.set(wins(won.get(), o, before));
+                let with = |o: (Edge, u8)| judge(o, false);
+                let before = n == 0 || n == 3;
                 let opposite = (n + 2) % 4;
                 let (row, col) = match n {
                     0 => (c.row.checked_sub(1), Some(c.col)),
@@ -207,7 +215,7 @@ impl Layout<'_> {
                     for i in 0..count {
                         let at = if n % 2 == 0 { map[r * cols + k + i] } else { map[(r + i) * cols + k] };
                         if at != u32::MAX && at != last {
-                            with(side(t.cells[at as usize].id, opposite, 5));
+                            judge(side(t.cells[at as usize].id, opposite, 5), before);
                         }
                         last = at;
                     }
@@ -216,7 +224,7 @@ impl Layout<'_> {
                     let edge = if n == 0 { c.row } else { c.row + c.rows - 1 };
                     with(side(t.rows[edge].id, n, 4));
                     if let Some(r) = row {
-                        with(side(t.rows[r].id, opposite, 4));
+                        judge(side(t.rows[r].id, opposite, 4), before);
                     }
                     let group = t.rows[edge].group;
                     let other = row.and_then(|r| t.rows[r].group);
@@ -238,7 +246,7 @@ impl Layout<'_> {
                 if at_edge {
                     with(side(id, n, 1));
                 }
-                let mut e = e.0;
+                let mut e = won.get().0;
                 if matches!(e.style, BorderStyle::None | BorderStyle::Hidden) {
                     e.width = 0.0;
                 }
@@ -423,11 +431,17 @@ impl Layout<'_> {
             open.into_iter().for_each(|r| heights[r] += add * if sum > 0.0 { heights[r] / sum } else { 1.0 / n });
         }
 
+        // A row that is folded away takes no room, and no gap.
+        let gone = |r: &crate::table::Row| self.style(r.id).visibility == Visibility::Collapse;
         let mut tops = Vec::with_capacity(heights.len());
         let mut y = t.gap.1;
-        for h in &heights {
+        for (h, r) in heights.iter_mut().zip(&t.rows) {
             tops.push(y);
-            y += h + t.gap.1;
+            if gone(r) {
+                *h = 0.0;
+            } else {
+                y += *h + t.gap.1;
+            }
         }
         let bottom = if t.rows.is_empty() { h.unwrap_or(0.0) } else { y };
         let rtl = s.is_rtl();

@@ -281,18 +281,25 @@ impl Layout<'_> {
                 Track::Size(_, max) => is_fixed(max, room).is_none(),
                 Track::Fit(_) => true,
             }).collect();
-            if open.is_empty() {
-                continue;
-            }
-            let want = open.iter().map(|n| match axis.track(*n) {
-                Track::Size(_, TrackSize::Len(Len::MinContent)) => w.min,
-                Track::Fit(l) => w.max.min(l.of(room).unwrap_or(f32::INFINITY)).max(w.min.min(w.auto)),
-                _ => w.max,
-            }).fold(0.0, f32::max);
-            let have: f32 = own.clone().map(|n| if limit[n].is_finite() { limit[n] } else { base[n] }).sum();
-            let add = ((want - gaps - have) / open.len() as f32).max(0.0);
-            for n in open {
-                limit[n] = (if limit[n].is_finite() { limit[n] } else { base[n] } + add).max(base[n]);
+            // First what cannot be cut, to all of them, and then the rest to those that take it.
+            let cap = |n: usize| if let Track::Fit(l) = axis.track(n) { l.of(room).unwrap_or(f32::INFINITY) } else { f32::INFINITY };
+            let more: Vec<usize> = open.iter().copied().filter(|n| !matches!(axis.track(*n), Track::Size(_, TrackSize::Len(Len::MinContent)))).collect();
+            for (mut open, want, capped) in [(open, w.min, false), (more, w.max, true)] {
+                let now = |limit: &[f32], n: usize| if limit[n].is_finite() { limit[n] } else { base[n] };
+                let mut add = want - gaps - own.clone().map(|n| now(&limit, n)).sum::<f32>();
+                for n in &open {
+                    limit[*n] = now(&limit, *n);
+                }
+                while add > 0.01 && !open.is_empty() {
+                    let each = add / open.len() as f32;
+                    open.retain(|&n| {
+                        let to = if capped { (limit[n] + each).min(cap(n).max(limit[n])) } else { limit[n] + each };
+                        add -= to - limit[n];
+                        let full = to < limit[n] + each - 0.001;
+                        limit[n] = to;
+                        !full
+                    });
+                }
             }
         }
         for n in 0..count {
