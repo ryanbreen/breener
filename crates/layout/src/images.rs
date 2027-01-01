@@ -44,6 +44,13 @@ pub fn choose(doc: &Document, img: NodeId, window: (f32, f32)) -> Option<String>
     e.attr(a::SRCSET).and_then(|set| best(set, e.attr(a::SIZES), src, window)).or(src.map(str::to_owned))
 }
 
+/// All addresses that an `img` names, for one to show until the right one is there.
+pub fn named(doc: &Document, img: NodeId) -> Vec<String> {
+    let Some(e) = doc.el(img) else { return Vec::new() };
+    let set = e.attr(a::SRCSET).unwrap_or("").split(|c: char| c == ',' || c.is_ascii_whitespace()).filter(|t| t.contains(['/', '.']) && !t.ends_with(['x', 'w'])).map(str::to_owned);
+    e.attr(a::SRC).map(|s| s.trim().to_owned()).into_iter().chain(set).filter(|s| !s.is_empty()).collect()
+}
+
 /// The smallest picture of a set that is sharp on this screen, or the largest one there is.
 fn best(set: &str, sizes: Option<&str>, src: Option<&str>, window: (f32, f32)) -> Option<String> {
     let mut all: Vec<(f32, String)> = Vec::new();

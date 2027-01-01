@@ -7,7 +7,11 @@
 mod browser;
 mod child;
 mod draw;
+mod icons;
 mod picture;
+mod script;
+mod window;
+mod words;
 
 use browser::Options;
 use std::path::PathBuf;
@@ -22,6 +26,7 @@ breener [--picture FILE] [--middle FILE] [--measure] ADDRESS
   --scale N        how many pixels of the screen one of the page has
   --scroll Y       how far down the picture is
   --dark           as if the system were dark
+  --script FILE    do with the window what the file says, and open none
   --cache DIR      keep files from the network here
   --save DIR       write down every file as it came from the network
   --saved DIR      take files from such a directory alone, or only what is there with --save DIR";
@@ -31,12 +36,14 @@ fn main() {
     let mut job = picture::Job { url: String::new(), top: None, middle: None, size: (1280, 800), scale: 1.0, dark: false, measure: false, scroll: None };
     let mut addresses = Vec::new();
     let mut net = false;
+    let mut script = None;
     let mut all = std::env::args().skip(1);
     while let Some(a) = all.next() {
         let mut value = || all.next().unwrap_or_default();
         match a.as_str() {
             "--page" => return child::be_page(),
             "--net" => net = true,
+            "--script" => script = Some(value()),
             "--cache" => options.cache = Some(PathBuf::from(value())),
             "--save" => options.save = Some(PathBuf::from(value())),
             "--saved" => options.saved = Some(PathBuf::from(value())),
@@ -72,5 +79,21 @@ fn main() {
         }
         return;
     }
-    println!("{HELP}");
+    if options.cache.is_none() {
+        options.cache = cache();
+    }
+    let done = match script {
+        Some(path) => script::run(&path, options, &addresses),
+        None => window::run(options, &addresses),
+    };
+    if let Err(e) = done {
+        eprintln!("breener: {e}");
+        std::process::exit(1);
+    }
+}
+
+/// Where files from the network are kept for the next time.
+fn cache() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(if cfg!(target_os = "macos") { home.join("Library/Caches/Breener") } else { home.join(".cache/breener") })
 }

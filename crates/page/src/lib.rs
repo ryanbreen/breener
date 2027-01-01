@@ -261,6 +261,10 @@ impl Page {
                 }
             }
             ToPage::Font { .. } => {}
+            ToPage::Again => {
+                self.pictures.again();
+                self.repaint = true;
+            }
             ToPage::Anchor { name } => {
                 self.anchor = Some(name);
                 self.go_to_anchor();
@@ -580,10 +584,20 @@ impl Page {
             }
             own
         };
-        let source = Source { doc, styles: &styles, resolve: &resolve, natural: &natural, window: (self.view.w, self.view.scale) };
+        let urgent: RefCell<Vec<Rc<str>>> = RefCell::default();
+        let instead = |u: &str, of: &str| {
+            let own = self.pictures.natural(u)?;
+            urgent.borrow_mut().push(of.into());
+            Some(own)
+        };
+        let source = Source { doc, styles: &styles, resolve: &resolve, natural: &natural, instead: &instead, window: (self.view.w, self.view.scale) };
         let tree = build(&source);
-        let seen = seen.take();
+        let (seen, urgent) = (seen.take(), urgent.take());
+        for u in &urgent {
+            self.pictures.lazy.remove(u);
+        }
         self.pictures.note(seen);
+        self.pictures.note(urgent);
         let Some(tree) = tree else { return };
         self.want_fonts(&tree, doc);
         let root = {

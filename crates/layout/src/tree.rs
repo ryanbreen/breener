@@ -103,6 +103,8 @@ pub struct Source<'a> {
     pub resolve: &'a dyn Fn(&str) -> String,
     /// The size of a picture that is there.
     pub natural: &'a dyn Fn(&str) -> Option<Natural>,
+    /// The size of a picture that is there, to show in the place of another one that is not.
+    pub instead: &'a dyn Fn(&str, &str) -> Option<Natural>,
     /// The width of the window and the pixels of the screen in one of CSS, for pictures that come in several sizes.
     pub window: (f32, f32),
 }
@@ -132,7 +134,7 @@ pub fn build(src: &Source) -> Option<Tree> {
     let computed = src.styles.of(html)?;
     let mut b = Builder { src, boxes: Vec::new(), counters: Counters::default(), quotes: 0, depth: 0 };
     // The box around the root has the size of the window.
-    let outer = b.add(None, Rc::new(Style { display: Display::FlowRoot, ..Style::initial(false) }), Kind::Box, 0);
+    let outer = b.add(None, Rc::new(Style { display: Display::FlowRoot, border_width: [0.0; 4], ..Style::initial(false) }), Kind::Box, 0);
     let mut f = Filling::new(outer);
     b.element(&mut f, html, computed);
     let children = b.finish(f);
@@ -690,7 +692,17 @@ impl<'a> Builder<'a> {
         let attr = |name: &str| e.attr(Atom::new(name)).and_then(|v| v.trim().parse::<f32>().ok()).filter(|n| n.is_finite());
         match e.name {
             a::IMG => {
-                let found = image(images::choose(self.src.doc, n, self.src.window));
+                let mut found = image(images::choose(self.src.doc, n, self.src.window));
+                if let Some(Replaced { what: What::Image(url), natural }) = found.as_mut().filter(|r| r.natural == Natural::default()) {
+                    // Another size of the same picture, as after the page became larger.
+                    for other in images::named(self.src.doc, n) {
+                        let other = (self.src.resolve)(&other);
+                        if let Some(known) = (self.src.instead)(&other, url) {
+                            (*url, *natural) = (other.into(), known);
+                            break;
+                        }
+                    }
+                }
                 let missing = found.as_ref().is_none_or(|r| r.natural == Natural::default());
                 // A picture that is not there shows its text in its place.
                 let alt = e.attr(a::ALT).is_some_and(|t| !t.is_empty());

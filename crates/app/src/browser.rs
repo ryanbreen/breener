@@ -5,7 +5,7 @@ use crate::child::{self, Inbox, News, Process};
 use crate::draw::Brush;
 use breener_net::{FromNet, Mode, ToNet};
 use breener_page::paths;
-use breener_page::scene::{FromPage, Item, Rect, Scene, ToPage, View, Want};
+use breener_page::scene::{FromPage, Item, Scene, ToPage, View, Want};
 use breener_url::Url;
 use breener_wire::Bytes;
 use std::collections::HashMap;
@@ -310,6 +310,15 @@ impl Browser {
             self.tell_view(n);
         }
     }
+    /// The graphics device was lost, and every picture that it had.
+    pub fn again(&mut self) {
+        for t in &mut self.tabs {
+            t.brush.lost();
+            if let Some(p) = &t.page {
+                p.say(ToPage::Again);
+            }
+        }
+    }
     fn tell_view(&self, at: usize) {
         let tab = &self.tabs[at];
         if let Some(p) = &tab.page {
@@ -585,7 +594,3 @@ fn kind_of(path: &str) -> &'static str {
     }
 }
 
-/// Whether a place is in a rectangle.
-pub fn within(at: Rect, x: f32, y: f32) -> bool {
-    x >= at[0] && y >= at[1] && x < at[0] + at[2] && y < at[1] + at[3]
-}

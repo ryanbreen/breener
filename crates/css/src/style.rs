@@ -776,6 +776,8 @@ impl Style {
             prop.copy(self, &mut own);
         }
         own.custom = self.custom.clone();
+        // A line that is not drawn has no width, and `medium` is only what one would have.
+        (own.border_width, own.outline_width) = ([0.0; 4], 0.0);
         own.display = display;
         own
     }

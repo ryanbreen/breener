@@ -48,6 +48,11 @@ impl Brush {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+    /// What the graphics device had is gone. The page sends its pictures again, and the fonts are still here.
+    pub fn lost(&mut self) {
+        self.pictures.clear();
+        self.cached.clear();
+    }
 }
 
 /// Pixels as a picture of the graphics device. It takes pictures only as files, so this is one that nothing is
@@ -120,6 +125,7 @@ impl Tools {
         }
         self.losses = losses;
         self.tiles.clear();
+        self.cached.clear();
         true
     }
     fn face<'a>(&'a mut self, brush: &'a mut Brush, key: Key) -> Option<&'a mut CachedFont> {
@@ -230,6 +236,9 @@ pub fn walk<'s>(scene: &'s Scene, port: Area, scale: f32, scroll: (f32, f32), sc
             }
             Item::End => now = stack.pop().unwrap_or(first),
             _ => each(n, item, &now),
+        }
+        if matches!(item, Item::Begin { layer: Layer::Scroll { .. } }) {
+            each(n, item, &now);
         }
     }
 }

@@ -86,6 +86,10 @@ impl Pictures {
         }
     }
 
+    /// Send everything that is near once more.
+    pub fn again(&mut self) {
+        self.slots.values_mut().for_each(|s| s.sent = false);
+    }
     /// Before the page is drawn again.
     pub fn start(&mut self) {
         self.slots.values_mut().for_each(|s| s.used = false);

@@ -109,6 +109,8 @@ wire! {
         Font { number: u16, bytes: Option<Bytes> } = 6,
         /// Go to a place in the page by its name.
         Anchor { name: String } = 7,
+        /// The window lost its graphics device, and all pictures with it.
+        Again = 8,
     }
 }
 wire! {
