@@ -251,7 +251,11 @@ impl<'a> Builder<'a> {
         Child::Block(own)
     }
     /// A table has rows in it, and a row has cells. What is something else gets the boxes that are missing.
-    fn table_parts(&mut self, id: BoxId, display: Display, children: Vec<Child>) -> Vec<Child> {
+    fn table_parts(&mut self, id: BoxId, display: Display, mut children: Vec<Child>) -> Vec<Child> {
+        if matches!(display, Display::ColumnGroup | Display::Column) {
+            children.retain(|c| matches!(c, Child::Block(b) if display == Display::ColumnGroup && self.style(*b).display == Display::Column));
+            return children;
+        }
         let good = |d: Display| match display {
             Display::Table | Display::InlineTable => d.is_table_part() && d != Display::Cell,
             Display::Row => d == Display::Cell,

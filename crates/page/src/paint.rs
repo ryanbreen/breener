@@ -407,6 +407,17 @@ impl<'a> Painter<'a> {
                 Piece::Box => {}
             }
             let s = self.style(c.id);
+            if matches!(s.display, Display::Column | Display::ColumnGroup) {
+                if phase == Phase::Blocks && (s.bg_color.with(s.color).alpha() > 0 || s.bg_image.iter().any(|i| *i != Image::None)) {
+                    let at = self.snapped(x + c.x, y + c.y, c.w, c.h);
+                    let mut cells = Vec::new();
+                    self.cells(f, x, y, &mut cells);
+                    // Those that start in it.
+                    cells.retain(|r| r[0] + 0.5 >= at[0] && r[0] + 0.5 < at[0] + at[2]);
+                    self.behind(s, at, &cells, env);
+                }
+                continue;
+            }
             if s.float != Float::None {
                 if phase == Phase::Floats {
                     self.one(c, x, y, env, false);
@@ -650,6 +661,12 @@ impl<'a> Painter<'a> {
                     self.pictures(&own, at, at, [0.0; 4], [0.0; 4], env);
                     self.tint = None;
                 }
+            } else if matches!(s.display, Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup) {
+                if s.bg_color.with(s.color).alpha() > 0 || s.bg_image.iter().any(|i| *i != Image::None) {
+                    let mut cells = Vec::new();
+                    self.cells(f, x, y, &mut cells);
+                    self.behind(s, at, &cells, env);
+                }
             } else if self.root_look != Some(f.id) {
                 let bg = s.bg_color.with(s.color);
                 let clip = s.bg_clip.last().copied().unwrap_or(BoxPart::Border);
@@ -681,6 +698,30 @@ impl<'a> Painter<'a> {
             self.link(f.id, [x, y, f.w, f.h]);
         }
     }
+    /// Where the cells of a table or of a part of it are.
+    fn cells(&self, f: &Frag, x: f32, y: f32, out: &mut Vec<Rect>) {
+        for c in f.children.iter().filter(|c| matches!(c.piece, Piece::Box)) {
+            let (cx, cy) = (x + c.x + c.shift.0, y + c.y + c.shift.1);
+            match self.style(c.id).display {
+                Display::Cell => out.push(self.snapped(cx, cy, c.w, c.h)),
+                Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup => self.cells(c, cx, cy, out),
+                _ => {}
+            }
+        }
+    }
+    /// The background of a row or a column, which is seen in its cells and not between them.
+    fn behind(&mut self, s: &Style, at: Rect, cells: &[Rect], env: &Env) {
+        let bg = s.bg_color.with(s.color);
+        for &cell in cells {
+            self.rect(cell, bg, env.fade);
+        }
+        if s.bg_image.iter().any(|i| *i != Image::None) {
+            for &cell in cells {
+                self.inside(&[Layer::Clip { at: cell, radius: [0.0; 4] }], |p| p.pictures(s, at, at, [0.0; 4], [0.0; 4], env));
+            }
+        }
+    }
+
     fn part(&self, f: &Frag, at: Rect, which: BoxPart) -> Rect {
         let (b, p) = (f.border.map(|n| self.snap(n).max(if n > 0.0 { 1.0 / self.scale } else { 0.0 })), f.padding);
         let cut = |d: [f32; 4]| [at[0] + d[3], at[1] + d[0], at[2] - d[1] - d[3], at[3] - d[0] - d[2]];
