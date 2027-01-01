@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "breener-css"
+version = "0.1.0"
+dependencies = [
+ "breener-dom",
+]
+
+[[package]]
 name = "breener-dom"
 version = "0.1.0"
 

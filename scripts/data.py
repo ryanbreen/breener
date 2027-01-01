@@ -2,6 +2,7 @@
 """Make the tables that come from standards: scripts/data.py FOLDER, which holds the files that docs/origin.md names."""
 import json
 from pathlib import Path
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +50,14 @@ def encodings(data):
         elif name != 'iso-2022-jp-katakana':
             lines.append(name + '\t' + ''.join('\uffff' if c is None else chr(c) for c in index))
     (ROOT / 'crates/html/src/indexes.txt').write_text('\n'.join(line.replace('\n', '') for line in lines) + '\n', encoding='utf-8')
+
+
+def colors(data):
+    """The names of CSS Color 4, each with its number."""
+    found = {}
+    for name, number in re.findall(r'id="valdef-color-(\w+)".{0,600}?#([0-9a-fA-F]{6})', (data / 'color4.html').read_text(), re.S):
+        found.setdefault(name.lower(), number.lower())
+    (ROOT / 'crates/css/src/colors.txt').write_text(''.join(f'{n} {v}\n' for n, v in sorted(found.items())))
 
 
 def table(name, kind, rows):
@@ -136,6 +145,7 @@ def main():
     data = Path(sys.argv[1])
     entities(data)
     encodings(data)
+    colors(data)
     text(data)
 
 

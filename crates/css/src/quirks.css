@@ -1,0 +1,7 @@
+/* What is different in a page that asks for the ways of old browsers (section 15 of the HTML standard). */
+@namespace "http://www.w3.org/1999/xhtml";
+
+form { margin-block-end: 1em; }
+table {
+  font-weight: initial; font-style: initial; font-variant: initial; font-size: initial; line-height: initial; white-space: initial; text-align: initial;
+}

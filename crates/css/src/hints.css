@@ -1,0 +1,62 @@
+/* Old attributes with a fixed effect (section 15 of the HTML standard). Any rule of the page wins over these. */
+@namespace "http://www.w3.org/1999/xhtml";
+
+br[clear=left i] { clear: left; }
+br[clear=right i] { clear: right; }
+br[clear=all i], br[clear=both i] { clear: both; }
+
+ol[type="1"], li[type="1"] { list-style-type: decimal; }
+ol[type=a s], li[type=a s] { list-style-type: lower-alpha; }
+ol[type=A s], li[type=A s] { list-style-type: upper-alpha; }
+ol[type=i s], li[type=i s] { list-style-type: lower-roman; }
+ol[type=I s], li[type=I s] { list-style-type: upper-roman; }
+ul[type=none i], li[type=none i] { list-style-type: none; }
+ul[type=disc i], li[type=disc i] { list-style-type: disc; }
+ul[type=circle i], li[type=circle i] { list-style-type: circle; }
+ul[type=square i], li[type=square i] { list-style-type: square; }
+
+table[align=left i] { float: left; }
+table[align=right i] { float: right; }
+table[align=center i] { margin-inline: auto; }
+caption[align=bottom i] { caption-side: bottom; }
+:is(p, h1, h2, h3, h4, h5, h6)[align=left i] { text-align: left; }
+:is(p, h1, h2, h3, h4, h5, h6)[align=right i] { text-align: right; }
+:is(p, h1, h2, h3, h4, h5, h6)[align=center i] { text-align: center; }
+:is(p, h1, h2, h3, h4, h5, h6)[align=justify i] { text-align: justify; }
+center, div:is([align=center i], [align=middle i]) { text-align: -webkit-center; }
+div[align=left i] { text-align: -webkit-left; }
+div[align=right i] { text-align: -webkit-right; }
+div[align=justify i] { text-align: justify; }
+:is(thead, tbody, tfoot, tr, td, th)[valign=top i] { vertical-align: top; }
+:is(thead, tbody, tfoot, tr, td, th)[valign=middle i] { vertical-align: middle; }
+:is(thead, tbody, tfoot, tr, td, th)[valign=bottom i] { vertical-align: bottom; }
+:is(thead, tbody, tfoot, tr, td, th)[valign=baseline i] { vertical-align: baseline; }
+:is(td, th)[nowrap] { white-space: nowrap; }
+
+table:is([rules=none i], [rules=groups i], [rules=rows i], [rules=cols i], [rules=all i]) { border-style: hidden; border-collapse: collapse; border-color: black; }
+table[frame=void i] { border-style: hidden; }
+table[frame=above i] { border-style: outset hidden hidden hidden; }
+table[frame=below i] { border-style: hidden hidden outset hidden; }
+table[frame=hsides i] { border-style: outset hidden outset hidden; }
+table[frame=lhs i] { border-style: hidden hidden hidden outset; }
+table[frame=rhs i] { border-style: hidden outset hidden hidden; }
+table[frame=vsides i] { border-style: hidden outset; }
+table:is([frame=box i], [frame=border i]) { border-style: outset; }
+table[rules=all i] > :is(thead, tbody, tfoot) > tr > :is(td, th) { border: 1px solid black; }
+table[rules=cols i] > :is(thead, tbody, tfoot) > tr > :is(td, th) { border-width: 1px; border-style: none solid; border-color: black; }
+table[rules=groups i] > colgroup { border-inline-width: 1px; border-inline-style: solid; }
+table[rules=groups i] > :is(thead, tbody, tfoot) { border-block-width: 1px; border-block-style: solid; }
+table[rules=rows i] > :is(thead, tbody, tfoot) > tr { border-block-width: 1px; border-block-style: solid; }
+
+hr[align=left i] { margin-left: 0; margin-right: auto; }
+hr[align=right i] { margin-left: auto; margin-right: 0; }
+hr[color], hr[noshade] { border-style: solid; }
+
+img[align=left i] { margin-right: 3px; }
+img[align=right i] { margin-left: 3px; }
+:is(embed, iframe, img, object)[align=left i] { float: left; }
+:is(embed, iframe, img, object)[align=right i] { float: right; }
+:is(embed, iframe, img, object)[align=top i] { vertical-align: top; }
+:is(embed, iframe, img, object)[align=texttop i] { vertical-align: text-top; }
+:is(embed, iframe, img, object):is([align=absmiddle i], [align=abscenter i], [align=middle i], [align=center i]) { vertical-align: middle; }
+:is(embed, iframe, img, object)[align=bottom i] { vertical-align: bottom; }

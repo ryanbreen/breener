@@ -1,0 +1,13 @@
+[package]
+name = "breener-css"
+description = "CSS after the texts of the W3C: tokens, selectors, sheets, and the cascade"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+breener-dom = { path = "../dom" }
