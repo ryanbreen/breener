@@ -1,10 +1,10 @@
 //! Which font draws which character, and how wide it is there. A font comes as bytes from whoever may open files.
 
-use crate::kerned;
+use crate::{color, kerned};
 use breener_css::style::Family;
 use breener_css::{FontFace, Style};
 use libfont::Font;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -65,6 +65,7 @@ pub mod catalog {
         pub const MONO: &str = "monaco";
         pub const CURSIVE: &str = "apple chancery";
         pub const MATH: &str = "stix two text";
+        pub const PICTURES: &str = "/System/Library/Fonts/Apple Color Emoji.ttc";
         pub const FALLBACK: &[&str] = &[
             "arial", "arial unicode ms", "apple symbols", "stix two text", "sf hebrew", "applegothic", "sf armenian", "sf georgian", "noto sans syriac",
             "noto sans thaana", "noto sans mongolian", "noto sans gothic", "noto sans coptic", "noto sans egyptian hieroglyphs", "noto sans cuneiform",
@@ -93,6 +94,7 @@ pub mod catalog {
         pub const MONO: &str = "dejavu sans mono";
         pub const CURSIVE: &str = "noto serif";
         pub const MATH: &str = "dejavu sans";
+        pub const PICTURES: &str = "";
         pub const FALLBACK: &[&str] = &["noto sans", "dejavu sans", "noto serif", "dejavu sans mono", "roboto", "hack"];
         pub const SAME: &[(&str, &str)] = &[
             ("arial", "noto sans"), ("helvetica", "noto sans"), ("helvetica neue", "noto sans"), ("verdana", "dejavu sans"), ("times", "noto serif"),
@@ -106,6 +108,9 @@ pub mod catalog {
     pub const COUNT: usize = FAMILIES.len() * 4;
     /// The paths where the font with this number can be.
     pub fn paths(number: usize) -> Vec<String> {
+        if number == usize::from(super::COLOR) {
+            return vec![PICTURES.into()];
+        }
         let file = FAMILIES.get(number / 4).map_or("", |f| f.1[number % 4]);
         if file.is_empty() { Vec::new() } else { FOLDERS.iter().map(|d| format!("{d}{file}")).collect() }
     }
@@ -178,11 +183,16 @@ struct Sized {
     ascii: [(i32, u16); 128],
 }
 
-type Load = Box<dyn Fn(usize) -> Option<Vec<u8>>>;
+/// The number of the font that has pictures for characters. Nobody reads it as a whole.
+pub const COLOR: u16 = u16::MAX;
+
+/// Gives a font by its number, or so many bytes of it from some place on.
+type Load = Box<dyn Fn(usize, Option<(u32, u32)>) -> Option<Vec<u8>>>;
 type ChainKey = (Vec<String>, u16, bool);
 pub struct Fonts {
     load: Load,
     slots: RefCell<Vec<Slot>>,
+    color: OnceCell<Option<color::Color>>,
     web: RefCell<Vec<Web>>,
     chains: RefCell<HashMap<ChainKey, Rc<Chain>>>,
     /// The same by the address of a list of families, which nearly all elements share.
@@ -200,6 +210,7 @@ impl Fonts {
         Self {
             load,
             slots: RefCell::new(slots),
+            color: OnceCell::new(),
             web: RefCell::default(),
             chains: RefCell::default(),
             near: RefCell::default(),
@@ -245,7 +256,7 @@ impl Fonts {
             Slot::Missing => return None,
             Slot::Unread => {}
         }
-        let font = (self.load)(at).and_then(|b| Font::parse(&kerned(&b)).ok()).map(Rc::new);
+        let font = (self.load)(at, None).and_then(|b| Font::parse(&kerned(&b)).ok()).map(Rc::new);
         self.slots.borrow_mut()[at] = font.clone().map_or(Slot::Missing, Slot::Font);
         font
     }
@@ -308,6 +319,17 @@ impl Fonts {
         chain
     }
 
+    fn colored(&self) -> Option<&color::Color> {
+        self.color.get_or_init(|| color::Color::open(&|from, len| (self.load)(COLOR.into(), Some((from, len))))).as_ref()
+    }
+    pub fn has_picture(&self, c: char) -> bool {
+        self.colored().is_some_and(|f| f.has(c))
+    }
+    /// The picture of a character that no letter can show, as a file.
+    pub fn picture(&self, c: char) -> Option<Rc<[u8]>> {
+        self.colored()?.picture(c, &|from, len| (self.load)(COLOR.into(), Some((from, len))))
+    }
+
     fn has(&self, face: Face, c: char) -> bool {
         self.font(face.number).is_some_and(|f| f.glyph_for(c as u32) != 0)
     }
@@ -328,6 +350,9 @@ impl Fonts {
         let own = chain.faces.iter().find(|(f, r)| inside(r) && self.has(*f, c)).map(|f| f.0);
         let found = own.or_else(|| {
             catalog::FALLBACK.iter().find_map(|f| self.system(f, spec.weight, spec.italic).filter(|f| self.has(*f, c)))
+        }).or_else(|| {
+            let is_picture = c as u32 >= 0x2000 && self.colored().is_some_and(|f| f.has(c));
+            is_picture.then_some(Face { number: COLOR, ..Face::default() })
         }).or_else(|| self.first(spec))?;
         chain.known.borrow_mut().insert(c, found);
         Some(found)
@@ -339,6 +364,9 @@ impl Fonts {
 
     /// The widths of characters that stand side by side in one font, each with the kerning before it, in CSS pixels.
     pub fn widths(&self, face: Face, size: f32, text: impl Iterator<Item = char>, mut each: impl FnMut(f32)) {
+        if let Some(f) = self.colored().filter(|_| face.number == COLOR) {
+            return text.for_each(|c| each(if f.has(c) { f.advance * size } else { 0.0 }));
+        }
         let (Some(font), Some(size26)) = (self.font(face.number), self.size26(size)) else {
             return text.for_each(|_| each(0.0));
         };

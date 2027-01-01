@@ -27,6 +27,7 @@ enum Key {
     Url(Rc<str>),
     Svg(NodeId),
     Sign(char, u32, [u8; 4]),
+    Letter(char),
     /// A gradient by what it says.
     Gradient(String),
     Mask(Box<Key>, [u8; 4]),
@@ -128,6 +129,7 @@ fn make(files: &HashMap<Rc<str>, File>, art: &Art, size: (u32, u32), doc: &Docum
         },
         Art::Svg(n, style) => Some(svg::draw(doc, *n, size, style, Some(fonts))),
         Art::Sign(c, thick, color) => Some(signs::draw(*c, size, *thick, *color)),
+        Art::Letter(c) => decode(&fonts.picture(*c)?, MOST, size).ok(),
         Art::Gradient(g, text) => Some(gradient(g, *text, size)),
         Art::Mask(of, color) => {
             let mut image = make(files, of, size, doc, fonts)?;
@@ -187,6 +189,7 @@ impl Pictures {
             }
             Art::Svg(n, _) => Key::Svg(*n),
             Art::Sign(c, thick, color) => Key::Sign(*c, thick.to_bits(), color.0),
+            Art::Letter(c) => Key::Letter(*c),
             Art::Gradient(g, c) => Key::Gradient(format!("{g:?}{c:?}")),
             Art::Mask(of, c) => Key::Mask(Box::new(self.key(of, y)?), c.0),
             Art::Cut(of, at, r) => Key::Cut(Box::new(self.key(of, y)?), [at, r].map(|n| n.map(f32::to_bits))),

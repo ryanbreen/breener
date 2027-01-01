@@ -246,7 +246,17 @@ impl Layout<'_> {
         // The font and the size of each character.
         let mut face = first;
         let mut looks: Vec<(Face, f32)> = Vec::with_capacity(chars.len());
-        for c in chars.iter_mut() {
+        for n in 0..chars.len() {
+            // A sign asks for the picture of the character before it, or for another color of its skin.
+            let asked = chars.get(n + 1) == Some(&'\u{fe0f}');
+            if matches!(chars[n], '\u{1f3fb}'..='\u{1f3ff}') && looks.last().is_some_and(|l| l.0.number == breener_text::COLOR) {
+                chars[n] = breener_text::NOTHING;
+            }
+            // The letters of a flag, which is not made of them here.
+            if let Some(l) = (chars[n] as u32).checked_sub(0x1f1e6).filter(|l| *l < 26) {
+                chars[n] = char::from(b'A' + l as u8);
+            }
+            let c = &mut chars[n];
             let mut size = s.font_size;
             if caps && (c.is_lowercase() || s.variant == Variant::AllSmallCaps && c.is_alphabetic()) {
                 let mut up = c.to_uppercase();
@@ -258,7 +268,7 @@ impl Layout<'_> {
             if *c == ' ' || (*c as u32) < 0x7f {
                 face = self.fonts.face(&spec, *c).unwrap_or(first);
             } else if !breener_text::is_invisible(*c) && !breener_text::is_mark(*c) {
-                face = self.fonts.face(&spec, *c).unwrap_or(first);
+                face = Some(Face { number: breener_text::COLOR, ..Face::default() }).filter(|_| asked && self.fonts.has_picture(*c)).or_else(|| self.fonts.face(&spec, *c)).unwrap_or(first);
             }
             looks.push((face, size));
         }

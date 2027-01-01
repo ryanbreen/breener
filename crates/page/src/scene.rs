@@ -122,7 +122,8 @@ wire! {
 wire! {
     enum FromPage {
         Fetch { id: u32, url: String, what: Want } = 0,
-        Font { number: u16 } = 1,
+        /// The bytes of a font, or so many of them from some place on.
+        Font { number: u16, part: Option<(u32, u32)> } = 1,
         /// A font that the page brought, and the number that it has from now on.
         OwnFont { number: u16, bytes: Bytes } = 2,
         Title { text: String } = 3,

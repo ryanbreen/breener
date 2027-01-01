@@ -465,7 +465,14 @@ impl Browser {
                 self.fetch(at, id, &url, &what);
                 false
             }
-            FromPage::Font { number } => {
+            FromPage::Font { number, part: Some((from, len)) } => {
+                let bytes = paths(usize::from(number)).iter().find_map(|p| part(p, from, len));
+                if let Some(p) = &self.tabs[at].page {
+                    p.say(ToPage::Font { number, bytes: bytes.map(Bytes) });
+                }
+                false
+            }
+            FromPage::Font { number, part: None } => {
                 let bytes = self.fonts.entry(number).or_insert_with(|| {
                     paths(usize::from(number)).iter().find_map(|p| std::fs::read(p).ok()).map(Rc::new)
                 }).clone();
@@ -601,3 +608,13 @@ fn kind_of(path: &str) -> &'static str {
     }
 }
 
+
+/// Some bytes of a file of fonts.
+fn part(path: &str, from: u32, len: u32) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(from.into())).ok()?;
+    let mut out = vec![0; len.min(1 << 22) as usize];
+    file.read_exact(&mut out).ok()?;
+    Some(out)
+}

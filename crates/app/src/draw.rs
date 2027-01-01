@@ -134,7 +134,7 @@ impl Tools {
             return Some(brush.cached.entry(key).or_insert_with(|| cached(f, key.1)));
         }
         let f = self.fonts.entry(key.0).or_insert_with(|| {
-            breener_page::paths(usize::from(key.0)).iter().find_map(|p| std::fs::read(p).ok()).and_then(|b| font(&b))
+            breener_page::paths(usize::from(key.0)).iter().filter(|_| key.0 != breener_text::COLOR).find_map(|p| std::fs::read(p).ok()).and_then(|b| font(&b))
         });
         let f = f.as_ref()?;
         Some(self.cached.entry(key).or_insert_with(|| cached(f, key.1)))
@@ -144,7 +144,12 @@ impl Tools {
     pub fn edges(&mut self, brush: &mut Brush, t: &Text, scale: f32) -> Vec<f32> {
         let mut out = vec![0.0];
         let Ok(size) = Font::size26(t.size * scale) else { return out };
-        let Some(f) = self.face(brush, (t.font, t.slant)) else { return out };
+        let Some(f) = self.face(brush, (t.font, t.slant)) else {
+            // Pictures in the place of letters, which are all of one width.
+            let count = t.shown.chars().count().max(1);
+            out.extend((1..=count).map(|n| t.w * scale * n as f32 / count as f32));
+            return out;
+        };
         let (mut pen, mut before) = (0.0, None);
         let mut pinned = t.pinned.iter().peekable();
         for (n, c) in t.shown.chars().enumerate() {

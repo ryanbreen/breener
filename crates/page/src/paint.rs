@@ -6,7 +6,7 @@ use breener_css::{Len, Rgba, Style};
 use breener_dom::{a, Document, NodeId};
 use crate::press::target;
 use breener_layout::{BoxId, Edge, Frag, Kind, Natural, Piece, Replaced, Tree, What};
-use breener_text::{Fonts, Spec};
+use breener_text::{Fonts, Spec, COLOR};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,6 +19,8 @@ pub enum Art {
     /// A sign of a formula, with lines so thick in pixels.
     Sign(char, f32, Rgba),
     Gradient(Rc<Gradient>, Rgba),
+    /// A character that is a picture.
+    Letter(char),
     /// One color that is seen where another picture is.
     Mask(Box<Art>, Rgba),
     /// A picture without what is outside the round corners of a box, both in pixels of the picture.
@@ -578,6 +580,23 @@ impl<'a> Painter<'a> {
                     blank: t.blank,
                 },
             });
+        }
+        if t.face.number == COLOR && env.fade > 0.0 {
+            let shown: Vec<char> = t.shown.chars().collect();
+            let mut pen = x;
+            let mut wide = Vec::new();
+            self.fonts.widths(t.face, t.size, shown.iter().copied(), |w| wide.push(w));
+            for (c, w) in shown.into_iter().zip(wide) {
+                if w > 0.0 {
+                    let side = self.snap(t.size * 1.25).max(1.0);
+                    let at = [self.snap(pen + (w - side) / 2.0), self.snap(base - t.size * 1.02), side, side];
+                    let px = (side * self.scale).round() as u32;
+                    if let Some(id) = self.art.number(&Art::Letter(c), (px, px), y) {
+                        self.items.push(Item::Picture { id, area: at, first: at, step: (side, side) });
+                    }
+                }
+                pen += w + t.spacing;
+            }
         }
         for l in env.lines.iter().filter(|l| l.which == 2) {
             self.rule(l, x, base, f.w, env);

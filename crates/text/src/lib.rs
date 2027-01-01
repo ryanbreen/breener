@@ -4,13 +4,14 @@
 pub mod arabic;
 pub mod bidi;
 pub mod breaks;
+mod color;
 mod fonts;
 mod kerning;
 #[rustfmt::skip]
 mod tables;
 mod woff;
 
-pub use fonts::{catalog, Face, Fonts, Metrics, Pinned, Spec};
+pub use fonts::{catalog, Face, COLOR, Fonts, Metrics, Pinned, Spec};
 pub use kerning::kerned;
 pub use woff::unpack;
 

@@ -105,9 +105,9 @@ fn render(root: &Path, path: &str) -> Result<Rendered, String> {
                     None => drop(to.send(ToPage::End { id, error: Some("there is no such file".into()) })),
                 }
             }
-            FromPage::Font { number } => {
+            FromPage::Font { number, part } => {
                 if let Some(to) = &to {
-                    let _ = to.send(ToPage::Font { number, bytes: font(number) });
+                    let _ = to.send(ToPage::Font { number, bytes: font(number).filter(|_| part.is_none()) });
                 }
             }
             FromPage::OwnFont { number, bytes } => out.fonts.push((number, bytes.0)),

@@ -35,8 +35,8 @@ pub struct Line {
     held: VecDeque<ToPage>,
 }
 impl Line {
-    fn font(&mut self, number: u16) -> Option<Vec<u8>> {
-        (self.to)(FromPage::Font { number });
+    fn font(&mut self, number: u16, part: Option<(u32, u32)>) -> Option<Vec<u8>> {
+        (self.to)(FromPage::Font { number, part });
         loop {
             match self.from.recv().ok()? {
                 ToPage::Font { number: n, bytes } if n == number => return bytes.map(|b| b.0),
@@ -106,7 +106,7 @@ const PATIENCE: Duration = Duration::from_secs(4);
 pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
     let line = Rc::new(RefCell::new(Line { from, to, held: VecDeque::new() }));
     let other = line.clone();
-    let fonts = Fonts::new(1.0, Box::new(move |n| other.borrow_mut().font(u16::try_from(n).ok()?)));
+    let fonts = Fonts::new(1.0, Box::new(move |n, part| other.borrow_mut().font(u16::try_from(n).ok()?, part)));
     let blank = Url::parse("about:blank").unwrap_or_else(|| unreachable!("this is an address"));
     let mut p = Page {
         line,
