@@ -540,7 +540,7 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
             Some("-webkit-inline-box" | "-webkit-inline-flex") => Display::InlineFlex,
             Some("flow" | "run-in") => Display::Block,
             Some("grid-lanes") => Display::Grid,
-            Some("math") => Display::Inline,
+
             Some("ruby-base") => Display::Inline,
             Some("ruby-base-container" | "ruby-text-container") => Display::RubyText,
             Some(_) => read!(Display),
@@ -558,6 +558,7 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
                     (_, _, _, true, _) => if inline { Display::InlineTable } else { Display::Table },
                     (.., true) => if inline { Display::InlineBlock } else { Display::FlowRoot },
                     _ if has("ruby") => Display::Ruby,
+                    _ if has("math") => if has("block") { Display::Math } else { Display::InlineMath },
                     _ if has("flow") && (inline || has("block")) => if inline { Display::Inline } else { Display::Block },
                     _ => return None,
                 }

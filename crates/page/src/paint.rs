@@ -15,6 +15,8 @@ use std::sync::Arc;
 pub enum Art {
     Url(Rc<str>),
     Svg(NodeId, Rc<Style>),
+    /// A sign of a formula, with lines so thick in pixels.
+    Sign(char, f32, Rgba),
     Gradient(Rc<Gradient>, Rgba),
     /// One color that is seen where another picture is.
     Mask(Box<Art>, Rgba),
@@ -95,7 +97,7 @@ pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a m
     let look = html.as_ref().and_then(|h| if seen(h.id) { Some(h.id) } else { first(h, a::BODY).map(|b| b.id).filter(|b| seen(*b)) });
     let plain = if dark && tree.boxes.get(1).is_some_and(|b| b.style.dark_scheme.0) { Rgba([28, 28, 30, 255]) } else { Rgba::WHITE };
     let mut canvas = plain;
-    let whole = size(root, 0.0, 0.0);
+    let whole = size(tree, root, 0.0, 0.0);
     if let Some(id) = look {
         let s = &tree[id].style;
         canvas = s.bg_color.with(s.color).over(plain);
@@ -113,13 +115,30 @@ pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a m
 fn meets(a: Rect, b: Rect, soft: f32) -> bool {
     a[0] < b[0] + b[2] + soft && b[0] - soft < a[0] + a[2] && a[1] < b[1] + b[3] + soft && b[1] - soft < a[1] + a[3]
 }
-/// How far the boxes of a fragment go to the right and down.
-pub fn size(f: &Frag, x: f32, y: f32) -> (f32, f32) {
+/// How far what can be seen of the boxes of a fragment goes to the right and down.
+pub fn size(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
     let (x, y) = (x + f.x + f.shift.0, y + f.y + f.shift.1);
+    let s = &tree[f.id].style;
+    if s.position == Position::Fixed {
+        return (0.0, 0.0);
+    }
     let mut far = (x + f.w, y + f.h);
+    let is_box = matches!(f.piece, Piece::Box) && s.display != Display::Inline;
+    // What the page's own elements cut off is cut off by the window, which scrolls.
+    let top = f.id <= 2;
+    if is_box && !top && s.overflow[0] != Overflow::Visible && s.overflow[1] != Overflow::Visible {
+        return far;
+    }
+    let (wide, high) = far;
     for c in &f.children {
-        let own = size(c, x, y);
+        let own = size(tree, c, x, y);
         far = (far.0.max(own.0), far.1.max(own.1));
+    }
+    if is_box && matches!(s.overflow[0], Overflow::Hidden | Overflow::Clip) {
+        far.0 = wide;
+    }
+    if is_box && !top && matches!(s.overflow[1], Overflow::Hidden | Overflow::Clip) {
+        far.1 = high;
     }
     far
 }
@@ -188,7 +207,7 @@ impl<'a> Painter<'a> {
         if s.overflow.iter().any(|o| matches!(o, Overflow::Auto | Overflow::Scroll)) && f.id > 2 {
             let (mut w, mut h) = (0.0f32, 0.0f32);
             for c in &f.children {
-                let (cw, ch) = size(c, x, y);
+                let (cw, ch) = size(self.tree, c, x, y);
                 (w, h) = (w.max(cw - at[0]), h.max(ch - at[1]));
             }
             if w > at[2] + 1.0 || h > at[3] + 1.0 {
@@ -372,6 +391,12 @@ impl<'a> Painter<'a> {
                     self.walk(c, x + c.x + c.shift.0, y + c.y + c.shift.1, phase, env);
                     continue;
                 }
+                Piece::Shape { what, thick } => {
+                    if phase == Phase::Lines {
+                        self.sign(c, x, y, *what, *thick, env);
+                    }
+                    continue;
+                }
                 Piece::Box => {}
             }
             let s = self.style(c.id);
@@ -494,6 +519,30 @@ impl<'a> Painter<'a> {
             self.rule(l, x, base, f.w, env);
         }
         self.link(f.id, [x, y, f.w, f.h]);
+    }
+    /// A line or a bracket of a formula.
+    fn sign(&mut self, f: &Frag, x: f32, y: f32, what: char, thick: f32, env: &Env) {
+        let s = self.style(f.id);
+        if s.visibility != Visibility::Visible {
+            return;
+        }
+        let (x, y) = (x + f.x, y + f.y);
+        let px = 1.0 / self.scale;
+        if what == breener_layout::LINE {
+            let y = self.snap(y);
+            self.rect([self.snap(x), y, self.snap(x + f.w) - self.snap(x), self.snap(f.h).max(px)], s.color, env.fade);
+            return;
+        }
+        let at = [self.snap(x), self.snap(y), self.snap(f.w).max(px), self.snap(f.h).max(px)];
+        let size = ((at[2] * self.scale).round() as u32, (at[3] * self.scale).round() as u32);
+        if f.w * f.h > 4.0e6 {
+            return;
+        }
+        let art = Art::Sign(what, (thick * self.scale).max(1.0), Rgba(rgba(s.color, env.fade)));
+        if let Some(id) = self.art.number(&art, size, y) {
+            self.items.push(Item::Picture { id, area: at, first: at, step: (at[2], at[3]) });
+        }
+        self.link(f.id, at);
     }
     fn rule(&mut self, l: &Line, x: f32, base: f32, w: f32, env: &Env) {
         let px = 1.0 / self.scale;

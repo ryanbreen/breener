@@ -1,6 +1,7 @@
 /* What a page looks like before it says anything, after section 15 of the HTML standard (docs/origin.md). */
 @namespace "http://www.w3.org/1999/xhtml";
 @namespace svg "http://www.w3.org/2000/svg";
+@namespace m "http://www.w3.org/1998/Math/MathML";
 
 area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title, source, track, audio:not([controls]) {
   display: none;
@@ -132,3 +133,18 @@ details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 details:not([open]) > :not(summary:first-of-type) { display: none; }
 
 marquee { text-align: initial; overflow: hidden !important; }
+
+/* Formulas, from appendix A of MathML Core. What it says with `math-depth` and `math-style` is in the layout. */
+m|* { display: block math; }
+m|math {
+  direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal; word-spacing: normal; font-family: math; font-size: inherit; font-style: normal;
+  font-weight: normal; display: inline math;
+}
+m|math[display="block" i] { display: block math; }
+m|semantics > :not(:first-child), m|maction > :not(:first-child) { display: none; }
+m|annotation, m|annotation-xml { display: none; }
+m|merror { border: 1px solid red; background-color: lightYellow; }
+m|mphantom { visibility: hidden; }
+m|mtable { display: inline-table; }
+m|mtr { display: table-row; }
+m|mtd { display: table-cell; text-align: center; padding: 0.5ex 0.4em; }

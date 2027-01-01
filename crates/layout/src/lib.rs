@@ -7,10 +7,13 @@ mod flow;
 mod grid;
 mod images;
 mod inline;
+mod math;
+mod operators;
 mod table;
 mod tree;
 
 pub use flow::Floats;
+pub use math::{LINE, ROOT};
 pub use images::{choose, svg_size, Natural};
 pub use tree::{build, BoxId, Child, Item, Kind, LBox, Marker, Replaced, Run, Source, Tree, What};
 
@@ -42,6 +45,8 @@ pub enum Piece {
     /// A line, which only holds what is in it.
     Line,
     Text(Text),
+    /// A sign of a formula that is drawn as large as its box, with lines so thick.
+    Shape { what: char, thick: f32 },
 }
 /// A side of a table's cell whose line it shares with its neighbor.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -357,6 +362,10 @@ impl<'a> Layout<'a> {
                 // One that is a part of its room can become as narrow as that is.
                 return if s.width.has_part() || s.max_width.has_part() { (around, w) } else { (w, w) };
             }
+            if let Kind::Math(_) = &b.kind {
+                let w = self.math_width(id);
+                return (w, w);
+            }
             if let (Some(h), Some((ratio, _))) = (s.height.of(None), s.aspect_ratio) {
                 let w = h * ratio + around;
                 return (w, w);
@@ -434,6 +443,11 @@ impl<'a> Layout<'a> {
         if let Kind::Replaced(r) = &b.kind {
             let (w, h) = self.replaced_size(id, r, space);
             (frag.w, frag.h) = (w + ax, h + ay);
+            self.relative(&mut frag, space);
+            return (frag, below);
+        }
+        if let Kind::Math(_) = &b.kind {
+            let mut frag = self.math(id, space, out);
             self.relative(&mut frag, space);
             return (frag, below);
         }

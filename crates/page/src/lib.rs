@@ -661,7 +661,7 @@ impl Page {
         let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
         self.pictures.start();
         let (items, links, canvas) = paint::paint(tree, doc, &self.fonts, &mut self.pictures, self.view.scale, self.view.dark, root, &resolve);
-        let (w, h) = paint::size(root, 0.0, 0.0);
+        let (w, h) = paint::size(tree, root, 0.0, 0.0);
         let boxes = tree.boxes.len() as u32;
         let took = start.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
         let mut made: Vec<FromPage> = Vec::new();

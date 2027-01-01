@@ -36,6 +36,11 @@ def fetch(name, pin):
             break
         subprocess.run(['git', '-C', folder, 'fetch', '--quiet', source, pin['commit']])
     try:
+        stand_in = folder / 'libs/libbreenix'
+        if stand_in.is_symlink():
+            stand_in.unlink()
+            git(folder, 'checkout-index', '--all', '--quiet')
+            git(folder, 'update-index', '--refresh', '--quiet')
         # A tree that was never checked out has nothing to lose, and looks as if all of it was deleted.
         if (folder / 'README.md').exists() and git(folder, 'status', '--porcelain', '--untracked-files=no'):
             sys.exit(f'deps: {folder} has changes of its own. Commit them where they belong first')
@@ -64,6 +69,10 @@ def main():
         for crate in (options.breenix.resolve() / 'libs').iterdir():
             links.setdefault(crate.name, crate)
         links['system'] = breengel / 'breenix/system'
+        # Wonderland reads a file of that library by its path, so its stand-in makes way for the real one.
+        stand_in = wonderland / 'libs/libbreenix'
+        shutil.rmtree(stand_in)
+        stand_in.symlink_to(links['libbreenix'])
     # Wonderland has a stand-in for the library of Breenix, for every other system.
     for crate in (wonderland / 'libs').iterdir():
         links.setdefault(crate.name, crate)

@@ -3,6 +3,7 @@
 
 use crate::counters::{marker_text, Counters};
 use crate::images::{self, Natural};
+use crate::math::{Math, Part, ATTRS};
 use breener_css::style::*;
 use breener_css::{Computed, Pseudo, Style, Styles};
 use breener_dom::{a, Atom, Document, Element, Kind as NodeKind, NodeId, Ns};
@@ -18,6 +19,8 @@ pub enum Kind {
     Inline,
     /// A picture or another thing that comes with its own size.
     Replaced(Replaced),
+    /// A part of a formula.
+    Math(Math),
 }
 #[derive(Clone, Debug)]
 pub struct Replaced {
@@ -115,6 +118,8 @@ struct Builder<'a> {
     counters: Counters,
     quotes: usize,
     depth: usize,
+    /// The size of the letters in the formula that is being built, and whether it has room.
+    formula: (f32, bool),
 }
 
 /// A box that is being filled.
@@ -132,7 +137,7 @@ struct Filling {
 pub fn build(src: &Source) -> Option<Tree> {
     let html = src.doc.html()?;
     let computed = src.styles.of(html)?;
-    let mut b = Builder { src, boxes: Vec::new(), counters: Counters::default(), quotes: 0, depth: 0 };
+    let mut b = Builder { src, boxes: Vec::new(), counters: Counters::default(), quotes: 0, depth: 0, formula: (1.0, false) };
     // The box around the root has the size of the window.
     let outer = b.add(None, Rc::new(Style { display: Display::FlowRoot, border_width: [0.0; 4], ..Style::initial(false) }), Kind::Box, 0);
     let mut f = Filling::new(outer);
@@ -147,6 +152,9 @@ impl Filling {
         Self { id, children: Vec::new(), run: Run::default(), open: Vec::new(), blank: true }
     }
 }
+
+/// How much smaller the letters are that stand low or high.
+const SMALLER: f32 = 0.71;
 
 fn blank(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
@@ -326,6 +334,12 @@ impl<'a> Builder<'a> {
         } else if e.is(a::WBR) {
             let id = f.open.last().copied().unwrap_or(f.id);
             push_char(f, '\u{200b}', id);
+        } else if e.ns == Ns::MathMl && !matches!(e.name.as_str(), "mtable" | "mtr" | "mtd") {
+            let parent = f.open.last().copied().unwrap_or(f.id);
+            let around = std::mem::replace(&mut self.formula, (1.0, s.display == Display::Math));
+            let own = self.math(n, e, c, parent);
+            self.formula = around;
+            self.place(f, own);
         } else {
             let parent = f.open.last().copied().unwrap_or(f.id);
             match self.replaced(n, e, s) {
@@ -345,6 +359,103 @@ impl<'a> Builder<'a> {
         self.counters.leave(self.depth + 1);
     }
 
+    /// A part of a formula, with those in it (MathML Core, section 3).
+    fn math(&mut self, n: NodeId, e: &Element, c: &Computed, parent: BoxId) -> BoxId {
+        let doc = self.src.doc;
+        let name = e.name.as_str();
+        let part = match name {
+            "mi" | "mn" | "mtext" | "ms" => Part::Token,
+            "mo" => Part::Op,
+            "mspace" => Part::Space,
+            "mprescripts" => Part::Before,
+            "mfrac" => Part::Fraction,
+            "msqrt" | "mroot" => Part::Root,
+            "msub" => Part::Scripts(true, false),
+            "msup" => Part::Scripts(false, true),
+            "msubsup" => Part::Scripts(true, true),
+            "munder" => Part::Limits(true, false),
+            "mover" => Part::Limits(false, true),
+            "munderover" => Part::Limits(true, true),
+            "mmultiscripts" => Part::Many,
+            "mpadded" => Part::Padded,
+            _ => Part::Row,
+        };
+        let get = |name: &str| e.attr(Atom::new(name));
+        let around = self.formula;
+        if let Some(d) = get("displaystyle") {
+            self.formula.1 = d.eq_ignore_ascii_case("true");
+        }
+        if let Some((by, n)) = get("scriptlevel").and_then(|v| Some((v.trim().starts_with(['+', '-']), v.trim().parse::<i32>().ok()?.clamp(-10, 10)))) {
+            self.formula.0 = if by { self.formula.0 } else { 1.0 } * SMALLER.powi(n);
+        }
+        let (scale, tall) = self.formula;
+        let mut m = Math { part, scale, tall, text: Vec::new(), attrs: ATTRS.iter().filter_map(|a| Some((*a, get(a)?.into()))).collect() };
+        let mut children = Vec::new();
+        if matches!(part, Part::Token | Part::Op) {
+            let text = doc.text(n);
+            m.text = text.split_ascii_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
+            if name == "mi" && m.text.len() == 1 && get("mathvariant").is_none() {
+                m.attrs.push(("slanted", "".into()));
+            }
+        }
+        let is_row = part == Part::Row || part == Part::Padded || name == "msqrt";
+        let own = self.add(Some(n), c.style.clone(), Kind::Math(m), parent);
+        if !matches!(part, Part::Token | Part::Op | Part::Space | Part::Before) {
+            // What is in `msqrt` stands in a row by itself.
+            let parent = if name == "msqrt" {
+                let style = Rc::new(c.style.anonymous(Display::InlineMath));
+                let row = self.add(None, style, Kind::Math(Math { part: Part::Row, scale, tall, text: Vec::new(), attrs: Vec::new() }), own);
+                children.push(Child::Block(row));
+                row
+            } else {
+                own
+            };
+            let mut inside = Vec::new();
+            let mut count = 0;
+            let mut here = doc.first(n);
+            while let Some(k) = here {
+                here = doc.next(k);
+                let (Some(e), Some(c)) = (doc.el(k), self.src.styles.of(k)) else { continue };
+                if c.style.display == Display::None {
+                    continue;
+                }
+                let same = self.formula;
+                let smaller = (same.0 * SMALLER, false);
+                let yes = |name: &str| get(name).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+                self.formula = match part {
+                    Part::Fraction => if same.1 { (same.0, false) } else { smaller },
+                    Part::Root if !is_row && count > 0 => (same.0 * SMALLER * SMALLER, false),
+                    Part::Limits(low, _) if count > 0 && yes(if low && count == 1 { "accentunder" } else { "accent" }) => (same.0, false),
+                    Part::Scripts(..) | Part::Limits(..) | Part::Many if count > 0 => smaller,
+                    _ => same,
+                };
+                self.depth += 1;
+                let id = if e.ns == Ns::MathMl && e.name.as_str() != "mtable" {
+                    self.math(k, e, c, parent)
+                } else {
+                    // A table, or another thing from outside.
+                    self.formula.1 = e.attr(Atom::new("displaystyle")).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+                    let style = if c.style.display == Display::Inline { Rc::new(Style { display: Display::InlineBlock, ..(*c.style).clone() }) } else { c.style.clone() };
+                    let id = self.add(Some(k), style, Kind::Box, parent);
+                    self.fill(id, k, e, c);
+                    id
+                };
+                self.depth -= 1;
+                self.formula = same;
+                inside.push(Child::Block(id));
+                count += 1;
+            }
+            if name == "msqrt" {
+                self.boxes[parent as usize].children = inside;
+            } else {
+                children = inside;
+            }
+        }
+        self.boxes[own as usize].children = children;
+        self.formula = around;
+        own
+    }
+
     fn inline(&mut self, f: &mut Filling, n: NodeId, c: &Computed, parent: BoxId) {
         let own = self.add(Some(n), c.style.clone(), Kind::Inline, parent);
         f.run.items.push(Item::Open(own, true));
@@ -357,6 +468,32 @@ impl<'a> Builder<'a> {
         self.pseudo(f, n, c, Pseudo::After);
         f.open.pop();
         f.run.items.push(Item::Close(own, true));
+    }
+
+    /// What is in a cell of a formula's table is a row.
+    fn cell_of_formula(&mut self, inside: &mut Filling, n: NodeId, c: &Computed) {
+        let doc = self.src.doc;
+        let style = Rc::new(c.style.anonymous(Display::InlineMath));
+        let (scale, tall) = self.formula;
+        let row = self.add(None, style, Kind::Math(Math { part: Part::Row, scale, tall, text: Vec::new(), attrs: Vec::new() }), inside.id);
+        let mut children = Vec::new();
+        let mut here = doc.first(n);
+        while let Some(k) = here {
+            here = doc.next(k);
+            let (Some(e), Some(c)) = (doc.el(k), self.src.styles.of(k)) else { continue };
+            if c.style.display == Display::None {
+                continue;
+            }
+            children.push(Child::Block(if e.ns == Ns::MathMl && e.name.as_str() != "mtable" {
+                self.math(k, e, c, row)
+            } else {
+                let id = self.add(Some(k), c.style.clone(), Kind::Box, row);
+                self.fill(id, k, e, c);
+                id
+            }));
+        }
+        self.boxes[row as usize].children = children;
+        self.place(inside, row);
     }
 
     /// What is in a box of its own.
@@ -381,6 +518,8 @@ impl<'a> Builder<'a> {
             } else {
                 self.text(&mut inside, &text.0, own);
             }
+        } else if e.ns == Ns::MathMl && e.name.as_str() == "mtd" {
+            self.cell_of_formula(&mut inside, n, c);
         } else {
             self.nodes(&mut inside, n);
         }

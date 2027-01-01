@@ -9,6 +9,7 @@ use breener_css::values::{color, Context};
 use breener_css::{Color, Rgba, Style};
 use breener_dom::{a, Atom, Document, Element, Kind, NodeId, Ns};
 use breener_text::{Fonts, Spec};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -119,12 +120,52 @@ pub fn draw(doc: &Document, root: NodeId, (w, h): (u32, u32), text: &Rc<Style>, 
     d.canvas.image()
 }
 
+/// Write out the abbreviations that a file defines before its first element, as `<!ENTITY name "value">`. What they
+/// make of it is never longer than a few times the file.
+fn own_words<'t>(head: &str, text: &'t str) -> Cow<'t, str> {
+    let mut all: HashMap<&str, &str> = HashMap::new();
+    for one in head.split("<!ENTITY").skip(1).take(500) {
+        let Some((name, rest)) = one.trim_start().split_once(|c: char| c.is_ascii_whitespace()) else { continue };
+        let rest = rest.trim_start();
+        let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else { continue };
+        if let Some(value) = rest[1..].split(quote).next() {
+            all.entry(name).or_insert(value);
+        }
+    }
+    let mut text = Cow::Borrowed(text);
+    let most = text.len() * 4 + 100_000;
+    // One can use another.
+    for _ in 0..3 {
+        if all.is_empty() || !text.contains('&') {
+            break;
+        }
+        let mut out = String::with_capacity(text.len());
+        for (n, part) in text.split('&').enumerate() {
+            let value = part.split_once(';').and_then(|(name, rest)| Some((*all.get(name)?, rest)));
+            match value {
+                Some((value, rest)) if n > 0 && out.len() < most => {
+                    out.push_str(value);
+                    out.push_str(rest);
+                }
+                _ => {
+                    if n > 0 {
+                        out.push('&');
+                    }
+                    out.push_str(part);
+                }
+            }
+        }
+        text = Cow::Owned(out);
+    }
+    text
+}
+
 /// A whole file.
 pub fn read(bytes: &[u8]) -> Option<(Document, NodeId)> {
     let text = String::from_utf8_lossy(bytes);
     // The parser of HTML reads the elements of SVG with their own names, and never fails.
     let at = text.find("<svg").or_else(|| text.find(":svg").and_then(|n| text[..n].rfind('<')))?;
-    let doc = breener_html::parse(&text[at..]);
+    let doc = breener_html::parse(&own_words(&text[..at], &text[at..]));
     let root = doc.all(doc.root()).find(|n| doc.el(*n).is_some_and(|e| e.name == a::SVG && e.ns == Ns::Svg))?;
     Some((doc, root))
 }

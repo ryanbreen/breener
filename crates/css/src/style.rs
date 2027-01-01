@@ -33,6 +33,7 @@ words! {
         Flex "flex" InlineFlex "inline-flex" Grid "grid" InlineGrid "inline-grid" Table "table" InlineTable "inline-table"
         RowGroup "table-row-group" HeaderGroup "table-header-group" FooterGroup "table-footer-group" Row "table-row" Cell "table-cell"
         Column "table-column" ColumnGroup "table-column-group" Caption "table-caption" Ruby "ruby" RubyText "ruby-text"
+        Math "block math" InlineMath "math"
     }
     Position { Static "static" Relative "relative" Absolute "absolute" Fixed "fixed" Sticky "sticky" }
     Float { None "none" Left "left" Right "right" }
@@ -91,7 +92,7 @@ words! {
 impl Display {
     /// Whether the box stands in a line.
     pub fn is_inline(self) -> bool {
-        matches!(self, Self::Inline | Self::InlineBlock | Self::InlineFlex | Self::InlineGrid | Self::InlineTable | Self::Ruby | Self::RubyText)
+        matches!(self, Self::Inline | Self::InlineBlock | Self::InlineFlex | Self::InlineGrid | Self::InlineTable | Self::Ruby | Self::RubyText | Self::InlineMath)
     }
     pub fn is_table_part(self) -> bool {
         matches!(self, Self::RowGroup | Self::HeaderGroup | Self::FooterGroup | Self::Row | Self::Cell | Self::Column | Self::ColumnGroup | Self::Caption)
@@ -103,6 +104,7 @@ impl Display {
             Self::InlineGrid => Self::Grid,
             Self::InlineTable => Self::Table,
             Self::InlineBlock => Self::FlowRoot,
+            Self::InlineMath => Self::Math,
             d if d.is_inline() || d.is_table_part() => Self::Block,
             d => d,
         }

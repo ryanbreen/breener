@@ -7,7 +7,7 @@ use breener_css::{Color, Len, Rgba, Style};
 use breener_dom::{Document, NodeId};
 use breener_layout::{svg_size, Natural};
 use breener_picture::paint::{pick, ramp, Stop};
-use breener_picture::{decode, size, svg, Image};
+use breener_picture::{decode, signs, size, svg, Image};
 use breener_text::Fonts;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -26,6 +26,7 @@ enum File {
 enum Key {
     Url(Rc<str>),
     Svg(NodeId),
+    Sign(char, u32, [u8; 4]),
     /// A gradient by what it says.
     Gradient(String),
     Mask(Box<Key>, [u8; 4]),
@@ -125,6 +126,7 @@ fn make(files: &HashMap<Rc<str>, File>, art: &Art, size: (u32, u32), doc: &Docum
             _ => None,
         },
         Art::Svg(n, style) => Some(svg::draw(doc, *n, size, style, Some(fonts))),
+        Art::Sign(c, thick, color) => Some(signs::draw(*c, size, *thick, *color)),
         Art::Gradient(g, text) => Some(gradient(g, *text, size)),
         Art::Mask(of, color) => {
             let mut image = make(files, of, size, doc, fonts)?;
@@ -178,6 +180,7 @@ impl Pictures {
                 Key::Url(u.clone())
             }
             Art::Svg(n, _) => Key::Svg(*n),
+            Art::Sign(c, thick, color) => Key::Sign(*c, thick.to_bits(), color.0),
             Art::Gradient(g, c) => Key::Gradient(format!("{g:?}{c:?}")),
             Art::Mask(of, c) => Key::Mask(Box::new(self.key(of, y)?), c.0),
         })

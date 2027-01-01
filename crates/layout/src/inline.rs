@@ -1075,16 +1075,9 @@ impl Drawn<'_, '_> {
         if b.what == What::Tab {
             shown.push(' ');
         } else if b.level % 2 == 1 {
-            // From the right: the letters turn around, and a mark stays behind its letter.
-            let mut at = chars.len();
-            while at > 0 {
-                let mut start = at - 1;
-                while start > 0 && (breener_text::is_mark(chars[start]) || chars[start] == breener_text::NOTHING) {
-                    start -= 1;
-                }
-                shown.extend(chars[start..at].iter().filter(|c| !breener_text::is_invisible(**c)).map(|c| bidi::mirrored(*c)));
-                at = start;
-            }
+            // From the right: the letters turn around. A mark comes before its letter then, at whose left edge its
+            // shape begins: the fonts are made for a pen that goes to the left.
+            shown.extend(chars.iter().rev().filter(|c| !breener_text::is_invisible(**c)).map(|c| bidi::mirrored(*c)));
         } else {
             shown.extend(chars.iter().filter(|c| !breener_text::is_invisible(**c)));
         }

@@ -11,6 +11,7 @@ mod gif;
 #[allow(clippy::all)]
 mod jpeg;
 pub mod paint;
+pub mod signs;
 mod png;
 mod reduce;
 pub mod svg;
