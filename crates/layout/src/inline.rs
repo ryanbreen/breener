@@ -154,7 +154,7 @@ impl Layout<'_> {
                 owners[from as usize..to as usize].fill(id);
             }
         }
-        let ends = breaks(&run.text, |n| {
+        let mut ends = breaks(&run.text, |n| {
             let s = self.style(owners[n.min(owners.len() - 1)]);
             Rules {
                 all: s.word_break == WordBreak::BreakAll,
@@ -164,6 +164,12 @@ impl Layout<'_> {
                 spaces: s.collapse == Collapse::BreakSpaces,
             }
         });
+        // A line may end beside a box in it even where a blank that holds words together is (CSS Text, section 5.1).
+        for n in 1..run.text.len() {
+            if matches!((run.text[n - 1], run.text[n]), ('\u{a0}', '\u{fffc}') | ('\u{fffc}', '\u{a0}')) {
+                ends[n] = Break::May;
+            }
+        }
         let forced = matches!(self.style(block).unicode_bidi, UnicodeBidi::Override | UnicodeBidi::IsolateOverride) && (base == 1 || bidi::needed(&run.text));
         let base = if self.style(block).unicode_bidi == UnicodeBidi::Plaintext { bidi::first_level(&run.text).unwrap_or(base) } else { base };
         let asks = forced || run.items.iter().any(|i| matches!(i, Item::Open(id, _) if self.style(*id).unicode_bidi != UnicodeBidi::Normal));

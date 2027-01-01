@@ -275,6 +275,13 @@ impl<'s> Texts<'s> {
             }
         }
     }
+    /// Whether text of another color waits where this goes. What is drawn at once keeps no order between colors.
+    fn meets(&self, a: Area, fg: Ink4, size: f32) -> bool {
+        self.0.iter().any(|w| w.run.fg != fg && {
+            let m = meet(w.room, a);
+            m.w > 2 && m.h as f32 > size * 0.4
+        })
+    }
     fn is_under(&self, a: Area) -> bool {
         self.0.iter().any(|w| {
             let m = meet(w.room, a);
@@ -327,6 +334,9 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
                 }
                 let key = (text.font, text.slant);
                 let fg = ink(text.color);
+                if texts.meets(room, fg, size) {
+                    texts.flush(fb, tools, brush);
+                }
                 let mut add = |bytes: &'_ [u8], x: i32| {
                     for by in 0..=i32::from(text.bold) {
                         // The lifetime is that of the list.
