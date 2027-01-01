@@ -653,33 +653,13 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
         P::BackgroundImage => s.bg_image = each(t, |t| image(t, c))?,
         P::BackgroundPositionX => s.bg_x = each(t, |t| side(t, c, ["left", "right"]))?,
         P::BackgroundPositionY => s.bg_y = each(t, |t| side(t, c, ["top", "bottom"]))?,
-        P::BackgroundSize => s.bg_size = each(t, |t| {
-            if is(t, "cover") {
-                return Some(BgSize::Cover);
-            }
-            if is(t, "contain") {
-                return Some(BgSize::Contain);
-            }
-            let all = words(t);
-            let read = |t: &[Token]| if is(t, "auto") { Some(Len::Auto) } else { positive(t, c) };
-            Some(BgSize::Is(read(all.first()?)?, all.get(1).map_or(Some(Len::Auto), |y| read(y))?))
-        })?,
-        P::BackgroundRepeat => s.bg_repeat = each(t, |t| {
-            let one = |t: &[Token]| Some(match &*word(t)? {
-                "repeat" => Repeat::Repeat,
-                "no-repeat" => Repeat::No,
-                "space" => Repeat::Space,
-                "round" => Repeat::Round,
-                _ => return None,
-            });
-            Some(match words(t)[..] {
-                [w] if is(w, "repeat-x") => (Repeat::Repeat, Repeat::No),
-                [w] if is(w, "repeat-y") => (Repeat::No, Repeat::Repeat),
-                [w] => (one(w)?, one(w)?),
-                [x, y] => (one(x)?, one(y)?),
-                _ => return None,
-            })
-        })?,
+        P::BackgroundSize => s.bg_size = each(t, |t| picture_size(t, c))?,
+        P::BackgroundRepeat => s.bg_repeat = each(t, picture_repeat)?,
+        P::MaskImage => s.mask_image = each(t, |t| image(t, c))?,
+        P::MaskPositionX => s.mask_x = each(t, |t| side(t, c, ["left", "right"]))?,
+        P::MaskPositionY => s.mask_y = each(t, |t| side(t, c, ["top", "bottom"]))?,
+        P::MaskSize => s.mask_size = each(t, |t| picture_size(t, c))?,
+        P::MaskRepeat => s.mask_repeat = each(t, picture_repeat)?,
         P::BackgroundOrigin => s.bg_origin = each(t, |t| BoxPart::read(t).filter(|p| *p != BoxPart::Text))?,
         P::BackgroundClip => s.bg_clip = each(t, BoxPart::read)?,
         P::BackgroundAttachment => s.bg_fixed = each(t, |t| match &*word(t)? {
@@ -813,12 +793,58 @@ fn initial() -> Vec<Token> {
 }
 
 /// The longhands of a shorthand, each with its value. None for a name that is no shorthand, and for a bad value.
+fn picture_size(t: &[Token], c: &Context) -> Option<BgSize> {
+    if is(t, "cover") {
+        return Some(BgSize::Cover);
+    }
+    if is(t, "contain") {
+        return Some(BgSize::Contain);
+    }
+    let all = words(t);
+    let read = |t: &[Token]| if is(t, "auto") { Some(Len::Auto) } else { positive(t, c) };
+    Some(BgSize::Is(read(all.first()?)?, all.get(1).map_or(Some(Len::Auto), |y| read(y))?))
+}
+fn picture_repeat(t: &[Token]) -> Option<(Repeat, Repeat)> {
+    let one = |t: &[Token]| Some(match &*word(t)? {
+        "repeat" => Repeat::Repeat,
+        "no-repeat" => Repeat::No,
+        "space" => Repeat::Space,
+        "round" => Repeat::Round,
+        _ => return None,
+    });
+    Some(match words(t)[..] {
+        [w] if is(w, "repeat-x") => (Repeat::Repeat, Repeat::No),
+        [w] if is(w, "repeat-y") => (Repeat::No, Repeat::Repeat),
+        [w] => (one(w)?, one(w)?),
+        [x, y] => (one(x)?, one(y)?),
+        _ => return None,
+    })
+}
+
 pub fn expand(name: &str, t: &[Token]) -> Option<Parts> {
     let t = trim(t);
     let props = longhands(name)?;
     let wide = matches!(word(t).as_deref(), Some("inherit" | "initial" | "unset" | "revert" | "revert-layer"));
     if wide {
         return Some(props.into_iter().map(|p| (p, t.to_vec())).collect());
+    }
+    // A mask is written as a background is, with a few words of its own.
+    if let Some(rest) = name.strip_prefix("mask") {
+        let own = ["alpha", "luminance", "match-source", "add", "subtract", "intersect", "exclude", "no-clip"];
+        let mut all: Vec<Token> = Vec::new();
+        for w in words(t).into_iter().filter(|w| !own.iter().any(|o| is(w, o))) {
+            all.extend_from_slice(w);
+            all.push(Token::Space);
+        }
+        let parts = expand(&format!("background{rest}"), &all)?;
+        return Some(parts.into_iter().filter_map(|(p, v)| Some((match p {
+            Prop::BackgroundImage => Prop::MaskImage,
+            Prop::BackgroundPositionX => Prop::MaskPositionX,
+            Prop::BackgroundPositionY => Prop::MaskPositionY,
+            Prop::BackgroundSize => Prop::MaskSize,
+            Prop::BackgroundRepeat => Prop::MaskRepeat,
+            _ => return None,
+        }, v))).collect());
     }
     let (c, base) = (Context::default(), Style::initial(false));
     let good = |p: Prop, t: &[Token]| set(&mut base.clone(), &base, p, t, &c);
@@ -1191,6 +1217,8 @@ pub fn longhands(name: &str) -> Option<Vec<Prop>> {
         "columns" => vec![P::ColumnWidth, P::ColumnCount],
         "column-rule" => vec![P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor],
         "background-position" => vec![P::BackgroundPositionX, P::BackgroundPositionY],
+        "mask-position" => vec![P::MaskPositionX, P::MaskPositionY],
+        "mask" => vec![P::MaskImage, P::MaskPositionX, P::MaskPositionY, P::MaskSize, P::MaskRepeat],
         "background" => vec![
             P::BackgroundColor, P::BackgroundImage, P::BackgroundPositionX, P::BackgroundPositionY, P::BackgroundSize, P::BackgroundRepeat,
             P::BackgroundOrigin, P::BackgroundClip, P::BackgroundAttachment,
@@ -1240,6 +1268,7 @@ pub fn modern(name: &str) -> &str {
         own => own.strip_prefix("-webkit-").filter(|rest| {
             matches!(*rest, "box-sizing" | "transform" | "border-radius" | "box-shadow" | "flex" | "flex-direction" | "flex-wrap" | "flex-flow"
                 | "flex-grow" | "flex-shrink" | "flex-basis" | "order" | "justify-content" | "align-items" | "align-self" | "align-content"
+                | "mask" | "mask-image" | "mask-size" | "mask-position" | "mask-position-x" | "mask-position-y" | "mask-repeat"
                 | "background-size" | "background-clip" | "background-origin" | "column-count" | "column-width" | "columns" | "column-gap"
                 | "column-rule" | "clip-path" | "opacity" | "transform-origin" | "text-decoration" | "text-decoration-line")
         }).unwrap_or(own),

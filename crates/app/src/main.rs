@@ -24,7 +24,7 @@ breener [--picture FILE] [--middle FILE] [--measure] ADDRESS
   --dark           as if the system were dark
   --cache DIR      keep files from the network here
   --save DIR       write down every file as it came from the network
-  --saved DIR      take files from such a directory alone";
+  --saved DIR      take files from such a directory alone, or only what is there with --save DIR";
 
 fn main() {
     let mut options = Options::default();

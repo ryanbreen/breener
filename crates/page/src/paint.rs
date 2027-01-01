@@ -16,6 +16,8 @@ pub enum Art {
     Url(Rc<str>),
     Svg(NodeId, Rc<Style>),
     Gradient(Rc<Gradient>, Rgba),
+    /// One color that is seen where another picture is.
+    Mask(Box<Art>, Rgba),
 }
 /// Who has the pictures. Sizes are in pixels of the screen, and places in those of CSS.
 pub trait Gallery {
@@ -73,6 +75,8 @@ pub struct Painter<'a> {
     /// The element whose background is that of the whole page.
     root_look: Option<BoxId>,
     scrollers: u32,
+    /// What the pictures of a background are drawn in, if they are a mask.
+    tint: Option<Rgba>,
 }
 
 fn rgba(c: Rgba, fade: f32) -> Color {
@@ -81,7 +85,7 @@ fn rgba(c: Rgba, fade: f32) -> Color {
 
 /// Everything there is to draw, and the color behind all of it.
 pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a mut dyn Gallery, scale: f32, dark: bool, root: &Frag, resolve: &'a dyn Fn(&str) -> String) -> (Vec<Item>, Vec<Arc<str>>, Color) {
-    let mut p = Painter { tree, doc, fonts, art, scale, items: Vec::new(), links: Vec::new(), resolve, numbers: HashMap::new(), root_look: None, scrollers: 0 };
+    let mut p = Painter { tree, doc, fonts, art, scale, items: Vec::new(), links: Vec::new(), resolve, numbers: HashMap::new(), root_look: None, scrollers: 0, tint: None };
     let first = |f: &Frag, name| f.children.iter().find(|c| tree[c.id].node.is_some_and(|n| doc.is(n, name))).cloned();
     let seen = |id: BoxId| {
         let s = &tree[id].style;
@@ -105,6 +109,10 @@ pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a m
     (p.items, p.links, canvas.0)
 }
 
+/// Whether a shadow that is this soft reaches a place.
+fn meets(a: Rect, b: Rect, soft: f32) -> bool {
+    a[0] < b[0] + b[2] + soft && b[0] - soft < a[0] + a[2] && a[1] < b[1] + b[3] + soft && b[1] - soft < a[1] + a[3]
+}
 /// How far the boxes of a fragment go to the right and down.
 pub fn size(f: &Frag, x: f32, y: f32) -> (f32, f32) {
     let (x, y) = (x + f.x + f.shift.0, y + f.y + f.shift.1);
@@ -551,9 +559,42 @@ impl<'a> Painter<'a> {
                     continue;
                 }
                 let radius = (r[0] + if r[0] > 0.0 { sh.spread } else { 0.0 }).max(0.0);
-                self.items.push(if sh.blur <= 0.5 { Item::Round { at, radius: [radius; 4], color } } else { Item::Shadow { at, radius, blur: sh.blur, color } });
+                let item = if sh.blur > 0.5 {
+                    Item::Shadow { at, radius, blur: sh.blur, color }
+                } else if radius > 0.0 {
+                    Item::Round { at, radius: [radius; 4], color }
+                } else {
+                    Item::Rect { at, color }
+                };
+                if s.bg_color.with(s.color).alpha() == 255 {
+                    self.items.push(item);
+                    continue;
+                }
+                // A box that can be looked through shows nothing of its own shadow.
+                let far = sh.blur + 1.0;
+                let (x0, y0, x1, y1) = (at[0] - far, at[1] - far, at[0] + at[2] + far, at[1] + at[3] + far);
+                let own = self.snapped(x, y, f.w, f.h);
+                let (bx, by) = (own[0] + own[2], own[1] + own[3]);
+                for part in [[x0, y0, x1 - x0, own[1] - y0], [x0, by, x1 - x0, y1 - by], [x0, own[1], own[0] - x0, own[3]], [bx, own[1], x1 - bx, own[3]]] {
+                    if part[2] > far.fract() && part[3] > 0.0 && meets(part, at, sh.blur) {
+                        self.inside(&[Layer::Clip { at: part, radius: [0.0; 4] }], |p| p.items.push(item.clone()));
+                    }
+                }
             }
-            if self.root_look != Some(f.id) {
+            let masked = s.mask_image.iter().any(|i| *i != Image::None);
+            if masked {
+                // A mask over a color is how pages draw their icons. Nothing is seen before it is there.
+                let bg = s.bg_color.with(s.color).faded(env.fade);
+                if bg.alpha() > 0 {
+                    let own = Style {
+                        bg_image: s.mask_image.clone(), bg_x: s.mask_x.clone(), bg_y: s.mask_y.clone(), bg_size: s.mask_size.clone(), bg_repeat: s.mask_repeat.clone(),
+                        bg_origin: Rc::new([BoxPart::Border]), bg_clip: Rc::new([BoxPart::Border]), ..s.clone()
+                    };
+                    self.tint = Some(bg);
+                    self.pictures(&own, at, at, [0.0; 4], [0.0; 4], env);
+                    self.tint = None;
+                }
+            } else if self.root_look != Some(f.id) {
                 let bg = s.bg_color.with(s.color);
                 let clip = s.bg_clip.last().copied().unwrap_or(BoxPart::Border);
                 if bg.alpha() > 0 && clip != BoxPart::Text && f.edges.is_none() {
@@ -602,6 +643,11 @@ impl<'a> Painter<'a> {
                 Image::Url(u) => Art::Url(u.clone()),
                 Image::Gradient(g) => Art::Gradient(g.clone(), s.color),
             };
+            let plain = art.clone();
+            let art = match self.tint {
+                Some(c) => Art::Mask(Box::new(art), c),
+                None => art,
+            };
             let inner = [pad[0] + padding[3], pad[1] + padding[0], pad[2] - padding[1] - padding[3], pad[3] - padding[0] - padding[2]];
             let of = |p: BoxPart| match p { BoxPart::Padding => pad, BoxPart::Content => inner, _ => at };
             let origin = of(s.bg_origin[n % s.bg_origin.len()]);
@@ -609,7 +655,7 @@ impl<'a> Painter<'a> {
             if origin[2] <= 0.0 || origin[3] <= 0.0 || clip[2] <= 0.0 || clip[3] <= 0.0 {
                 continue;
             }
-            let natural = match &art {
+            let natural = match &plain {
                 Art::Url(u) => match self.art.natural(u) {
                     Some(n) => n,
                     None => {

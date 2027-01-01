@@ -141,10 +141,14 @@ impl Shared {
         let bare = url.bare().to_string();
         if let Some(dir) = &self.places.saved {
             let kept = Kept::open(&dir.join(cache::name("", &bare))).filter(|k| k.url == bare);
-            let Some(kept) = kept else {
-                return Err(Broken::new("This address was not saved", "Breener was started with saved pages alone, and this is none of them."));
-            };
-            return self.give(job, url, &kept);
+            match kept {
+                Some(kept) => return self.give(job, url, &kept),
+                // With a place to save to, what is missing there comes from the network after all.
+                None if self.places.save.is_none() => {
+                    return Err(Broken::new("This address was not saved", "Breener was started with saved pages alone, and this is none of them."));
+                }
+                None => {}
+            }
         }
         let old = self.cache.find(&job.site, &bare);
         if let Some(kept) = &old {

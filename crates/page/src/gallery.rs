@@ -28,6 +28,7 @@ enum Key {
     Svg(NodeId),
     /// A gradient by what it says.
     Gradient(String),
+    Mask(Box<Key>, [u8; 4]),
 }
 struct Slot {
     id: u32,
@@ -121,6 +122,15 @@ fn make(files: &HashMap<Rc<str>, File>, art: &Art, size: (u32, u32), doc: &Docum
         },
         Art::Svg(n, style) => Some(svg::draw(doc, *n, size, style, Some(fonts))),
         Art::Gradient(g, text) => Some(gradient(g, *text, size)),
+        Art::Mask(of, color) => {
+            let mut image = make(files, of, size, doc, fonts)?;
+            let [r, g, b, a] = color.0;
+            for p in &mut image.pixels {
+                *p = [r, g, b, (u32::from(p[3]) * u32::from(a) / 255) as u8];
+            }
+            image.opaque = false;
+            Some(image)
+        }
     }
 }
 
@@ -132,19 +142,7 @@ impl Gallery for Pictures {
         }
     }
     fn number(&mut self, art: &Art, size: (u32, u32), y: f32) -> Option<u32> {
-        let key = match art {
-            Art::Url(u) => {
-                if self.natural(u).is_none() {
-                    if !self.lazy.contains(u) || y < self.near.1 {
-                        self.want(u);
-                    }
-                    return None;
-                }
-                Key::Url(u.clone())
-            }
-            Art::Svg(n, _) => Key::Svg(*n),
-            Art::Gradient(g, c) => Key::Gradient(format!("{g:?}{c:?}")),
-        };
+        let key = self.key(art, y)?;
         if size.0 == 0 || size.1 == 0 {
             return None;
         }
@@ -160,6 +158,25 @@ impl Gallery for Pictures {
             slot.y = self.near.0.max(slot.y);
         }
         Some(slot.id)
+    }
+}
+
+impl Pictures {
+    fn key(&mut self, art: &Art, y: f32) -> Option<Key> {
+        Some(match art {
+            Art::Url(u) => {
+                if self.natural(u).is_none() {
+                    if !self.lazy.contains(u) || y < self.near.1 {
+                        self.want(u);
+                    }
+                    return None;
+                }
+                Key::Url(u.clone())
+            }
+            Art::Svg(n, _) => Key::Svg(*n),
+            Art::Gradient(g, c) => Key::Gradient(format!("{g:?}{c:?}")),
+            Art::Mask(of, c) => Key::Mask(Box::new(self.key(of, y)?), c.0),
+        })
     }
 }
 

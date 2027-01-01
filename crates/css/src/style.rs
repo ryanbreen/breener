@@ -367,6 +367,11 @@ properties! {
     BackgroundOrigin "background-origin" no [bg_origin]
     BackgroundClip "background-clip" no [bg_clip]
     BackgroundAttachment "background-attachment" no [bg_fixed]
+    MaskImage "mask-image" no [mask_image]
+    MaskPositionX "mask-position-x" no [mask_x]
+    MaskPositionY "mask-position-y" no [mask_y]
+    MaskSize "mask-size" no [mask_size]
+    MaskRepeat "mask-repeat" no [mask_repeat]
     Opacity "opacity" no [opacity]
     Transform "transform" no [transform]
     Translate "translate" no [translate]
@@ -540,6 +545,11 @@ pub struct Style {
     pub bg_origin: Rc<[BoxPart]>,
     pub bg_clip: Rc<[BoxPart]>,
     pub bg_fixed: Rc<[bool]>,
+    pub mask_image: Rc<[Image]>,
+    pub mask_x: Rc<[Len]>,
+    pub mask_y: Rc<[Len]>,
+    pub mask_size: Rc<[BgSize]>,
+    pub mask_repeat: Rc<[(Repeat, Repeat)]>,
     pub opacity: f32,
     pub transform: Rc<[Transform]>,
     pub translate: Option<(Len, Len)>,
@@ -703,6 +713,11 @@ impl Style {
             bg_origin: s.origin.clone(),
             bg_clip: s.clip.clone(),
             bg_fixed: s.fixed.clone(),
+            mask_image: s.images.clone(),
+            mask_x: s.part.clone(),
+            mask_y: s.part.clone(),
+            mask_size: s.sizes.clone(),
+            mask_repeat: s.repeats.clone(),
             opacity: 1.0,
             transform: Rc::new([]),
             translate: None,

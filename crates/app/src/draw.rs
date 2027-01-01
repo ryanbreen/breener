@@ -257,8 +257,10 @@ impl<'s> Texts<'s> {
         all.sort_by_key(|w| w.key);
         while let Some(key) = all.last().map(|w| w.key) {
             let at = all.partition_point(|w| w.key < key);
-            let runs: Vec<TextRun<'s>> = all.drain(at..).map(|w| w.run).collect();
+            let mut runs: Vec<TextRun<'s>> = all.drain(at..).map(|w| w.run).collect();
             if let Some(f) = tools.face(brush, key) {
+                // The pen is at the top of the line for the one who draws, and a list has the base.
+                runs.iter_mut().for_each(|r| r.y -= (f.metrics(r.size).ascender + 0.5) as i32);
                 draw_runs(fb, f, &runs);
             }
         }

@@ -66,6 +66,12 @@ impl Floats {
         let next = self.all.iter().filter(|f| f.y1 > y + 0.005).map(|f| f.y1).fold(f32::INFINITY, f32::min);
         if next.is_finite() { next } else { y + 1.0 }
     }
+    /// The same for a place that counts from somewhere else. Far down a long page a sum is rounded, and the next place
+    /// must be lower all the same, or the search for it would never end.
+    pub(crate) fn lower_from(&self, top: f32, y: f32) -> f32 {
+        let next = self.lower(top + y) - top;
+        if top + next > top + y + 0.005 { next } else { y + 0.1f32.max(top.abs() * 1e-6) }
+    }
     pub(crate) fn clear(&self, which: Clear) -> f32 {
         self.all.iter().filter(|f| match which {
             Clear::None => false,
@@ -78,7 +84,7 @@ impl Floats {
         let mut y = y.max(if self.all.is_empty() { f32::NEG_INFINITY } else { self.last });
         loop {
             let (l, r) = self.band(x0, x1, y, h);
-            let free = (l, r) == (0.0, x1 - x0) || y >= self.bottom;
+            let free = l < 0.01 && r > x1 - x0 - 0.01 || y >= self.bottom;
             if r - l + 0.01 >= w || free {
                 let x = x0 + if left { l } else { r - w };
                 self.last = y;
@@ -299,7 +305,7 @@ impl Layout<'_> {
         let mut tries = 0;
         loop {
             let (l, r) = floats.band(at.0, at.0 + w, at.1 + *y, 0.0);
-            let free = (l, r) == (0.0, w);
+            let free = l < 0.01 && r > w - 0.01 || at.1 + *y >= floats.bottom;
             let (x0, x1) = (l.max(ml), r.min(w - mr));
             let room = x1 - x0;
             let least = match own {
@@ -308,7 +314,7 @@ impl Layout<'_> {
                 None => self.clamp_width(id, around, &space, around),
             };
             if !free && least > room + 0.01 {
-                *y = floats.lower(at.1 + *y) - at.1;
+                *y = floats.lower_from(at.1, *y);
                 continue;
             }
             let wide = own.unwrap_or_else(|| {
@@ -325,12 +331,12 @@ impl Layout<'_> {
                 let fits = nr.min(w - mr) - nl.max(ml) >= f.w - 0.01;
                 if !fits {
                     out.truncate(from);
-                    *y = floats.lower(at.1 + *y) - at.1;
+                    *y = floats.lower_from(at.1, *y);
                     continue;
                 }
             }
             let (l, r) = (nl, nr);
-            f.x = if free && (nl, nr) == (0.0, w) {
+            f.x = if free && nl < 0.01 && nr > w - 0.01 {
                 self.across(parent, left, right, f.w, w)
             } else {
                 let (x0, x1) = (l.max(ml), r.min(w - mr));

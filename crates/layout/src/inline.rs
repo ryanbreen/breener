@@ -572,7 +572,7 @@ impl Layout<'_> {
                     k += 1;
                 };
                 if lower {
-                    y = floats.lower(at.1 + y) - at.1;
+                    y = floats.lower_from(at.1, y);
                     continue;
                 }
                 let line = self.line(block, &shaped, &bits[i..end], &carry, (w, h), (l, room, indent), forced || end == bits.len(), &atoms, strut);
