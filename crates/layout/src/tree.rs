@@ -125,7 +125,15 @@ struct Builder<'a> {
 }
 
 /// A box that is being filled.
+/// A table that nobody wrote, in a line, and where the line was behind it.
+struct Waiting {
+    table: BoxId,
+    parts: Vec<Child>,
+    items: usize,
+    text: usize,
+}
 struct Filling {
+    tables: Vec<Waiting>,
     id: BoxId,
     children: Vec<Child>,
     run: Run,
@@ -151,7 +159,7 @@ pub fn build(src: &Source) -> Option<Tree> {
 
 impl Filling {
     fn new(id: BoxId) -> Self {
-        Self { id, children: Vec::new(), run: Run::default(), open: Vec::new(), blank: true }
+        Self { id, children: Vec::new(), run: Run::default(), open: Vec::new(), blank: true, tables: Vec::new() }
     }
 }
 
@@ -192,6 +200,15 @@ impl<'a> Builder<'a> {
     }
     fn finish(&mut self, mut f: Filling) -> Vec<Child> {
         self.cut(&mut f);
+        for t in std::mem::take(&mut f.tables) {
+            let children = self.table_parts(t.table, Display::InlineTable, t.parts);
+            for c in &children {
+                if let Child::Block(b) = c {
+                    self.boxes[*b as usize].parent = t.table;
+                }
+            }
+            self.boxes[t.table as usize].children = children;
+        }
         let id = f.id;
         let display = self.style(id).display;
         let mut children = f.children;
@@ -581,6 +598,8 @@ impl<'a> Builder<'a> {
             if in_line { f.run.items.push(Item::Placed(own)) } else { f.children.push(Child::Block(own)) }
         } else if s.float != Float::None {
             if in_line { f.run.items.push(Item::Float(own)) } else { f.children.push(Child::Block(own)) }
+        } else if s.display.is_table_part() && !f.open.is_empty() {
+            self.part_in_line(f, own);
         } else if s.display.is_inline() {
             self.letter = None;
             f.run.items.push(Item::Atom(own));
@@ -589,6 +608,29 @@ impl<'a> Builder<'a> {
         } else {
             self.block(f, own);
         }
+    }
+
+    /// A part of a table without one, in the middle of a line: it gets a table that stands there like a letter, together
+    /// with those that follow it.
+    fn part_in_line(&mut self, f: &mut Filling, own: BoxId) {
+        let (items, text) = (&mut f.run.items, &mut f.run.text);
+        let follows = f.tables.last().is_some_and(|t| {
+            t.items <= items.len() && t.text <= text.len() && items[t.items..].iter().all(|i| matches!(i, Item::Text(..))) && text[t.text..].iter().all(|c| blank(*c))
+        });
+        if let (true, Some(t)) = (follows, f.tables.last_mut()) {
+            items.truncate(t.items);
+            text.truncate(t.text);
+            t.parts.push(Child::Block(own));
+        } else {
+            let parent = self.boxes[own as usize].parent;
+            let style = Rc::new(self.style(parent).anonymous(Display::InlineTable));
+            let table = self.add(None, style, Kind::Box, parent);
+            self.letter = None;
+            f.run.items.push(Item::Atom(table));
+            f.run.text.push('\u{fffc}');
+            f.tables.push(Waiting { table, parts: vec![Child::Block(own)], items: f.run.items.len(), text: f.run.text.len() });
+        }
+        f.blank = false;
     }
 
     /// The first letter of a block, in a box of its own, with the quotes and brackets around it (CSS Pseudo 4).

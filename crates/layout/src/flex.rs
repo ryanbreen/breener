@@ -104,7 +104,7 @@ impl Layout<'_> {
     fn parts_inside(&self, id: BoxId) -> bool {
         let part = |b: BoxId| {
             let s = self.style(b);
-            s.height.has_part() || s.min_height.has_part() || s.max_height.has_part() || s.is_placed() || s.position == Position::Relative && (s.inset[0].has_part() || s.inset[2].has_part())
+            s.height.has_part() || s.flex_basis.has_part() || s.min_height.has_part() || s.max_height.has_part() || s.is_placed() || s.position == Position::Relative && (s.inset[0].has_part() || s.inset[2].has_part())
                 || self.tree[b].node.is_none() && self.parts_inside(b)
         };
         self.tree[id].children.iter().any(|c| match c {
@@ -186,7 +186,9 @@ impl Layout<'_> {
         let (least, most) = (limit(&s.min_height).unwrap_or(0.0), limit(&s.max_height).unwrap_or(f32::INFINITY));
         let (gap_row, gap_column) = (s.row_gap.of(Some(h.unwrap_or(0.0))).unwrap_or(0.0), s.column_gap.of(Some(w)).unwrap_or(0.0));
         let (gap, line_gap) = if row { (gap_column, gap_row) } else { (gap_row, gap_column) };
-        let space = Space::new(w, h);
+        // What a part of the height is taken from.
+        let known = h.filter(|_| !outer.vague);
+        let space = Space::new(w, known);
         // Where the margins of a style go: before, behind, above, and below.
         let sides = match (row, back) {
             (true, false) => [3, 1, 0, 2],
@@ -215,7 +217,7 @@ impl Layout<'_> {
                 let own_width = self.width_of(id, &own.width, &space, ax, margins);
                 let by_ratio = || {
                     let (r, _) = own.aspect_ratio?;
-                    let high = Self::outer(own, own.height.of(h), ay).map(|h| self.clamp_height(id, h, &space, ay)).or(tall)?;
+                    let high = Self::outer(own, own.height.of(known), ay).map(|h| self.clamp_height(id, h, &space, ay)).or(tall)?;
                     Some(if own.box_sizing == BoxSizing::Border { high * r } else { (high - ay) * r + ax })
                 };
                 let content = || replaced.or_else(by_ratio).unwrap_or_else(|| { let w = self.inner_widths(id); w.1 + ax });
@@ -240,11 +242,11 @@ impl Layout<'_> {
                 }.max(ax);
             } else {
                 let ay = border[0] + border[2] + padding[0] + padding[2];
-                let inner = self.column_space(s, own, &item, w, h);
+                let inner = self.column_space(s, own, &item, w, known);
                 (item.frag, item.out) = self.again(id, &inner);
                 let natural = item.frag.h;
                 let content = || if own.height.is_auto() { natural } else { self.again(id, &Space { loose: (false, true), ..inner }).0.h };
-                let outer_h = |len: &Len| Self::outer(own, len.of(h), ay);
+                let outer_h = |len: &Len| Self::outer(own, len.of(known), ay);
                 item.base = match &own.flex_basis {
                     Len::Auto => natural,
                     Len::Content | Len::MaxContent | Len::MinContent => content(),
@@ -298,9 +300,10 @@ impl Layout<'_> {
                     let inner = Space { fixed: (Some(items[n].size), None), ..space };
                     (items[n].frag, items[n].out) = self.again(items[n].id, &inner);
                 } else {
-                    // In a column without a height nobody can have a part of one.
-                    let vague = h.is_none() && own.height.is_auto() && own.aspect_ratio.is_none();
-                    let inner = Space { vague, ..self.column_space(s, own, &items[n], w, h) };
+                    // In a column without a height nobody can have a part of one, but in a box that always keeps its own.
+                    let stiff = own.flex_grow == 0.0 && own.flex_shrink == 0.0 && own.flex_basis.of(None).is_some();
+                    let vague = known.is_none() && own.height.is_auto() && own.aspect_ratio.is_none() && !stiff;
+                    let inner = Space { vague, ..self.column_space(s, own, &items[n], w, known) };
                     let size = items[n].size;
                     let Item { frag, out, .. } = &mut items[n];
                     self.stretch(frag, out, &inner, size);
