@@ -4,6 +4,7 @@
 mod builder;
 pub mod encoding;
 mod entities;
+pub mod xml;
 pub mod tokenizer;
 
 use breener_dom::{Atom, Attr, Document, Ns, Quirks};

@@ -163,6 +163,16 @@ fn charset_of(kind: &str) -> Option<String> {
     let at = kind.to_ascii_lowercase().find("charset=")?;
     Some(kind[at + 8..].split(';').next()?.trim().trim_matches(['"', '\'']).to_owned())
 }
+fn is_xml(kind: &str) -> bool {
+    matches!(kind, "application/xhtml+xml" | "application/xml" | "text/xml")
+}
+/// The encoding that the first line of an XML file names, or UTF-8.
+fn xml_encoding(bytes: &[u8]) -> Encoding {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).into_owned();
+    let own = head.strip_prefix("<?xml").and_then(|h| h.split("?>").next()?.split_once("encoding")).map(|p| p.1.trim_start_matches([' ', '=']));
+    let name = own.and_then(|o| o.split(['"', '\'']).nth(1)).unwrap_or("utf-8");
+    Encoding::of(name).unwrap_or(Encoding::Utf8)
+}
 fn escaped(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;")
 }
@@ -290,8 +300,8 @@ impl Page {
         match &mut self.body {
             Body::Unread(own) => {
                 own.extend_from_slice(bytes);
-                // As many as the standard looks at for what a page says of its own encoding.
-                if own.len() >= 1024 {
+                // As many as the standard looks at for what a page says of its own encoding. XML is read at its end.
+                if own.len() >= 1024 && !is_xml(&self.kind) {
                     self.start();
                 }
             }
@@ -306,7 +316,7 @@ impl Page {
     fn start(&mut self) {
         let Body::Unread(bytes) = &mut self.body else { return };
         let bytes = std::mem::take(bytes);
-        let is_page = matches!(&*self.kind, "text/html" | "application/xhtml+xml" | "" | "application/xml" | "text/xml");
+        let is_page = matches!(&*self.kind, "text/html" | "");
         let encoding = Encoding::sniff(&bytes, self.charset.as_deref());
         let mut parser = Parser::new(false);
         if self.kind.starts_with("image/") {
@@ -317,6 +327,17 @@ impl Page {
             self.body = Body::Done(Box::new(parser.end()));
             self.dirty = true;
             return;
+        }
+        if is_xml(&self.kind) {
+            let encoding = if bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0xff, 0xfe]) || self.charset.is_some() { encoding } else { xml_encoding(&bytes) };
+            let text = Decoder::new(encoding).decode(&bytes, true);
+            let (doc, bad) = breener_html::xml::parse(&text);
+            let is_known = doc.html().and_then(|h| doc.el(h)).is_some_and(|e| matches!(e.name, a::HTML | a::SVG));
+            if is_known && (bad.is_none() || doc.body().is_some()) {
+                self.body = Body::Done(Box::new(doc));
+                self.dirty = true;
+                return;
+            }
         }
         if !is_page {
             parser.feed("<!doctype html><meta name=color-scheme content='light dark'><style>pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><plaintext>");
@@ -370,7 +391,10 @@ impl Page {
         let key = r.key;
         match r.what {
             Want::Style => {
-                let loaded = if good && !r.kind.starts_with("text/html") {
+                // A page by the standards takes only what says that it is a sheet.
+                let strict = !matches!(&self.body, Body::Done(d) if d.quirks == Quirks::Yes) && !matches!(&self.body, Body::Reading(p, _) if p.document().quirks == Quirks::Yes);
+                let kind = r.kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+                let loaded = if good && (kind == "text/css" || kind.is_empty() || !strict && kind != "text/html") {
                     let encoding = Encoding::sniff(&r.bytes, charset_of(&r.kind).as_deref());
                     let encoding = if r.bytes.is_ascii() { Encoding::Utf8 } else if charset_of(&r.kind).is_none() && std::str::from_utf8(&r.bytes).is_ok() { Encoding::Utf8 } else { encoding };
                     let text = Decoder::new(encoding).decode(&r.bytes, true);

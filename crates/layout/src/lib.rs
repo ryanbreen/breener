@@ -132,10 +132,12 @@ struct Space {
     fixed: (Option<f32>, Option<f32>),
     /// Whether a width of `auto` is as wide as the content asks for, and not as the room.
     shrink: bool,
+    /// Whether the width and the height that the box has by its own style are left aside, to see what it holds.
+    loose: (bool, bool),
 }
 impl Space {
     fn new(w: f32, h: Option<f32>) -> Self {
-        Self { w, h, fixed: (None, None), shrink: false }
+        Self { w, h, fixed: (None, None), shrink: false, loose: (false, false) }
     }
     fn shrink(w: f32, h: Option<f32>) -> Self {
         Self { shrink: true, ..Self::new(w, h) }
@@ -288,6 +290,7 @@ impl<'a> Layout<'a> {
         let inner = |len: Option<f32>, around: f32| len.map(|l| if s.box_sizing == BoxSizing::Border { (l - around).max(0.0) } else { l });
         let w = match space.fixed.0 {
             Some(w) => Some((w - ax).max(0.0)),
+            None if space.loose.0 => None,
             None => match &s.width {
                 Len::Stretch => Some((space.w - ax).max(0.0)),
                 len => inner(len.of(Some(space.w)), ax),
@@ -295,6 +298,7 @@ impl<'a> Layout<'a> {
         };
         let h = match space.fixed.1 {
             Some(h) => Some((h - ay).max(0.0)),
+            None if space.loose.1 => None,
             None => inner(s.height.of(space.h), ay),
         };
         let (auto_w, auto_h) = (w.is_none(), h.is_none());
@@ -457,7 +461,7 @@ impl<'a> Layout<'a> {
         self.depth.set(self.depth.get() + 1);
         let margins = margin(1) + margin(3);
         let table = matches!(s.display, Display::Table | Display::InlineTable);
-        let height = space.fixed.1.or_else(|| Self::outer(s, s.height.of(space.h), ay).map(|h| self.clamp_height(id, h, space, ay)));
+        let height = space.fixed.1.or_else(|| Self::outer(s, s.height.of(space.h).filter(|_| !space.loose.1), ay).map(|h| self.clamp_height(id, h, space, ay)));
         let w = match space.fixed.0 {
             Some(w) => w.max(ax),
             None => {

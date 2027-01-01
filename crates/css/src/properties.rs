@@ -70,8 +70,14 @@ fn families(t: &[Token]) -> Option<Rc<[Family]>> {
 
 fn place(t: &[Token]) -> Option<Place> {
     let all: Vec<&[Token]> = words(t).into_iter().filter(|w| !is(w, "safe") && !is(w, "unsafe") && !is(w, "first") && !is(w, "legacy")).collect();
+    let safe = words(t).iter().any(|w| is(w, "safe"));
     match all[..] {
-        [one] => Place::read(one),
+        [one] => Place::read(one).map(|p| match p {
+            Place::Center if safe => Place::SafeCenter,
+            Place::End | Place::SelfEnd | Place::Right if safe => Place::SafeEnd,
+            Place::FlexEnd if safe => Place::SafeFlexEnd,
+            p => p,
+        }),
         [last, base] if is(last, "last") && is(base, "baseline") => Some(Place::LastBaseline),
         [] if !t.is_empty() => Some(Place::Normal),
         _ => None,

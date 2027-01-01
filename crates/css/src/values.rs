@@ -437,6 +437,11 @@ pub fn color(t: &[Token], c: &Context) -> Option<Color> {
     let (numbers, alpha) = if inside.contains(&Token::Comma) {
         let mut all = commas(inside);
         let alpha = if all.len() == 4 { all.pop() } else { None };
+        // In the old way all three of `rgb` are of one kind.
+        let parts = all.iter().filter(|n| matches!(trim(n), [Token::Percent(..)])).count();
+        if matches!(&*name, "rgb" | "rgba") && parts != 0 && parts != 3 {
+            return None;
+        }
         (all, alpha)
     } else {
         let parts = split(inside, |t| *t == Token::Delim('/'));

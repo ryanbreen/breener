@@ -606,7 +606,7 @@ impl Layout<'_> {
         let (up, down) = ends(&base);
         let (up, down) = (high.map_or(up, |h| up.max(sup + h.0)), low.map_or(down, |l| down.max(sub + l.1)));
         let (mut x, mut children) = (0.0, Vec::new());
-        let mut columns = |pairs: Vec<Vec<Frag>>, x: &mut f32, children: &mut Vec<Frag>, left: bool| {
+        let columns = |pairs: Vec<Vec<Frag>>, x: &mut f32, children: &mut Vec<Frag>, left: bool| {
             for pair in pairs {
                 let w = pair.iter().map(|f| f.w).fold(0.0, f32::max);
                 for (n, mut f) in pair.into_iter().enumerate() {

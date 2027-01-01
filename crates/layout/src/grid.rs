@@ -443,7 +443,7 @@ impl Layout<'_> {
                 (true, true) => (free / 2.0).max(0.0),
                 (true, false) => free.max(0.0),
                 (false, true) => 0.0,
-                _ => match place {
+                _ => match place.with(free) {
                     Place::Center => free / 2.0,
                     Place::Right => free,
                     Place::Left => 0.0,

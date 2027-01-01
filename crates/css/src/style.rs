@@ -75,6 +75,7 @@ words! {
         Normal "normal" Auto "auto" Stretch "stretch" Start "start" End "end" Center "center" FlexStart "flex-start" FlexEnd "flex-end"
         SelfStart "self-start" SelfEnd "self-end" Left "left" Right "right" Baseline "baseline" LastBaseline "last baseline"
         Between "space-between" Around "space-around" Evenly "space-evenly"
+        SafeCenter "safe center" SafeEnd "safe end" SafeFlexEnd "safe flex-end"
     }
     ObjectFit { Fill "fill" Contain "contain" Cover "cover" None "none" ScaleDown "scale-down" }
     BoxPart { Border "border-box" Padding "padding-box" Content "content-box" Text "text" }
@@ -107,6 +108,19 @@ impl Display {
             Self::InlineMath => Self::Math,
             d if d.is_inline() || d.is_table_part() => Self::Block,
             d => d,
+        }
+    }
+}
+
+impl Place {
+    /// What it comes to with this much room left: a safe place never pushes anything out at the start.
+    pub fn with(self, free: f32) -> Self {
+        match self {
+            Self::SafeCenter | Self::SafeEnd | Self::SafeFlexEnd | Self::Between | Self::Around | Self::Evenly if free < 0.0 => Self::Start,
+            Self::SafeCenter => Self::Center,
+            Self::SafeEnd => Self::End,
+            Self::SafeFlexEnd => Self::FlexEnd,
+            p => p,
         }
     }
 }

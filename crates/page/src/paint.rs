@@ -104,7 +104,14 @@ pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a m
         p.root_look = Some(id);
         let env = Env { fade: 1.0, behind: canvas, lines: Rc::default() };
         let (w, h) = (whole.0.max(root.w), whole.1.max(root.h));
-        p.pictures(s, [0.0, 0.0, w, h], [0.0, 0.0, w, h], [0.0; 4], [0.0; 4], &env);
+        // The pictures start where the root's do, and cover everything.
+        let all = [0.0, 0.0, w, h];
+        let own = html.as_ref().map_or(all, |h| {
+            let b = h.border;
+            p.snapped(h.x + b[3], h.y + b[0], h.w - b[1] - b[3], h.h - b[0] - b[2])
+        });
+        let s = Style { bg_clip: Rc::new([BoxPart::Border]), ..(**s).clone() };
+        p.pictures(&s, all, own, [0.0; 4], html.as_ref().map_or([0.0; 4], |h| h.padding), &env);
     }
     let env = Env { fade: 1.0, behind: canvas, lines: Rc::default() };
     p.one(root, 0.0, 0.0, &env, true);
@@ -889,7 +896,12 @@ impl<'a> Painter<'a> {
             What::Image(u) => Art::Url(u.clone()),
             What::Svg(n) => Art::Svg(*n, tree[f.id].style.clone()),
             What::Frame => {
-                self.rect(room, Rgba([128, 128, 128, 40]), env.fade);
+                // One that would show something says that it does not.
+                let doc: &'a Document = self.doc;
+                let has = |n: &str| tree[f.id].node.and_then(|k| doc.el(k)).is_some_and(|e| e.attr(breener_dom::Atom::new(n)).is_some_and(|v| !v.is_empty()));
+                if has("src") || has("srcdoc") || has("data") {
+                    self.rect(room, Rgba([128, 128, 128, 40]), env.fade);
+                }
                 return;
             }
             What::Check { round, on } => {

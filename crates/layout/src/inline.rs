@@ -158,11 +158,14 @@ impl Layout<'_> {
                 keep: s.word_break == WordBreak::KeepAll,
                 anywhere: s.line_break == LineBreak::Anywhere,
                 loose: s.line_break == LineBreak::Loose,
+                spaces: s.collapse == Collapse::BreakSpaces,
             }
         });
-        let asks = run.items.iter().any(|i| matches!(i, Item::Open(id, _) if self.style(*id).unicode_bidi != UnicodeBidi::Normal));
+        let forced = matches!(self.style(block).unicode_bidi, UnicodeBidi::Override | UnicodeBidi::IsolateOverride) && (base == 1 || bidi::needed(&run.text));
+        let base = if self.style(block).unicode_bidi == UnicodeBidi::Plaintext { bidi::first_level(&run.text).unwrap_or(base) } else { base };
+        let asks = forced || run.items.iter().any(|i| matches!(i, Item::Open(id, _) if self.style(*id).unicode_bidi != UnicodeBidi::Normal));
         let two_ways = base == 1 || bidi::needed(&run.text) || asks && run.items.iter().any(|i| matches!(i, Item::Open(id, _) if self.style(*id).is_rtl()));
-        let levels = if two_ways { self.levels(run, base) } else { Vec::new() };
+        let levels = if two_ways { self.levels(run, base, if forced { Some(if self.style(block).is_rtl() { '\u{202e}' } else { '\u{202d}' }) } else { None }) } else { Vec::new() };
         let mut out = Shaped { bits: Vec::new(), chars: run.text.clone(), adv: vec![0.0; run.text.len()], bidi: two_ways, seen: false };
         let bit = |what, id, from, to| Bit { what, id, from, to, w: 0.0, face: Face::default(), size: 0.0, level: base, ends: Break::No, at: 0 };
         let mut at_char = 0u32;
@@ -271,8 +274,13 @@ impl Layout<'_> {
                 out.adv[n] += s.word_spacing;
             }
         }
+        let solid = s.collapse == Collapse::BreakSpaces;
         let kind = |c: char| match c {
+            // These blanks go to the next line like letters when there is no room for them.
+            ' ' | '\u{3000}' if solid => What::Word,
             ' ' => What::Blank(collapses),
+            // The wide blank may hang over the end of a line, and never goes away.
+            '\u{3000}' => What::Blank(false),
             '\n' => What::Newline,
             '\t' => What::Tab,
             _ => What::Word,
@@ -308,8 +316,8 @@ impl Layout<'_> {
     }
 
     /// The level of each character, where `direction` and `unicode-bidi` stand for the signs of Unicode.
-    fn levels(&self, run: &Run, base: u8) -> Vec<u8> {
-        let mut text: Vec<char> = Vec::new();
+    fn levels(&self, run: &Run, base: u8, forced: Option<char>) -> Vec<u8> {
+        let mut text: Vec<char> = forced.into_iter().collect();
         let mut places: Vec<usize> = Vec::new();
         let mut atom = 0;
         let signs = |id: BoxId, open: bool| -> &'static [char] {
@@ -343,7 +351,10 @@ impl Layout<'_> {
                     text.push(run.text[atom as usize]);
                     atom += 1;
                 }
-                Item::Br(_) => text.push('\u{2029}'),
+                Item::Br(_) => {
+                    text.push('\u{2029}');
+                    text.extend(forced);
+                }
                 _ => {}
             }
         }
@@ -357,6 +368,8 @@ impl Layout<'_> {
         let (mut min, mut max) = (0.0f32, 0.0f32);
         // What cannot be cut, the line so far, and the blanks at the end of both.
         let (mut word, mut line, mut blank) = (0.0f32, 0.0f32, 0.0f32);
+        // The part of those that is never left out.
+        let mut stays = 0.0f32;
         for b in &shaped.bits {
             if b.ends != Break::No {
                 min = min.max(word);
@@ -374,14 +387,23 @@ impl Layout<'_> {
                     blank = 0.0;
                 }
                 What::Blank(goes) => {
-                    if line > 0.0 || !goes {
-                        blank += b.w;
+                    if !goes && self.style(b.id).wrap == Wrap::NoWrap {
+                        line += blank + b.w;
+                        word += if word > 0.0 { blank } else { 0.0 } + b.w;
+                        blank = 0.0;
+                    } else {
+                        if line > 0.0 || !goes {
+                            blank += b.w;
+                        }
+                        stays += if goes { 0.0 } else { b.w };
+                        continue;
                     }
                 }
                 What::Tab => blank += self.tab(b.id),
                 What::Newline | What::Br => {
-                    (min, max) = (min.max(word), max.max(line));
-                    (word, line, blank) = (0.0, 0.0, 0.0);
+                    (min, max) = (min.max(word), max.max(line + stays));
+                    (word, line, blank, stays) = (0.0, 0.0, 0.0, 0.0);
+                    continue;
                 }
                 What::Open(true) | What::Close(true) => {
                     let (m, p) = self.side(b.id, matches!(b.what, What::Open(_)), 0.0);
@@ -401,7 +423,11 @@ impl Layout<'_> {
                 }
                 _ => {}
             }
+            if blank == 0.0 {
+                stays = 0.0;
+            }
         }
+        line += stays;
         let indent = self.style(block).text_indent.of(None).unwrap_or(0.0);
         min = min.max(word);
         // A little more, so that what was added up in another order still fits.
@@ -753,6 +779,8 @@ impl Layout<'_> {
         }
         // Blanks that stay but hang over the end.
         let hang: f32 = leaves.iter().rev().take_while(|l| l.bit.what == What::Blank(false) && l.trail == 0.0 && self.style(l.bit.id).wrap != Wrap::NoWrap).map(|l| l.w).sum();
+        // At the end of a paragraph only what does not fit hangs.
+        let hang = if last { hang.min((wide - room).max(0.0)) } else { hang };
         let mut free = room - (wide - hang);
         if free < -0.02 && s.ellipsis && s.clips() {
             self.cut_short(shaped, &mut leaves, room, indent);

@@ -102,8 +102,15 @@ dependencies = [
 name = "breener-suite"
 version = "0.1.0"
 dependencies = [
+ "breener",
  "breener-dom",
  "breener-html",
+ "breener-page",
+ "breener-url",
+ "breener-wire",
+ "libgfx",
+ "libimg",
+ "libimg-encode",
  "libjson",
 ]
 

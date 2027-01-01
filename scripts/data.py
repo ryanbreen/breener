@@ -70,7 +70,7 @@ def text(data):
            'use crate::bidi::Class as B;\nuse crate::breaks::Class as L;\nuse crate::arabic::Joining as J;\n']
     general = {}
     first_of = None
-    marks, letters, digits = [], [], []
+    marks, letters, points = [], [], []
     for line in (data / 'UnicodeData.txt').read_text().splitlines():
         fields = line.split(';')
         code, name, kind = int(fields[0], 16), fields[1], fields[2]
@@ -82,9 +82,12 @@ def text(data):
             marks.append((start, code, 'true' if kind != 'Mc' else 'false'))
         if kind[0] in 'LN':
             letters.append((start, code, '()'))
+        if kind in ('Ps', 'Pe', 'Pi', 'Pf', 'Po'):
+            points.append((start, code, '()'))
         general[code] = (kind, fields)
     out.append('/// Marks, and whether they take no room.\n' + table('MARKS', 'bool', merged(marks)))
     out.append('/// Letters and numbers.\n' + table('WORDS', '()', merged(letters)))
+    out.append('/// Brackets, quotes, and what else stands beside a first letter.\n' + table('POINTS', '()', merged(points)))
     bidi = [(a, b, 'B::' + v) for a, b, v in ranges(data / 'DerivedBidiClass.txt')]
     out.append(table('BIDI', 'B', merged(bidi)))
     lb = [(a, b, 'L::' + v) for a, b, v in ranges(data / 'LineBreak.txt')]

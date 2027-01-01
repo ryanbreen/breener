@@ -32,7 +32,7 @@ pub fn is_word(c: char) -> bool {
 /// Characters that say something about the text and have no look.
 pub fn is_invisible(c: char) -> bool {
     matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180b}'..='\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
-        | '\u{fe00}'..='\u{fe0f}' | NOTHING | '\u{e0000}'..='\u{e0fff}') || c < ' '
+        | '\u{fe00}'..='\u{fe0f}' | NOTHING | '\u{e0000}'..='\u{e0fff}' | '\t' | '\n' | '\r' | '\x0c')
 }
 
 /// Put one character for a letter and its mark where a font has it.
@@ -52,4 +52,8 @@ pub fn compose(text: &mut [char], has: impl Fn(char) -> bool) {
             }
         }
     }
+}
+/// Brackets, quotes, and other signs that stand with the first letter of a text.
+pub fn is_point(c: char) -> bool {
+    find(tables::POINTS, c).is_some()
 }

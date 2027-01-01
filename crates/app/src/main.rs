@@ -4,16 +4,8 @@
 //! `--measure ADDRESS` open none.
 #![forbid(unsafe_code)]
 
-mod browser;
-mod child;
-mod draw;
-mod icons;
-mod picture;
-mod script;
-mod window;
-mod words;
-
-use browser::Options;
+use breener::browser::Options;
+use breener::{child, picture, script, window};
 use std::path::PathBuf;
 
 const HELP: &str = "breener [ADDRESS...]

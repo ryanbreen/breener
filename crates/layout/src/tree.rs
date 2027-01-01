@@ -118,6 +118,8 @@ struct Builder<'a> {
     counters: Counters,
     quotes: usize,
     depth: usize,
+    /// How the first letter of the block around here looks, until it comes.
+    letter: Option<Rc<Style>>,
     /// The size of the letters in the formula that is being built, and whether it has room.
     formula: (f32, bool),
 }
@@ -137,7 +139,7 @@ struct Filling {
 pub fn build(src: &Source) -> Option<Tree> {
     let html = src.doc.html()?;
     let computed = src.styles.of(html)?;
-    let mut b = Builder { src, boxes: Vec::new(), counters: Counters::default(), quotes: 0, depth: 0, formula: (1.0, false) };
+    let mut b = Builder { src, boxes: Vec::new(), counters: Counters::default(), quotes: 0, depth: 0, letter: None, formula: (1.0, false) };
     // The box around the root has the size of the window.
     let outer = b.add(None, Rc::new(Style { display: Display::FlowRoot, border_width: [0.0; 4], ..Style::initial(false) }), Kind::Box, 0);
     let mut f = Filling::new(outer);
@@ -350,7 +352,19 @@ impl<'a> Builder<'a> {
                 None if s.display == Display::Inline || matches!(s.display, Display::Ruby | Display::RubyText) => self.inline(f, n, c, parent),
                 None => {
                     let own = self.add(Some(n), s.clone(), Kind::Box, parent);
+                    // A first letter is looked for in the blocks in a block, and not in what stands apart.
+                    let apart = !matches!(s.display, Display::Block | Display::ListItem) || s.float != Float::None || s.is_placed();
+                    let around = if apart { self.letter.take() } else { None };
+                    let own_letter = c.pseudo(Pseudo::FirstLetter).filter(|_| matches!(s.display, Display::Block | Display::ListItem | Display::FlowRoot | Display::InlineBlock | Display::Cell | Display::Caption)).cloned();
+                    let has = own_letter.is_some();
+                    self.letter = own_letter.or(self.letter.take());
                     self.fill(own, n, e, c);
+                    if has || apart {
+                        self.letter = None;
+                    }
+                    if apart && (s.float != Float::None || s.is_placed()) {
+                        self.letter = around;
+                    }
                     self.place(f, own);
                 }
             }
@@ -548,6 +562,7 @@ impl<'a> Builder<'a> {
         } else if s.float != Float::None {
             if in_line { f.run.items.push(Item::Float(own)) } else { f.children.push(Child::Block(own)) }
         } else if s.display.is_inline() {
+            self.letter = None;
             f.run.items.push(Item::Atom(own));
             f.run.text.push('\u{fffc}');
             f.blank = false;
@@ -556,7 +571,44 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The first letter of a block, in a box of its own, with the quotes and brackets around it (CSS Pseudo 4).
+    fn first_letter(&mut self, f: &mut Filling, text: &str, id: BoxId, style: Rc<Style>) {
+        let start = text.find(|c| !blank(c)).unwrap_or(text.len());
+        let (before, rest) = text.split_at(start);
+        let mut end = 0;
+        let mut found = false;
+        for (n, c) in rest.char_indices() {
+            let is_point = breener_text::is_point(c);
+            if !(is_point || !found && !blank(c) || found && breener_text::is_mark(c)) {
+                break;
+            }
+            found |= !is_point;
+            end = n + c.len_utf8();
+        }
+        let (own, rest) = rest.split_at(end);
+        self.text(f, before, id);
+        if style.float != Float::None {
+            let letter = self.add(None, style, Kind::Box, id);
+            let mut inside = Filling::new(letter);
+            self.text(&mut inside, own, letter);
+            let children = self.finish(inside);
+            self.boxes[letter as usize].children = children;
+            self.place(f, letter);
+        } else {
+            let letter = self.add(None, style, Kind::Inline, id);
+            f.run.items.push(Item::Open(letter, true));
+            self.text(f, own, letter);
+            f.run.items.push(Item::Close(letter, true));
+        }
+        self.text(f, rest, id);
+    }
+
     fn text(&mut self, f: &mut Filling, text: &str, id: BoxId) {
+        if self.letter.is_some() && text.contains(|c| !blank(c)) {
+            if let Some(style) = self.letter.take() {
+                return self.first_letter(f, text, id, style);
+            }
+        }
         let s = self.style(id).clone();
         let start = f.run.text.len();
         let collapses = matches!(s.collapse, Collapse::Collapse | Collapse::PreserveBreaks);

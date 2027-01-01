@@ -28,6 +28,8 @@ pub struct Rules {
     pub anywhere: bool,
     /// Whether a line may start with a small kana, as `loose` and `normal` have it.
     pub loose: bool,
+    /// Whether a line may end behind every blank: `white-space: break-spaces`.
+    pub spaces: bool,
 }
 
 pub fn class(c: char) -> Class {
@@ -97,7 +99,12 @@ pub fn breaks(text: &[char], rules: impl Fn(usize) -> Rules) -> Vec<Break> {
         }
     }
     for n in 1..text.len() {
-        if rules(n).anywhere && out[n] == Break::No && !crate::is_mark(text[n]) && !matches!(class(text[n]), L::SP | L::ZWJ) {
+        let r = rules(n);
+        if out[n] != Break::No || crate::is_mark(text[n]) || text[n] == '\n' {
+            continue;
+        }
+        let blank = text[n] == ' ';
+        if r.anywhere && !matches!(class(text[n]), L::SP | L::ZWJ) || r.anywhere && r.spaces && blank || text[n - 1] == ' ' && rules(n - 1).spaces && blank {
             out[n] = Break::May;
         }
     }

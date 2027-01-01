@@ -355,9 +355,8 @@ impl Cascade {
                             let list: Vec<u32> = matched.iter().copied().filter(|&n| self.entries[n as usize].selector().pseudo == Some(which)).collect();
                             if !list.is_empty() {
                                 let mut own = self.compute(&style, &list, &Block::new(), None, Some(rem), measure);
-                                if !matches!(which, Pseudo::FirstLine | Pseudo::FirstLetter) {
-                                    adjust(&mut own, if style.display == Display::Contents { container } else { style.display }, false);
-                                }
+                                let around = if matches!(which, Pseudo::FirstLine | Pseudo::FirstLetter) { Display::Block } else if style.display == Display::Contents { container } else { style.display };
+                                adjust(&mut own, around, false);
                                 pseudos.push((which, Rc::new(own)));
                             }
                         }
@@ -420,6 +419,8 @@ impl Cascade {
         }
 
         let mut s = parent.anonymous(Display::Inline);
+        // `medium`, until it is known whether there is a line.
+        (s.border_width, s.outline_width) = ([3.0; 4], 3.0);
         s.custom = self.custom(parent, &all);
         let custom = s.custom.clone();
         // The direction of the text comes first: it says which side a start is.

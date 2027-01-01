@@ -33,7 +33,7 @@ impl Item {
 /// What is before the first one, and what is between two, when this much room is left.
 pub(crate) fn spread(place: Place, free: f32, n: usize, back: bool) -> (f32, f32) {
     let count = n as f32;
-    match place {
+    match place.with(free) {
         Place::End | Place::SelfEnd | Place::Right | Place::LastBaseline => (if back { 0.0 } else { free }, 0.0),
         Place::Start | Place::SelfStart | Place::Left if back => (free, 0.0),
         Place::FlexEnd => (free, 0.0),
@@ -41,7 +41,7 @@ pub(crate) fn spread(place: Place, free: f32, n: usize, back: bool) -> (f32, f32
         Place::Between if n > 1 && free > 0.0 => (0.0, free / (count - 1.0)),
         Place::Around if free > 0.0 => (free / count / 2.0, free / count),
         Place::Evenly if free > 0.0 => (free / (count + 1.0), free / (count + 1.0)),
-        Place::Around | Place::Evenly if free < 0.0 => (0.0, 0.0),
+
         _ => (0.0, 0.0),
     }
 }
@@ -63,7 +63,7 @@ impl Layout<'_> {
     pub(crate) fn again(&self, id: BoxId, space: &Space) -> (Frag, Out) {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         let bits = |n: Option<f32>| n.map(f32::to_bits);
-        (space.w.to_bits(), bits(space.h), bits(space.fixed.0), bits(space.fixed.1), space.shrink).hash(&mut hash);
+        (space.w.to_bits(), bits(space.h), bits(space.fixed.0), bits(space.fixed.1), space.shrink, space.loose).hash(&mut hash);
         let key = (id, hash.finish());
         if let Some(known) = self.known.borrow().get(&key) {
             return known.clone();
@@ -147,15 +147,19 @@ impl Layout<'_> {
             if row {
                 let ax = border[1] + border[3] + padding[1] + padding[3];
                 let margins = margin[0] + margin[1];
+                let ay = border[0] + border[2] + padding[0] + padding[2];
+                // The height of the line, when it is known already and the box will fill it.
+                let tall = h.filter(|_| s.flex_wrap == FlexWrap::NoWrap && own.height.is_auto() && !auto[2] && !auto[3] && Self::place_of(own, s, true) == Place::Stretch)
+                    .map(|h| self.clamp_height(id, h - margin[2] - margin[3], &space, ay));
                 let replaced = match &self.tree[id].kind {
-                    Kind::Replaced(r) => Some(self.replaced_size(id, r, &space).0 + ax),
+                    Kind::Replaced(r) => Some(self.replaced_size(id, r, &Space { fixed: (None, tall), loose: (true, false), ..space }).0 + ax),
                     _ => None,
                 };
                 let own_width = self.width_of(id, &own.width, &space, ax, margins);
                 let by_ratio = || {
                     let (r, _) = own.aspect_ratio?;
-                    let ay = border[0] + border[2] + padding[0] + padding[2];
-                    Some((Self::outer(own, own.height.of(h), ay)? - ay) * r + ax)
+                    let high = Self::outer(own, own.height.of(h), ay).map(|h| self.clamp_height(id, h, &space, ay)).or(tall)?;
+                    Some(if own.box_sizing == BoxSizing::Border { high * r } else { (high - ay) * r + ax })
                 };
                 let content = || replaced.or_else(by_ratio).unwrap_or_else(|| { let w = self.inner_widths(id); w.1 + ax });
                 item.base = match &own.flex_basis {
@@ -168,7 +172,12 @@ impl Layout<'_> {
                     Some(m) => m,
                     None if clips => ax,
                     None => {
-                        let least = replaced.unwrap_or_else(|| self.inner_widths(id).0 + ax);
+                        // A picture that has a height is not narrower than what goes with that, nor than its own width.
+                        let natural = match &self.tree[id].kind {
+                            Kind::Replaced(r) => self.replaced_size(id, r, &Space { loose: (true, true), ..space }).0 + ax,
+                            _ => self.inner_widths(id).0 + ax,
+                        };
+                        let least = replaced.map_or(natural, |r| r.min(natural));
                         own_width.map_or(least, |w| least.min(w)).min(item.max)
                     }
                 }.max(ax);
@@ -187,7 +196,8 @@ impl Layout<'_> {
                 item.min = match outer_h(&own.min_height) {
                     Some(m) => m,
                     None if clips => ay,
-                    None => natural.min(item.max),
+                    None if own.height.is_auto() => natural.min(item.max),
+                    None => natural.min(self.again(id, &Space { loose: (false, true), ..inner }).0.h).min(item.max),
                 }.max(ay);
             }
             item.size = item.base.min(item.max).max(item.min);
@@ -261,7 +271,7 @@ impl Layout<'_> {
             highs.iter_mut().for_each(|h| h.0 += add);
         }
         let turned = s.flex_wrap == FlexWrap::WrapReverse;
-        let (before, line_between) = if single { (0.0, 0.0) } else { spread(s.align_content, free, lines.len(), false) };
+        let (before, line_between) = if single { (0.0, 0.0) } else { spread(s.align_content, free, lines.len(), turned) };
         let mut inside = Inside::default();
         let mut top = before;
         for (l, (high, up)) in lines.iter().zip(&highs) {
@@ -286,40 +296,47 @@ impl Layout<'_> {
                 let place = Self::place_of(style, s, true);
                 let room = high - i.margin[2] - i.margin[3];
                 let open = if row { style.height.is_auto() } else { false };
-                if place == Place::Stretch && open && !i.auto[2] && !i.auto[3] && !matches!(self.tree[i.id].kind, Kind::Replaced(_)) && style.aspect_ratio.is_none() {
+                if place == Place::Stretch && open && !i.auto[2] && !i.auto[3] {
                     let (border, padding) = self.edges(i.id, w);
                     let want = self.clamp_height(i.id, room, &space, border[0] + border[2] + padding[0] + padding[2]);
                     let inner = Space { fixed: (Some(i.size), None), ..space };
                     self.stretch(&mut i.frag, &mut i.out, &inner, want);
                 }
                 let free = room - i.across(row);
+                // In a column of text from the right, the start is there.
+                let far = !row && s.is_rtl();
+                let own_far = !row && style.is_rtl();
+                let either = |far: bool| if far { free } else { 0.0 };
                 let down = match (i.auto[2], i.auto[3]) {
                     (true, true) => (free / 2.0).max(0.0),
                     (true, false) => free.max(0.0),
                     (false, true) => 0.0,
-                    _ => match place {
+                    _ => match place.with(free) {
                         Place::Center => free / 2.0,
-                        Place::End | Place::FlexEnd | Place::SelfEnd | Place::LastBaseline => if turned && place == Place::FlexEnd { 0.0 } else { free },
-                        Place::FlexStart if turned => free,
+                        Place::End | Place::LastBaseline => either(!far),
+                        Place::SelfEnd => either(!own_far),
+                        Place::SelfStart => either(own_far),
+                        Place::FlexEnd => either(far == turned),
                         Place::Baseline if row => up - i.frag.base.unwrap_or(i.frag.h) - i.margin[2],
-                        // In a column of text from the right, the start is there.
-                        Place::Stretch | Place::Start | Place::FlexStart | Place::SelfStart if !row && s.is_rtl() => free,
-                        _ => 0.0,
+                        Place::Stretch | Place::FlexStart => either(far != turned),
+                        _ => either(far),
                     },
                 };
                 x += i.margin[0];
                 let at = if back { along - x - i.size } else { x };
                 x += i.size + i.margin[1] + gap + between;
-                let line_top = if turned { across - top - high } else { top };
+                let line_top = if turned != far { across - top - high } else { top };
                 let over = line_top + i.margin[2] + down;
                 (i.frag.x, i.frag.y) = if row { (at, over) } else { (over, at) };
             }
             top += high + line_gap + line_between;
         }
+        let first = lines.first().cloned().unwrap_or(0..0);
+        let base = items[first.clone()].iter().find(|i| row && Self::place_of(self.style(i.id), s, true) == Place::Baseline).or(items.get(first.start));
+        inside.base = base.map(|i| i.frag.y + i.frag.base.unwrap_or(i.frag.h));
         for mut i in items {
             crate::shift(&mut i.out, 0, i.frag.x, i.frag.y);
             out.extend(i.out);
-            inside.base = inside.base.or(i.frag.base.map(|b| b + i.frag.y));
             inside.last = i.frag.last.map(|b| b + i.frag.y).or(inside.last);
             inside.children.push(i.frag);
         }
@@ -347,7 +364,7 @@ impl Layout<'_> {
     /// The room of a box in a column: as wide as the column, or as what is in it.
     fn column_space(&self, s: &Style, own: &Style, i: &Item, w: f32, h: Option<f32>) -> Space {
         let space = Space::shrink(w, h);
-        let fills = Self::place_of(own, s, true) == Place::Stretch && !i.auto[2] && !i.auto[3] && own.width.is_auto() && !matches!(self.tree[i.id].kind, Kind::Replaced(_));
+        let fills = Self::place_of(own, s, true) == Place::Stretch && !i.auto[2] && !i.auto[3] && own.width.is_auto();
         if !fills {
             return space;
         }
