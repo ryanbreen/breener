@@ -413,8 +413,14 @@ impl Layout<'_> {
         let gaps = if t.rows.is_empty() { 0.0 } else { t.gap.1 * (t.rows.len() + 1) as f32 };
         let sum: f32 = heights.iter().sum();
         if let Some(add) = h.map(|h| h - sum - gaps).filter(|a| *a > 0.0 && !heights.is_empty()) {
-            let n = heights.len() as f32;
-            heights.iter_mut().for_each(|h| *h += add * if sum > 0.0 { *h / sum } else { 1.0 / n });
+            // First to the rows that neither have a height nor hold a cell with one.
+            let free = |r: &usize| self.style(t.rows[*r].id).height.is_auto() && heights[*r] > 0.0 && t.rows[*r].cells.clone().all(|n| t.cells[n].rows > 1 || self.style(t.cells[n].id).height.is_auto());
+            let mut open: Vec<usize> = (0..heights.len()).filter(free).collect();
+            if open.is_empty() {
+                open = (0..heights.len()).collect();
+            }
+            let (n, sum) = (open.len() as f32, open.iter().map(|r| heights[*r]).sum::<f32>());
+            open.into_iter().for_each(|r| heights[r] += add * if sum > 0.0 { heights[r] / sum } else { 1.0 / n });
         }
 
         let mut tops = Vec::with_capacity(heights.len());

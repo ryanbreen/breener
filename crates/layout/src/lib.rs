@@ -150,10 +150,12 @@ struct Space {
     shrink: bool,
     /// Whether the width and the height that the box has by its own style are left aside, to see what it holds.
     loose: (bool, bool),
+    /// Whether the height that something else decided on is none that a part can be taken of.
+    vague: bool,
 }
 impl Space {
     fn new(w: f32, h: Option<f32>) -> Self {
-        Self { w, h, fixed: (None, None), shrink: false, loose: (false, false) }
+        Self { w, h, fixed: (None, None), shrink: false, loose: (false, false), vague: false }
     }
     fn shrink(w: f32, h: Option<f32>) -> Self {
         Self { shrink: true, ..Self::new(w, h) }
@@ -395,6 +397,7 @@ impl<'a> Layout<'a> {
             (min + around, max.max(min) + around)
         };
         let (mut min, mut max) = match (own, &s.width) {
+            (Some(w), _) if matches!(b.kind, Kind::Replaced(_)) && s.max_width.has_part() => (around.min(w), w),
             (Some(w), _) => (w, w),
             (None, Len::MinContent) => { let w = inner(); (w.0, w.0) }
             (None, Len::MaxContent) => { let w = inner(); (w.1, w.1) }
@@ -505,14 +508,17 @@ impl<'a> Layout<'a> {
         };
         frag.w = w;
         let inner_w = (w - ax).max(0.0);
-        let inner_h = height.map(|h| (h - ay).max(0.0));
+        let plain = matches!(s.display, Display::Block | Display::FlowRoot | Display::ListItem | Display::InlineBlock);
+        let inner_h = height.filter(|_| !(space.vague && plain)).map(|h| (h - ay).max(0.0))
+            // A box that nobody wrote is not there for a height in percent.
+            .or(space.h.filter(|_| b.node.is_none() && s.display == Display::Block && !space.vague));
         let corner = (border[3] + padding[3], border[0] + padding[0]);
         let first = out.len();
         let mut left = below;
         let inside = match s.display {
             Display::Table | Display::InlineTable => self.table(id, inner_w, inner_h, &mut *out),
             Display::Flex | Display::InlineFlex => self.flex(id, inner_w, inner_h, space, &mut *out),
-            Display::Grid | Display::InlineGrid => self.grid(id, inner_w, inner_h, &mut *out),
+            Display::Grid | Display::InlineGrid => self.grid(id, inner_w, inner_h, space, &mut *out),
             _ if s.column_count.is_some() || s.column_width.is_some() => self.columns(id, inner_w, inner_h, out),
             _ => {
                 let open_below = height.is_none() && border[2] == 0.0 && padding[2] == 0.0;

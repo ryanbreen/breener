@@ -316,8 +316,11 @@ impl<'a> Painter<'a> {
                 let below = later.iter().position(|l| l.z >= 0).unwrap_or(later.len());
                 later[..below].iter().for_each(|l| p.late(l));
                 p.walk(f, x, y, Phase::Blocks, &env);
-                if matches!(s.display, Display::Table | Display::InlineTable) {
+                // A cell or a row that is drawn by itself covers the lines that the table has drawn there.
+                if matches!(s.display, Display::Table | Display::InlineTable) || s.display.is_table_part() && f.edges.is_none() {
                     p.cell_edges(f, x, y, env.fade);
+                } else if let (Some(edges), Visibility::Visible) = (&f.edges, s.visibility) {
+                    p.edges(edges, [x, y, f.w, f.h], env.fade);
                 }
                 p.walk(f, x, y, Phase::Floats, &env);
                 p.walk(f, x, y, Phase::Lines, &env);

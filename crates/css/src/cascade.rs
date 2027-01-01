@@ -305,6 +305,7 @@ impl Cascade {
         let (mut found, mut matched) = (Vec::new(), Vec::new());
         let first = Rc::new(Style::initial(false));
         let mut rem = 16.0;
+        let mut whole_open = true;
         let mut here = Some(html);
         while let Some(id) = here {
             let Some(e) = doc.el(id) else {
@@ -345,6 +346,13 @@ impl Cascade {
                     let root = id == html;
                     let mut style = self.compute(&above, &plain, &hinted, own.as_deref(), if root { None } else { Some(rem) }, measure);
                     adjust(&mut style, container, root);
+                    // The window has what the root says of its overflow, or else what the body says.
+                    if root {
+                        whole_open = style.overflow == [Overflow::Visible; 2];
+                    }
+                    if root || whole_open && parent == Some(html) && e.ns == Ns::Html && e.name == a::BODY {
+                        style.overflow = [Overflow::Visible; 2];
+                    }
                     if root {
                         rem = style.font_size;
                     }

@@ -81,8 +81,11 @@ impl Layout<'_> {
             if *fit {
                 fits = *at..*at + more.len();
             }
+            if let (Some(last), Some(behind)) = (more_names.last_mut(), names.get_mut(*at + 1)) {
+                last.append(behind);
+            }
             tracks.splice(*at..*at, more);
-            names.splice(*at..=*at, more_names);
+            names.splice(*at..=*at + 1, more_names);
         }
         // The names of areas give names to the lines around them, and there are as many tracks as the picture has.
         let areas = &s.grid_areas;
@@ -378,7 +381,7 @@ impl Layout<'_> {
         (min, max.max(min))
     }
 
-    pub(crate) fn grid(&self, id: BoxId, w: f32, h: Option<f32>, out: &mut Out) -> Inside {
+    pub(crate) fn grid(&self, id: BoxId, w: f32, h: Option<f32>, outer: &Space, out: &mut Out) -> Inside {
         let grid_id = id;
         let s = self.style(id);
         let (ids, placed) = self.items(id);
@@ -420,7 +423,21 @@ impl Layout<'_> {
         }
         let heights = Self::sizes(&rows, row_count, h, gap_y, &wishes, fills(s.align_content), false);
         let sum = heights.iter().sum::<f32>() + gap_y * row_count.saturating_sub(1) as f32;
-        let whole = h.unwrap_or(sum);
+        // Without a height the rows make it, and then share out what the least height adds.
+        let (border, padding) = self.edges(id, outer.w);
+        let around = border[0] + border[2] + padding[0] + padding[2];
+        let least = Self::outer(s, s.min_height.of(outer.h), around).map_or(0.0, |n| n - around);
+        let part = |t: &Track| match t {
+            Track::Size(a, b) => [a, b].iter().any(|t| matches!(t, TrackSize::Len(l) if l.has_part())),
+            Track::Fit(l) => l.has_part(),
+        };
+        let whole = h.unwrap_or(sum.max(least));
+        let (heights, gap_y) = if h.is_none() && (least > sum || s.row_gap.has_part() || (0..row_count).any(|n| part(rows.track(n)))) {
+            let gap_y = s.row_gap.of(Some(whole)).unwrap_or(0.0);
+            (Self::sizes(&rows, row_count, Some(whole), gap_y, &wishes, fills(s.align_content), false), gap_y)
+        } else {
+            (heights, gap_y)
+        };
         let (tops, _) = starts(&rows, &heights, gap_y, whole, s.align_content, false);
         let mut inside = Inside::default();
         for (i, (mut f, mut o, space)) in items.iter().zip(frags) {
@@ -487,7 +504,7 @@ impl Layout<'_> {
             let (top, bottom) = of(&rows, &tops, &heights, &l[0], &l[2], false);
             out.push(self.placed_in(id, s, w, whole, Some((grid_id, [left, right, top, bottom]))));
         }
-        inside.h = sum;
+        inside.h = if h.is_some() { sum } else { whole };
         inside
     }
 }

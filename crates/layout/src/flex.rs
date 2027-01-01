@@ -31,12 +31,22 @@ impl Item {
     }
 }
 
-/// What is before the first one, and what is between two, when this much room is left.
+/// Left and right as the start and the end of the text. In a column both are the start.
+fn by_text(place: Place, row: bool, parent: &Style) -> Place {
+    match place {
+        Place::Left | Place::Right if row && (place == Place::Right) != parent.is_rtl() => Place::End,
+        Place::Left | Place::Right => Place::Start,
+        p => p,
+    }
+}
+
+/// What is before the first one, and what is between two, when this much room is left. BACK is whether they follow each
+/// other against the direction of the text.
 pub(crate) fn spread(place: Place, free: f32, n: usize, back: bool) -> (f32, f32) {
     let count = n as f32;
     match place.with(free) {
-        Place::End | Place::SelfEnd | Place::Right | Place::LastBaseline => (if back { 0.0 } else { free }, 0.0),
-        Place::Start | Place::SelfStart | Place::Left if back => (free, 0.0),
+        Place::End | Place::SelfEnd | Place::LastBaseline => (if back { 0.0 } else { free }, 0.0),
+        Place::Start | Place::SelfStart if back => (free, 0.0),
         Place::FlexEnd => (free, 0.0),
         Place::Center => (free / 2.0, 0.0),
         Place::Between if n > 1 && free > 0.0 => (0.0, free / (count - 1.0)),
@@ -57,11 +67,13 @@ pub(crate) struct Side {
     far: bool,
     own_far: bool,
     turned: bool,
+    /// Whether the boxes follow each other against the direction of the text.
+    reverse: bool,
 }
 impl Side {
     pub fn start(self, free: f32) -> f32 {
         if self.main {
-let x = spread(self.place, free, 1, self.far).0;
+            let x = spread(self.place, free, 1, self.reverse).0;
             return if self.far { free - x } else { x };
         }
         let at_end = match self.place.with(free) {
@@ -85,18 +97,27 @@ impl Layout<'_> {
         let s = self.style(id);
         !matches!(s.display, Display::Block | Display::FlowRoot | Display::ListItem | Display::InlineBlock) || s.align_content != Place::Normal || s.column_count.is_some() || s.column_width.is_some()
             || matches!(self.tree[id].kind, Kind::Replaced(_))
-            || self.tree[id].children.iter().any(|c| match c {
-                crate::Child::Block(b) => { let s = self.style(*b); s.height.has_part() || s.min_height.has_part() || s.max_height.has_part() || s.is_placed() }
-                crate::Child::Run(r) => r.items.iter().any(|i| matches!(i, crate::Item::Atom(b) | crate::Item::Placed(b) if self.style(*b).height.has_part() || self.style(*b).is_placed())),
-            })
+            || self.parts_inside(id)
             || s.position != Position::Static
+    }
+    /// Whether anything in a box is as high as a part of it, or stands by its height.
+    fn parts_inside(&self, id: BoxId) -> bool {
+        let part = |b: BoxId| {
+            let s = self.style(b);
+            s.height.has_part() || s.min_height.has_part() || s.max_height.has_part() || s.is_placed() || s.position == Position::Relative && (s.inset[0].has_part() || s.inset[2].has_part())
+                || self.tree[b].node.is_none() && self.parts_inside(b)
+        };
+        self.tree[id].children.iter().any(|c| match c {
+            crate::Child::Block(b) => part(*b),
+            crate::Child::Run(r) => r.items.iter().any(|i| matches!(i, crate::Item::Atom(b) | crate::Item::Placed(b) if part(*b))),
+        })
     }
 
     /// Lay out a box that may be asked for again with the same room, as boxes inside boxes are here.
     pub(crate) fn again(&self, id: BoxId, space: &Space) -> (Frag, Out) {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         let bits = |n: Option<f32>| n.map(f32::to_bits);
-        (space.w.to_bits(), bits(space.h), bits(space.fixed.0), bits(space.fixed.1), space.shrink, space.loose).hash(&mut hash);
+        (space.w.to_bits(), bits(space.h), bits(space.fixed.0), bits(space.fixed.1), space.shrink, space.loose, space.vague).hash(&mut hash);
         let key = (id, hash.finish());
         if let Some(known) = self.known.borrow().get(&key) {
             return known.clone();
@@ -112,7 +133,7 @@ impl Layout<'_> {
 
     /// Give a box that is laid out another height.
     pub(crate) fn stretch(&self, frag: &mut Frag, out: &mut Out, space: &Space, h: f32) {
-        if (frag.h - h).abs() < 0.01 {
+        if (frag.h - h).abs() < 0.01 && !(self.parts_inside(frag.id) && self.style(frag.id).height.is_auto()) {
             return;
         }
         if self.wants_height(frag.id) {
@@ -153,10 +174,13 @@ impl Layout<'_> {
     pub(crate) fn flex(&self, id: BoxId, w: f32, h: Option<f32>, outer: &Space, out: &mut Out) -> Inside {
         let s = self.style(id);
         let row = matches!(s.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
-        let back = matches!(s.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse) != (row && s.is_rtl());
+        let reverse = matches!(s.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
+        let back = reverse != (row && s.is_rtl());
         let (ids, placed) = self.items(id);
         let (border, padding) = self.edges(id, outer.w);
         let around = border[0] + border[2] + padding[0] + padding[2];
+        // A box with a ratio is at least as high as goes with its width.
+        let h = h.or_else(|| s.aspect_ratio.filter(|r| r.0 > 0.0 && outer.fixed.1.is_none()).map(|(r, auto)| if s.box_sizing == BoxSizing::Border && !auto { ((w + border[1] + border[3] + padding[1] + padding[3]) / r - around).max(0.0) } else { w / r }));
         // The least and the most that the height may be when nothing else gives it.
         let limit = |len: &Len| Self::outer(s, len.of(outer.h), around).map(|n| (n - around).max(0.0));
         let (least, most) = (limit(&s.min_height).unwrap_or(0.0), limit(&s.max_height).unwrap_or(f32::INFINITY));
@@ -219,18 +243,19 @@ impl Layout<'_> {
                 let inner = self.column_space(s, own, &item, w, h);
                 (item.frag, item.out) = self.again(id, &inner);
                 let natural = item.frag.h;
+                let content = || if own.height.is_auto() { natural } else { self.again(id, &Space { loose: (false, true), ..inner }).0.h };
                 let outer_h = |len: &Len| Self::outer(own, len.of(h), ay);
                 item.base = match &own.flex_basis {
                     Len::Auto => natural,
-                    Len::Content | Len::MaxContent | Len::MinContent => natural,
-                    len => outer_h(len).unwrap_or(natural),
+                    Len::Content | Len::MaxContent | Len::MinContent => content(),
+                    len => outer_h(len).unwrap_or_else(content),
                 }.max(ay);
                 item.max = outer_h(&own.max_height).unwrap_or(f32::INFINITY);
                 item.min = match outer_h(&own.min_height) {
                     Some(m) => m,
                     None if clips => ay,
                     None if own.height.is_auto() => natural.min(item.max),
-                    None => natural.min(self.again(id, &Space { loose: (false, true), ..inner }).0.h).min(item.max),
+                    None => natural.min(content()).min(item.max),
                 }.max(ay);
             }
             item.size = item.base.min(item.max).max(item.min);
@@ -273,7 +298,9 @@ impl Layout<'_> {
                     let inner = Space { fixed: (Some(items[n].size), None), ..space };
                     (items[n].frag, items[n].out) = self.again(items[n].id, &inner);
                 } else {
-                    let inner = self.column_space(s, own, &items[n], w, h);
+                    // In a column without a height nobody can have a part of one.
+                    let vague = h.is_none() && own.height.is_auto() && own.aspect_ratio.is_none();
+                    let inner = Space { vague, ..self.column_space(s, own, &items[n], w, h) };
                     let size = items[n].size;
                     let Item { frag, out, .. } = &mut items[n];
                     self.stretch(frag, out, &inner, size);
@@ -323,7 +350,7 @@ impl Layout<'_> {
                 }
                 free = free.min(0.0);
             }
-            let (mut x, between) = spread(s.justify_content, free, own.len(), back);
+            let (mut x, between) = spread(by_text(s.justify_content, row, s), free, own.len(), reverse);
             for i in own.iter_mut() {
                 let style = self.style(i.id);
                 let place = Self::place_of(style, s, true);
@@ -351,7 +378,7 @@ impl Layout<'_> {
                         Place::SelfStart => either(own_far),
                         Place::FlexEnd => either(far == turned),
                         Place::Baseline if row => up - i.frag.base.unwrap_or(i.frag.h) - i.margin[2],
-                        Place::Stretch | Place::FlexStart => either(far != turned),
+                        Place::Stretch | Place::FlexStart | Place::Baseline => either(far != turned),
                         _ => either(far),
                     },
                 };
@@ -386,13 +413,13 @@ impl Layout<'_> {
         let row = matches!(parent.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
         let reverse = matches!(parent.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
         let turned = !grid && parent.flex_wrap == FlexWrap::WrapReverse;
-        let side = |place, main, far, own_far| Side { place, main, far, own_far, turned };
+        let side = |place, main, far, own_far| Side { place, main, far, own_far, turned, reverse: !grid && reverse };
         let sides = if grid {
             [side(Self::place_of(own, parent, false), false, parent.is_rtl(), own.is_rtl()), side(across, false, false, false)]
         } else if row {
-            [side(parent.justify_content, true, reverse != parent.is_rtl(), false), side(across, false, false, false)]
+            [side(by_text(parent.justify_content, true, parent), true, reverse != parent.is_rtl(), false), side(across, false, false, false)]
         } else {
-            [side(across, false, parent.is_rtl(), own.is_rtl()), side(parent.justify_content, true, reverse, false)]
+            [side(across, false, parent.is_rtl(), own.is_rtl()), side(by_text(parent.justify_content, false, parent), true, reverse, false)]
         };
         Placed { alone: Some(Rc::new(Alone { h, sides, lines })), ..Placed::new(id, 0.0, 0.0, w) }
     }

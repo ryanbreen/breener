@@ -245,7 +245,8 @@ pub enum TrackSize {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Tracks {
     pub tracks: Vec<Track>,
-    /// The names of the line before each track, and of the one behind the last.
+    /// The names of the line before each track, and of the one behind the last. Where tracks repeat by the room, those of
+    /// the line before them and those of the line behind them.
     pub names: Vec<Vec<Rc<str>>>,
     /// Tracks that repeat as often as there is room: where they go, which they are, and whether empty ones close.
     pub repeat: Option<(usize, Box<Tracks>, bool)>,

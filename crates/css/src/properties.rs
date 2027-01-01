@@ -373,6 +373,7 @@ fn tracks(t: &[Token], c: &Context, nested: bool) -> Option<Tracks> {
                     return None;
                 }
                 out.repeat = Some((out.tracks.len(), Box::new(what), how == "auto-fit"));
+                out.names.push(Vec::new());
             }
             _ => {
                 let times = whole(count, c).filter(|n| *n > 0)?.min(1000);
