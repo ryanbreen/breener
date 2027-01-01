@@ -359,7 +359,7 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
                 }
                 place.area(&[x0, y0, x1 - x0, y1 - y0])
             }
-            Item::Link { .. } | Item::Begin { .. } | Item::End => return,
+            Item::Link { .. } | Item::Press { .. } | Item::Begin { .. } | Item::End => return,
         };
         if !seen(room) {
             return;

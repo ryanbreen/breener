@@ -5,6 +5,7 @@
 pub use breener_wire as wire;
 pub use breener_text::catalog::paths;
 mod gallery;
+mod press;
 pub mod paint;
 pub mod scene;
 
@@ -274,6 +275,11 @@ impl Page {
             ToPage::Again => {
                 self.pictures.again();
                 self.repaint = true;
+            }
+            ToPage::Press { what } => {
+                if let Body::Done(doc) = &mut self.body {
+                    self.dirty |= doc.with_index(what).is_some_and(|n| press::press(doc, n));
+                }
             }
             ToPage::Anchor { name } => {
                 self.anchor = Some(name);

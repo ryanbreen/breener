@@ -28,6 +28,8 @@ wire! {
         End = 8,
         /// Whoever clicks here goes there. It is the place in the list of addresses.
         Link { at: Rect, to: u32 } = 9,
+        /// A click here changes something in the page, which has this number there.
+        Press { at: Rect, what: u32 } = 10,
     }
 }
 wire! {
@@ -111,6 +113,8 @@ wire! {
         Anchor { name: String } = 7,
         /// The window lost its graphics device, and all pictures with it.
         Again = 8,
+        /// There was a click on a `Press`.
+        Press { what: u32 } = 9,
     }
 }
 wire! {

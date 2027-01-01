@@ -164,6 +164,10 @@ impl Document {
     fn name(&self, place: u32) -> Option<NodeId> {
         (place != NONE).then(|| NodeId { place, turn: self.nodes[place as usize].turn })
     }
+    /// The node that has this place now.
+    pub fn with_index(&self, place: u32) -> Option<NodeId> {
+        self.name(place).filter(|_| (place as usize) < self.nodes.len())
+    }
     /// The same node, if it is still there.
     pub fn alive(&self, id: NodeId) -> Option<NodeId> {
         self.nodes.get(id.index()).filter(|n| n.turn == id.turn).map(|_| id)

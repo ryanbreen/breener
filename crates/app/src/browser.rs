@@ -340,6 +340,12 @@ impl Browser {
         let zoom = self.tabs.get(at).map_or(1.0, |t| t.zoom);
         (self.size.0 / zoom, self.size.1 / zoom)
     }
+    /// A click on something that the page shown can change.
+    pub fn press(&self, what: u32) {
+        if let Some(p) = self.tab().and_then(|t| t.page.as_ref()) {
+            p.say(ToPage::Press { what });
+        }
+    }
     /// Scroll a page to a place, as far as it goes. Whether that is another one than before.
     pub fn scroll_to(&mut self, at: usize, y: f32) -> bool {
         let room = self.room(at);

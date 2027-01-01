@@ -64,15 +64,27 @@ struct Find {
 struct Press {
     at: (i32, i32),
     link: Option<String>,
+    what: Option<u32>,
     /// Where the choosing of text began, and whether the pointer moved since.
     from: Range<usize>,
     moved: bool,
+}
+
+/// Where the keyboard can stop: a link by its number, or what can be pressed by its own.
+fn stop_of(item: &Item) -> Option<(&[f32; 4], Result<u32, u32>)> {
+    match item {
+        Item::Link { at, to } => Some((at, Ok(*to))),
+        Item::Press { at, what } => Some((at, Err(*what))),
+        _ => None,
+    }
 }
 
 /// What is under the pointer in the page.
 #[derive(Default)]
 struct Hit {
     link: Option<usize>,
+    /// What the page changes when it is clicked.
+    press: Option<u32>,
     text: bool,
     /// The innermost part that scrolls by itself, and how far it can.
     scroller: Option<(u32, (f32, f32))>,
@@ -119,6 +131,8 @@ pub struct Window {
     words: Option<Rc<Words>>,
     /// The link that the keyboard is at, by its place in the scene.
     stop: Option<usize>,
+    /// What Enter pressed there, to find it again in the next list.
+    pressed: Option<u32>,
     marks: Vec<Mark>,
     /// Where the page is scrolling to.
     goal: Option<f32>,
@@ -208,6 +222,7 @@ impl Window {
             at: (-1, -1),
             chosen: None,
             stop: None,
+            pressed: None,
             words: None,
             marks: Vec::new(),
             goal: None,
@@ -302,6 +317,9 @@ impl Window {
             self.seen = (t.number, t.turn);
             self.words = None;
             (self.chosen, self.stop) = (None, None);
+            if let (Some(what), Some(scene)) = (self.pressed, self.scene()) {
+                self.stop = scene.items.iter().position(|i| stop_of(i).is_some_and(|s| s.1 == Err(what)));
+            }
             self.look();
         }
         let Some(t) = self.b.tab() else { return };
@@ -378,7 +396,8 @@ impl Window {
                 return;
             }
             match item {
-                Item::Link { at, to } if inside(place.area(at)) => hit.link = Some(*to as usize),
+                Item::Link { at, to } if inside(place.area(at)) => (hit.link, hit.press) = (Some(*to as usize), None),
+                Item::Press { at, what } if inside(place.area(at)) => (hit.link, hit.press) = (None, Some(*what)),
                 Item::Text { text: t } => hit.text |= inside(place.area(&[t.x, t.y - t.size, t.w, t.size * 1.3])),
                 Item::Begin { layer: Layer::Scroll { id, at, size } } => hit.scroller = Some((*id, (size.0 - at[2], size.1 - at[3]))),
                 _ => {}
@@ -535,16 +554,13 @@ impl Window {
     /// Go to the next link, or to the one before. From nowhere it is the first one that is seen.
     fn next_link(&mut self, by: isize) {
         let Some(scene) = self.scene() else { return };
-        let to = |n: usize| match scene.items.get(n) {
-            Some(Item::Link { to, .. }) => Some(*to),
-            _ => None,
-        };
+        let to = |n: usize| scene.items.get(n).and_then(stop_of).map(|s| s.1);
         let now = self.stop.and_then(to);
         let next = match self.stop {
             None => {
                 let (port, mut first) = (self.port(), None);
                 self.walk(&scene, |n, item, place| {
-                    if let Item::Link { at, .. } = item {
+                    if let Some((at, _)) = stop_of(item) {
                         let a = place.area(at);
                         let seen = a.y >= port.y && a.y < port.y + port.h && draw::meet(a, place.clip).w > 0;
                         if seen && (first.is_none() || by < 0) {
@@ -561,15 +577,15 @@ impl Window {
                 (0..end).rev().filter(|n| to(*n).is_some()).take_while(|n| to(*n) == own).last().unwrap_or(end)
             }),
         };
-        self.stop = next;
+        (self.stop, self.pressed) = (next, None);
         let Some(next) = next else {
             self.hover = None;
             return self.set_focus(Focus::Address);
         };
         let mut y = None;
-        self.walk(&scene, |n, item, place| if let (Item::Link { at, .. }, true) = (item, n == next) { y = Some(place.y(at[1])) });
+        self.walk(&scene, |n, item, place| if let (Some((at, _)), true) = (stop_of(item), n == next) { y = Some(place.y(at[1])) });
         self.bring(y);
-        self.hover = self.link(&Hit { link: to(next).map(|t| t as usize), ..Hit::default() });
+        self.hover = self.link(&Hit { link: to(next).and_then(|t| t.ok()).map(|t| t as usize), ..Hit::default() });
     }
     /// Scroll so that this height in the window is well inside of it.
     fn bring(&mut self, y: Option<i32>) {
@@ -582,9 +598,9 @@ impl Window {
     /// Where the pieces of the link are that the keyboard is at.
     fn stop_areas(&self) -> Vec<Area> {
         let (Some(stop), Some(scene)) = (self.stop, self.scene()) else { return Vec::new() };
-        let Some(Item::Link { to: own, .. }) = scene.items.get(stop) else { return Vec::new() };
+        let Some((_, own)) = scene.items.get(stop).and_then(stop_of) else { return Vec::new() };
         let (mut out, mut ended) = (Vec::new(), false);
-        self.walk(&scene, |n, item, place| if let Item::Link { at, to } = item {
+        self.walk(&scene, |n, item, place| if let Some((at, to)) = stop_of(item) {
             ended |= n > stop && to != own;
             if n >= stop && !ended {
                 let a = place.area(at);
@@ -850,7 +866,7 @@ impl Window {
         let hit = self.hit(at.0, at.1);
         let link = self.link(&hit);
         if inside && self.press.as_ref().is_none_or(|p| !p.moved) {
-            pointer::want(if link.is_some() { Shape::Hand } else if hit.text { Shape::Text } else { Shape::Arrow });
+            pointer::want(if link.is_some() || hit.press.is_some() { Shape::Hand } else if hit.text { Shape::Text } else { Shape::Arrow });
         } else if self.press.is_some() {
             pointer::want(Shape::Text);
         }
@@ -875,12 +891,12 @@ impl Window {
                 let to = if many == 1 { n } else { from.end };
                 self.chosen = Some((from.start, to)).filter(|c| c.0 != c.1);
                 changed |= self.chosen != before;
-                self.press = Some(Press { at, link: link.clone(), from, moved: false });
+                self.press = Some(Press { at, link: link.clone(), what: hit.press, from, moved: false });
                 if changed {
                     self.mark();
                 }
             } else {
-                self.press = Some(Press { at, link: link.clone(), from: 0..0, moved: false });
+                self.press = Some(Press { at, link: link.clone(), what: hit.press, from: 0..0, moved: false });
             }
         } else if i.mouse_down {
             if let Some(p) = &mut self.press {
@@ -892,6 +908,12 @@ impl Window {
         }
         if i.mouse_released {
             if let Some(p) = self.press.take() {
+                if let Some(what) = p.what.filter(|w| Some(*w) == hit.press && !p.moved && self.clicks.0 == 1) {
+                    self.chosen = None;
+                    self.mark();
+                    self.b.press(what);
+                    return true;
+                }
                 if let Some(to) = p.link.filter(|l| Some(l) == link.as_ref() && !p.moved && self.clicks.0 == 1) {
                     let held = ui.modifiers();
                     self.chosen = None;
@@ -1115,6 +1137,12 @@ impl Window {
             Key::Right => return self.b.tab().map(|t| t.scroll.0).is_some_and(|x| self.b.scroll_across(self.b.shown, x + 60.0)),
             Key::Tab => self.next_link(if k.shift { -1 } else { 1 }),
             Key::Enter if self.stop.is_some() => {
+                let what = self.stop.and_then(|n| stop_of(self.scene()?.items.get(n)?)?.1.err());
+                self.pressed = what;
+                if let Some(what) = what {
+                    self.b.press(what);
+                    return true;
+                }
                 let link = self.hover.clone();
                 self.stop = None;
                 if let Some(link) = link {
@@ -1127,7 +1155,7 @@ impl Window {
                 } else if self.b.tab().is_some_and(|t| t.loading) {
                     self.b.stop(self.b.shown);
                 } else {
-                    (self.chosen, self.toast, self.stop) = (None, None, None);
+                    (self.chosen, self.toast, self.stop, self.pressed) = (None, None, None, None);
                     self.mark();
                 }
             }

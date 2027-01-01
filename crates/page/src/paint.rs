@@ -4,7 +4,8 @@ use crate::scene::{Color, Item, Layer, Rect, Text};
 use breener_css::style::*;
 use breener_css::{Len, Rgba, Style};
 use breener_dom::{a, Document, NodeId};
-use breener_layout::{BoxId, Edge, Frag, Kind, Natural, Piece, Tree, What};
+use crate::press::target;
+use breener_layout::{BoxId, Edge, Frag, Kind, Natural, Piece, Replaced, Tree, What};
 use breener_text::{Fonts, Spec};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -76,6 +77,8 @@ pub struct Painter<'a> {
     /// A whole address from one in the page.
     pub resolve: &'a dyn Fn(&str) -> String,
     numbers: HashMap<NodeId, u32>,
+    /// What a click on these elements changes.
+    presses: HashMap<NodeId, Option<NodeId>>,
     /// The element whose background is that of the whole page.
     root_look: Option<BoxId>,
     scrollers: u32,
@@ -91,7 +94,7 @@ fn rgba(c: Rgba, fade: f32) -> Color {
 
 /// Everything there is to draw, and the color behind all of it.
 pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a mut dyn Gallery, scale: f32, dark: bool, root: &Frag, resolve: &'a dyn Fn(&str) -> String) -> (Vec<Item>, Vec<Arc<str>>, Color) {
-    let mut p = Painter { tree, doc, fonts, art, scale, items: Vec::new(), links: Vec::new(), resolve, numbers: HashMap::new(), root_look: None, scrollers: 0, round: Vec::new(), tint: None };
+    let mut p = Painter { tree, doc, fonts, art, scale, items: Vec::new(), links: Vec::new(), resolve, numbers: HashMap::new(), presses: HashMap::new(), root_look: None, scrollers: 0, round: Vec::new(), tint: None };
     let first = |f: &Frag, name| f.children.iter().find(|c| tree[c.id].node.is_some_and(|n| doc.is(n, name))).cloned();
     let seen = |id: BoxId| {
         let s = &tree[id].style;
@@ -284,6 +287,10 @@ impl<'a> Painter<'a> {
     fn one(&mut self, f: &Frag, x: f32, y: f32, env: &Env, real: bool) {
         let s = self.style(f.id);
         let (x, y) = self.corner(f, x, y);
+        // Pages lay a box that cannot be seen over what opens and closes.
+        if real && s.opacity <= 0.0 && matches!(self.tree[f.id].kind, Kind::Replaced(Replaced { what: What::Check { .. }, .. })) && s.visibility == Visibility::Visible {
+            self.link(f.id, [x, y, f.w, f.h]);
+        }
         if real && (s.opacity <= 0.0 || s.transform.iter().any(|t| matches!(t, Transform::Scale(a, b) if *a == 0.0 || *b == 0.0))) {
             return;
         }
@@ -489,7 +496,7 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// The link that a box is in.
+    /// The link that a box is in, or the summary or the label.
     fn link(&mut self, id: BoxId, at: Rect) {
         let mut here = id;
         let tree: &'a Tree = self.tree;
@@ -498,8 +505,15 @@ impl<'a> Painter<'a> {
             let b = &tree[here];
             if let Some(n) = b.node {
                 // From here on the elements are enough.
-                let own = std::iter::once(n).chain(doc.ancestors(n)).find(|n| doc.el(*n).is_some_and(|e| matches!(e.name, a::A | a::AREA) && e.attr(a::HREF).is_some()));
+                let own = std::iter::once(n).chain(doc.ancestors(n)).find(|n| doc.el(*n).is_some_and(|e| match e.name {
+                    a::A | a::AREA => e.attr(a::HREF).is_some(),
+                    a::SUMMARY | a::LABEL | a::INPUT => self.presses.entry(*n).or_insert_with(|| target(doc, *n)).is_some(),
+                    _ => false,
+                }));
                 let Some(link) = own else { return };
+                if let Some(Some(n)) = self.presses.get(&link) {
+                    return self.items.push(Item::Press { at, what: n.index() as u32 });
+                }
                 let to = match self.numbers.get(&link) {
                     Some(n) => *n,
                     None => {
@@ -718,7 +732,7 @@ impl<'a> Painter<'a> {
                 self.border(&own, around, [s.outline_width; 4], r.map(|n| if n > 0.0 { n + d } else { 0.0 }), env.fade);
             }
         }
-        if self.tree[f.id].node.is_some_and(|n| self.doc.is(n, a::A)) {
+        if self.tree[f.id].node.is_some_and(|n| matches!(self.doc.el(n), Some(e) if matches!(e.name, a::A | a::SUMMARY | a::LABEL))) {
             self.link(f.id, [x, y, f.w, f.h]);
         }
     }
@@ -997,7 +1011,7 @@ impl<'a> Painter<'a> {
                     self.items.push(Item::Round { at, radius, color: [255; 4] });
                     self.items.push(Item::Ring { at, radius, width: [1.0; 4], color: [128, 128, 128, 255] });
                 }
-                return;
+                return self.link(f.id, at);
             }
             What::Bar(part) => {
                 let high = room[3].min(8.0);
