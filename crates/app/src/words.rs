@@ -141,7 +141,7 @@ mod tests {
 
     fn text(x: f32, y: f32, shown: &str, says: Option<&str>, blank: bool) -> Item {
         let w = shown.chars().count() as f32 * 8.0;
-        Item::Text { text: Text { x, y, w, size: 16.0, font: 0, bold: false, slant: false, color: [0; 4], spacing: 0.0, shown: shown.into(), says: says.map(Into::into), blank } }
+        Item::Text { text: Text { x, y, w, size: 16.0, font: 0, bold: false, slant: false, color: [0; 4], spacing: 0.0, pinned: Vec::new(), shown: shown.into(), says: says.map(Into::into), blank } }
     }
 
     #[test]

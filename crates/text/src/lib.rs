@@ -10,7 +10,7 @@ mod kerning;
 mod tables;
 mod woff;
 
-pub use fonts::{catalog, Face, Fonts, Metrics, Spec};
+pub use fonts::{catalog, Face, Fonts, Metrics, Pinned, Spec};
 pub use kerning::kerned;
 pub use woff::unpack;
 
@@ -26,6 +26,10 @@ fn find<T: Copy>(table: &[(u32, u32, T)], c: char) -> Option<T> {
 /// Whether a character is a mark on the one before it.
 pub fn is_mark(c: char) -> bool {
     c as u32 >= 0x300 && find(tables::MARKS, c).is_some()
+}
+/// Whether a character is a mark that has to be put over, under, or through any letter, as in the signs of phonetics.
+pub fn is_loose(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{34e}' | '\u{350}'..='\u{35b}' | '\u{363}'..='\u{36f}' | '\u{483}'..='\u{487}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20f0}')
 }
 /// Whether a character is a letter or a number.
 pub fn is_word(c: char) -> bool {

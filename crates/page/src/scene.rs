@@ -46,6 +46,8 @@ wire! {
         color: Color,
         /// What is added behind each letter.
         spacing: f32,
+        /// Marks that stand where no pen would put them: which character, and its place from X and Y.
+        pinned: Vec<(u32, (f32, f32))>,
         shown: Arc<str>,
         /// What it says, if that is not what is drawn.
         says: Option<Arc<str>>,

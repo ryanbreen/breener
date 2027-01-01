@@ -1108,6 +1108,9 @@ impl Drawn<'_, '_> {
                             }
                             t.shown = format!("{}{}", t.shown, text.shown).into();
                             t.blank = text.blank;
+                            if !t.pinned.is_empty() || !text.pinned.is_empty() {
+                                t.pinned = self.layout.fonts.pinned(t.face, t.size, t.spacing, &t.shown);
+                            }
                             *w += l.w;
                         }
                         _ => {
@@ -1172,6 +1175,8 @@ impl Drawn<'_, '_> {
         }
         let changed = b.level % 2 == 1 || l.hyphen || chars.iter().any(|c| breener_text::is_invisible(*c) || *c as u32 >= 0xfb50);
         let says = changed.then(|| chars.iter().filter(|c| !breener_text::is_invisible(**c)).collect::<String>().into());
-        Text { shown: shown.into(), says, face: b.face, size: b.size, spacing: self.layout.style(b.id).letter_spacing, blank: l.blank }
+        let spacing = self.layout.style(b.id).letter_spacing;
+        let pinned = self.layout.fonts.pinned(b.face, b.size, spacing, &shown);
+        Text { shown: shown.into(), says, face: b.face, size: b.size, spacing, pinned, blank: l.blank }
     }
 }

@@ -36,6 +36,8 @@ pub struct Text {
     pub size: f32,
     /// What is added behind each character.
     pub spacing: f32,
+    /// The marks that stand where no pen would put them.
+    pub pinned: Vec<breener_text::Pinned>,
     /// Whether a blank follows in the text.
     pub blank: bool,
 }

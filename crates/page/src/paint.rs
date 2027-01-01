@@ -572,6 +572,7 @@ impl<'a> Painter<'a> {
                     slant: t.face.slant,
                     color: color.0,
                     spacing: t.spacing,
+                    pinned: t.pinned.iter().map(|p| (p.at, (p.x, p.y))).collect(),
                     shown: (*t.shown).into(),
                     says: t.says.as_deref().map(Arc::from),
                     blank: t.blank,

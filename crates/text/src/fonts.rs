@@ -120,6 +120,10 @@ pub struct Face {
     pub slant: bool,
 }
 /// How far a line of a font goes above and below its base, in CSS pixels.
+fn font_advance(font: &Font, c: char) -> f32 {
+    f32::from(font.advance_units(font.glyph_for(c as u32)))
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Metrics {
     pub ascent: f32,
@@ -127,6 +131,15 @@ pub struct Metrics {
     pub gap: f32,
     /// The height of an x.
     pub x: f32,
+}
+
+/// Where the pen has to be for a mark on a letter: which character of its text it is, and the place from the start of the
+/// text and from its base.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Pinned {
+    pub at: u32,
+    pub x: f32,
+    pub y: f32,
 }
 
 /// What a style asks of fonts.
@@ -349,10 +362,51 @@ impl Fonts {
                     (w, g)
                 }
             };
+            if crate::is_loose(c) {
+                each(0.0);
+                continue;
+            }
             let kern = prev.map_or(0, |p| font.kern26(p, glyph, size26));
             each((advance + kern) as f32 * unit);
             prev = Some(glyph);
         }
+    }
+    /// Where the marks of a text go whose letters stand side by side with this much room added behind each. They go in the
+    /// middle over or under the ink of their letter, and over each other.
+    pub fn pinned(&self, face: Face, size: f32, spacing: f32, text: &str) -> Vec<Pinned> {
+        let mut out = Vec::new();
+        let Some(font) = self.font(face.number).filter(|_| text.chars().any(crate::is_loose)) else { return out };
+        let mut wide = Vec::new();
+        self.widths(face, size, text.chars(), |w| wide.push(w));
+        let px = size / f32::from(font.units_per_em().max(1));
+        let ink = |c: char| {
+            let m = font.glyph_metrics(font.glyph_for(c as u32)).ok().filter(|m| m.x_max > m.x_min)?;
+            Some([m.x_min, m.x_max, m.y_min, m.y_max].map(|n| f32::from(n) * px))
+        };
+        let high = self.metrics(face, size).x;
+        // The pen behind what came so far, and the ink of the last letter with its marks.
+        let (mut pen, mut under) = (0.0, None);
+        for ((n, c), w) in text.chars().enumerate().zip(wide) {
+            if !crate::is_loose(c) {
+                under = ink(c).map(|[x0, x1, y0, y1]| [pen + w + x0 - font_advance(&font, c) * px, pen + w + x1 - font_advance(&font, c) * px, y0.min(0.0), y1]);
+                pen += w + spacing;
+                continue;
+            }
+            let (Some(b), Some(m)) = (under.as_mut(), ink(c)) else { continue };
+            let side = matches!(c, '\u{315}' | '\u{31a}' | '\u{31b}' | '\u{358}');
+            let x = if side { b[1] - m[0] } else { (b[0] + b[1] - m[0] - m[1]) / 2.0 };
+            let mut y = 0.0;
+            if m[2] + m[3] > 1.6 * high && !side {
+                let gap = (m[2] - high).clamp(0.0, size * 0.1);
+                y = (b[3] + gap - m[2]).max(high - size);
+                b[3] = m[3] + y;
+            } else if m[3] < high * 0.2 {
+                y = b[2] - (-m[3]).clamp(0.0, size * 0.1) - m[3];
+                b[2] = m[2] + y;
+            }
+            out.push(Pinned { at: n as u32, x, y: -y });
+        }
+        out
     }
     pub fn width(&self, face: Face, size: f32, text: &str) -> f32 {
         let mut sum = 0.0;

@@ -146,7 +146,12 @@ impl Tools {
         let Ok(size) = Font::size26(t.size * scale) else { return out };
         let Some(f) = self.face(brush, (t.font, t.slant)) else { return out };
         let (mut pen, mut before) = (0.0, None);
-        for c in t.shown.chars() {
+        let mut pinned = t.pinned.iter().peekable();
+        for (n, c) in t.shown.chars().enumerate() {
+            if pinned.next_if(|p| p.0 as usize == n).is_some() {
+                out.push(pen);
+                continue;
+            }
             let g = f.font().glyph_for(c as u32);
             if let Some(b) = before.filter(|_| t.spacing == 0.0) {
                 pen += f.font().kern26(b, g, size) as f32 / 64.0;
@@ -337,18 +342,36 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
                 if texts.meets(room, fg, size) {
                     texts.flush(fb, tools, brush);
                 }
-                let mut add = |bytes: &'_ [u8], x: i32| {
+                let mut add = |bytes: &'_ [u8], x: i32, y: i32| {
                     for by in 0..=i32::from(text.bold) {
                         // The lifetime is that of the list.
                         texts.0.push(Waiting { key, run: TextRun { bytes: shorten(text, bytes), x: x + by, y, size, fg, clip }, room });
                     }
                 };
-                if text.spacing == 0.0 {
-                    add(text.shown.as_bytes(), x);
+                if text.spacing == 0.0 && text.pinned.is_empty() {
+                    add(text.shown.as_bytes(), x, y);
                 } else {
                     let edges = tools.edges(brush, text, scale);
-                    for ((at, c), e) in text.shown.char_indices().zip(edges) {
-                        add(&text.shown.as_bytes()[at..at + c.len_utf8()], x + whole(e));
+                    let mut pinned = text.pinned.iter().peekable();
+                    // Letters without room between them go together as far as the next mark.
+                    let mut open: Option<(usize, usize, f32)> = None;
+                    for (n, ((at, c), e)) in text.shown.char_indices().zip(edges).enumerate() {
+                        let end = at + c.len_utf8();
+                        let pin = pinned.next_if(|p| p.0 as usize == n);
+                        if let Some(o) = open.as_mut().filter(|_| pin.is_none() && text.spacing == 0.0) {
+                            o.1 = end;
+                            continue;
+                        }
+                        if let Some((a, b, e)) = open.take() {
+                            add(&text.shown.as_bytes()[a..b], x + whole(e), y);
+                        }
+                        match pin {
+                            Some(p) => add(&text.shown.as_bytes()[at..end], x + whole(p.1.0 * scale), y + whole(p.1.1 * scale)),
+                            None => open = Some((at, end, e)),
+                        }
+                    }
+                    if let Some((a, b, e)) = open {
+                        add(&text.shown.as_bytes()[a..b], x + whole(e), y);
                     }
                 }
                 return;
