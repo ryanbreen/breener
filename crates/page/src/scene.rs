@@ -1,8 +1,8 @@
 //! What a page looks like, as a list of things to draw, and the messages around it. All places are in pixels of CSS
 //! from the corner of the page, and the window turns them into those of the screen.
 
-use crate::wire::Bytes;
-use std::rc::Rc;
+use breener_wire::{wire, Bytes};
+use std::sync::Arc;
 
 pub type Color = [u8; 4];
 /// The left edge, the top, the width, and the height.
@@ -44,9 +44,9 @@ wire! {
         color: Color,
         /// What is added behind each letter.
         spacing: f32,
-        shown: Rc<str>,
+        shown: Arc<str>,
         /// What it says, if that is not what is drawn.
-        says: Option<Rc<str>>,
+        says: Option<Arc<str>>,
         /// Whether a blank follows, and not a new line.
         blank: bool,
     }
@@ -68,7 +68,7 @@ wire! {
         h: f32,
         canvas: Color,
         items: Vec<Item>,
-        links: Vec<Rc<str>>,
+        links: Vec<Arc<str>>,
         /// Whether nothing more is on its way.
         done: bool,
         /// How many boxes and elements there are, for the figures.

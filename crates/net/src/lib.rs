@@ -1,0 +1,315 @@
+//! The network process. The window asks it for files by their addresses, and it alone opens connections and keeps
+//! what came. It sends nothing that a page does not need: no name of this program, no cookies, and no page that one
+//! came from.
+
+mod cache;
+mod connect;
+mod known;
+
+use breener_url::Url;
+use breener_wire::{send, wire, Bytes, Wire};
+use cache::{Cache, Kept};
+use connect::{Answer, Pool};
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, Read, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+wire! {
+    enum Mode {
+        Usual = 0,
+        /// Ask the server, whatever is kept.
+        Reload = 1,
+        /// Take what is kept, however old, as somebody goes back to it.
+        Back = 2,
+    }
+}
+wire! {
+    enum ToNet {
+        /// RANK says what goes first: 0 for the page itself, then sheets, fonts, and pictures. SITE is the page that
+        /// this is for, whose files are kept apart from those of others.
+        Get { id: u32, url: String, site: String, rank: u8, mode: Mode } = 0,
+        Stop { id: u32 } = 1,
+    }
+}
+wire! {
+    enum FromNet {
+        Head { id: u32, url: String, status: u16, kind: String } = 0,
+        Body { id: u32, part: Bytes } = 1,
+        /// The reason is a line for a title, and then what there is to say.
+        End { id: u32, error: Option<String> } = 2,
+    }
+}
+
+/// Where the process keeps its things. None of it is needed.
+#[derive(Default)]
+pub struct Places {
+    /// For what came from the network.
+    pub cache: Option<PathBuf>,
+    /// Write down every file as it came.
+    pub save: Option<PathBuf>,
+    /// Answer from such a directory alone, and never from the network.
+    pub saved: Option<PathBuf>,
+}
+
+pub(crate) fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+/// A lock that some thread left in a panic is still good: each of them guards plain values.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Job {
+    id: u32,
+    url: String,
+    site: String,
+    mode: Mode,
+    stop: Arc<AtomicBool>,
+}
+#[derive(Default)]
+struct Queue {
+    /// One list for each rank.
+    lists: [VecDeque<Job>; 5],
+    idle: usize,
+    threads: usize,
+    closed: bool,
+}
+struct Shared {
+    queue: Mutex<Queue>,
+    more: Condvar,
+    out: Mutex<Box<dyn Write + Send>>,
+    stops: Mutex<HashMap<u32, Arc<AtomicBool>>>,
+    pool: Pool,
+    cache: Cache,
+    places: Places,
+}
+const THREADS: usize = 48;
+/// No address leads through more others than this.
+const TURNS: usize = 20;
+
+impl Shared {
+    fn say(&self, m: &impl Wire) -> io::Result<()> {
+        send(&mut *lock(&self.out), m)
+    }
+    fn work(&self) {
+        loop {
+            let job = {
+                let mut q = lock(&self.queue);
+                loop {
+                    if let Some(job) = q.lists.iter_mut().find_map(VecDeque::pop_front) {
+                        break job;
+                    }
+                    if q.closed {
+                        return;
+                    }
+                    q.idle += 1;
+                    q = self.more.wait(q).unwrap_or_else(PoisonError::into_inner);
+                    q.idle -= 1;
+                }
+            };
+            let error = if job.stop.load(Relaxed) { None } else { self.get(&job).err().map(|e| e.0) };
+            lock(&self.stops).remove(&job.id);
+            if self.say(&FromNet::End { id: job.id, error }).is_err() {
+                return;
+            }
+        }
+    }
+
+    fn get(&self, job: &Job) -> Result<(), Broken> {
+        let mut url = Url::parse(&job.url).ok_or_else(|| Broken::new("This is not an address", "Breener cannot read it."))?;
+        for _ in 0..TURNS {
+            if url.scheme == "http" && (self.pool.known.secure(&url.host) || job.site.starts_with("https:")) && self.places.saved.is_none() {
+                url.scheme = "https".into();
+                url.port = url.port.filter(|p| *p != 80);
+            }
+            if !matches!(&*url.scheme, "http" | "https") {
+                return Err(Broken::new("Breener does not open this kind of address", &format!("It can read http and https, and this one is for \u{201c}{}\u{201d}.", url.scheme)));
+            }
+            match self.one(job, &url)? {
+                Some(next) => url = Url { fragment: next.fragment.clone().or(url.fragment), ..next },
+                None => return Ok(()),
+            }
+        }
+        Err(Broken::new("This page leads in a circle", &format!("{} sends on to one address after the other, and none of them has a page.", url.shown_host())))
+    }
+
+    /// One request and its answer. An answer that sends on to another address gives that one.
+    fn one(&self, job: &Job, url: &Url) -> Result<Option<Url>, Broken> {
+        let bare = url.bare().to_string();
+        if let Some(dir) = &self.places.saved {
+            let kept = Kept::open(&dir.join(cache::name("", &bare))).filter(|k| k.url == bare);
+            let Some(kept) = kept else {
+                return Err(Broken::new("This address was not saved", "Breener was started with saved pages alone, and this is none of them."));
+            };
+            return self.give(job, url, &kept);
+        }
+        let old = self.cache.find(&job.site, &bare);
+        if let Some(kept) = &old {
+            let good = match job.mode {
+                Mode::Usual => kept.fresh(now()),
+                Mode::Reload => false,
+                Mode::Back => true,
+            };
+            if good {
+                return self.give(job, url, kept);
+            }
+        }
+        let asked = now();
+        let mut extra: Vec<(&str, String)> = Vec::new();
+        if let Some(kept) = &old {
+            extra.extend(kept.header("etag").map(|t| ("If-None-Match", t.to_owned())));
+            extra.extend(kept.header("last-modified").map(|t| ("If-Modified-Since", t.to_owned())));
+        }
+        if job.mode == Mode::Reload {
+            extra.push(("Cache-Control", "no-cache".into()));
+        }
+        let answer = self.pool.ask(url, &extra, &job.stop)?;
+        self.pool.known.hear(url, &answer);
+        if answer.status == 304 {
+            if let Some(mut kept) = old {
+                kept.renew(&answer, asked, now());
+                self.cache.keep(&job.site, &kept);
+                answer.finish();
+                return self.give(job, url, &kept);
+            }
+        }
+        let mut kept = Kept::new(&bare, &answer, asked, now());
+        let next = kept.onward(url);
+        if next.is_none() {
+            self.head(job, url, &kept)?;
+        }
+        let keep = kept.may_stay() && (job.mode != Mode::Back || old.is_none());
+        let all = keep || self.places.save.is_some();
+        let mut sink = Sink { shared: self, job, part: Vec::new(), all: all.then(Vec::new), silent: next.is_some() };
+        let done = answer.copy(&mut sink);
+        let sent = sink.pass();
+        let body = sink.all.take();
+        done.and(sent).map_err(|e| {
+            if job.stop.load(Relaxed) {
+                Broken(String::new())
+            } else {
+                Broken::new("The page broke off", &format!("The connection to {} ended too early: {e}.", url.shown_host()))
+            }
+        })?;
+        if let Some(body) = body {
+            kept.body = Bytes(body);
+            if let Some(dir) = &self.places.save {
+                kept.write(&dir.join(cache::name("", &bare)));
+            }
+            if keep {
+                self.cache.keep(&job.site, &kept);
+            }
+        }
+        Ok(next)
+    }
+    fn head(&self, job: &Job, url: &Url, kept: &Kept) -> Result<(), Broken> {
+        let kind = kept.header("content-type").unwrap_or("").to_owned();
+        self.say(&FromNet::Head { id: job.id, url: url.to_string(), status: kept.status, kind }).map_err(|_| Broken(String::new()))
+    }
+    fn give(&self, job: &Job, url: &Url, kept: &Kept) -> Result<Option<Url>, Broken> {
+        if let Some(next) = kept.onward(url) {
+            return Ok(Some(next));
+        }
+        self.head(job, url, kept)?;
+        for part in kept.body.0.chunks(1 << 18) {
+            if job.stop.load(Relaxed) {
+                break;
+            }
+            self.say(&FromNet::Body { id: job.id, part: Bytes(part.to_vec()) }).map_err(|_| Broken(String::new()))?;
+        }
+        Ok(None)
+    }
+}
+
+/// Why there is no page, as it is shown.
+pub(crate) struct Broken(pub String);
+impl Broken {
+    pub fn new(title: &str, reason: &str) -> Self {
+        Self(format!("{title}\n{reason}"))
+    }
+}
+
+/// Where a body goes: to the window, and to what is kept.
+struct Sink<'a> {
+    shared: &'a Shared,
+    job: &'a Job,
+    part: Vec<u8>,
+    all: Option<Vec<u8>>,
+    silent: bool,
+}
+impl Sink<'_> {
+    fn pass(&mut self) -> io::Result<()> {
+        if self.part.is_empty() {
+            return Ok(());
+        }
+        let part = Bytes(std::mem::take(&mut self.part));
+        self.shared.say(&FromNet::Body { id: self.job.id, part })
+    }
+}
+impl Write for Sink<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.job.stop.load(Relaxed) {
+            return Err(io::Error::other("nobody waits for this any more"));
+        }
+        if let Some(all) = &mut self.all {
+            all.extend_from_slice(data);
+            if all.len() > cache::MOST {
+                self.all = None;
+            }
+        }
+        if !self.silent {
+            self.part.extend_from_slice(data);
+            if self.part.len() >= 16384 {
+                self.pass()?;
+            }
+        }
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.pass()
+    }
+}
+
+/// Answer what comes, until the window hangs up.
+pub fn serve(mut from: impl Read, to: impl Write + Send + 'static, places: Places) {
+    let shared = Arc::new(Shared {
+        queue: Mutex::default(),
+        more: Condvar::new(),
+        out: Mutex::new(Box::new(to)),
+        stops: Mutex::default(),
+        pool: Pool::new(places.cache.as_deref()),
+        cache: Cache::new(places.cache.clone()),
+        places,
+    });
+    while let Ok(Some(m)) = breener_wire::receive::<ToNet>(&mut from) {
+        match m {
+            ToNet::Get { id, url, site, rank, mode } => {
+                let stop = Arc::new(AtomicBool::new(false));
+                lock(&shared.stops).insert(id, stop.clone());
+                let mut q = lock(&shared.queue);
+                q.lists[usize::from(rank).min(4)].push_back(Job { id, url, site, mode, stop });
+                if q.idle == 0 && q.threads < THREADS {
+                    let own = shared.clone();
+                    let new = std::thread::Builder::new().stack_size(1 << 20).spawn(move || own.work());
+                    q.threads += usize::from(new.is_ok());
+                }
+                drop(q);
+                shared.more.notify_one();
+            }
+            ToNet::Stop { id } => {
+                if let Some(stop) = lock(&shared.stops).get(&id) {
+                    stop.store(true, Relaxed);
+                }
+            }
+        }
+    }
+    lock(&shared.queue).closed = true;
+    shared.more.notify_all();
+}
+
+pub(crate) fn header<'a>(answer: &'a Answer, name: &str) -> Option<&'a str> {
+    answer.headers.iter().find(|h| h.0 == name).map(|h| &*h.1)
+}

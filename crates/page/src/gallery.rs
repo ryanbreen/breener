@@ -70,9 +70,6 @@ impl Pictures {
     pub fn failed(&mut self, url: &str) {
         self.files.insert(url.into(), File::Broken);
     }
-    pub fn waiting(&self) -> bool {
-        self.files.values().any(|f| matches!(f, File::Waiting))
-    }
     fn want(&mut self, url: &Rc<str>) {
         if !self.files.contains_key(url) {
             self.files.insert(url.clone(), File::Waiting);

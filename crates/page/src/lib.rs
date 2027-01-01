@@ -1,8 +1,9 @@
 //! A page from its first byte to what is drawn. It runs in a process of its own, opens no file and no connection,
 //! and has only its two pipes: what it needs it asks the window for.
 
-#[macro_use]
-pub mod wire;
+
+pub use breener_wire as wire;
+pub use breener_text::catalog::paths;
 mod gallery;
 pub mod paint;
 pub mod scene;

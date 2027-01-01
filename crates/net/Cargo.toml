@@ -1,0 +1,21 @@
+[package]
+name = "breener-net"
+description = "The network process: HTTP/1.1, HTTP/2, and HTTP/3 with TLS, and what is kept of it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+breener-url = { path = "../url" }
+breener-wire = { path = "../wire" }
+bu-cipher = { path = "../../deps/userland/crates/bu-cipher" }
+bu-http = { path = "../../deps/userland/crates/bu-http" }
+bu-http3 = { path = "../../deps/userland/crates/bu-http3" }
+bu-inet = { path = "../../deps/userland/crates/bu-inet" }
+bu-quic = { path = "../../deps/userland/crates/bu-quic" }
+bu-sys = { path = "../../deps/userland/crates/bu-sys" }
+bu-tls = { path = "../../deps/userland/crates/bu-tls" }

@@ -3,7 +3,7 @@
 //! talk and not the program.
 
 use std::io::{self, Read, Write};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// No message is longer.
 pub const MOST: usize = 256 << 20;
@@ -64,7 +64,7 @@ impl Wire for String {
         Self::from_utf8(Bytes::take(r)?.0).ok()
     }
 }
-impl Wire for Rc<str> {
+impl Wire for Arc<str> {
     fn put(&self, out: &mut Vec<u8>) {
         Bytes::write(self.as_bytes(), out);
     }
@@ -151,12 +151,12 @@ macro_rules! wire {
         $(#[$note])*
         #[derive(Clone, PartialEq, Debug)]
         pub struct $name { $($(#[$n])* pub $field: $t),* }
-        impl $crate::wire::Wire for $name {
+        impl $crate::Wire for $name {
             fn put(&self, out: &mut Vec<u8>) {
                 $(self.$field.put(out);)*
             }
-            fn take(r: &mut $crate::wire::Reader) -> Option<Self> {
-                Some(Self { $($field: $crate::wire::Wire::take(r)?),* })
+            fn take(r: &mut $crate::Reader) -> Option<Self> {
+                Some(Self { $($field: $crate::Wire::take(r)?),* })
             }
         }
     };
@@ -164,7 +164,7 @@ macro_rules! wire {
         $(#[$note])*
         #[derive(Clone, PartialEq, Debug)]
         pub enum $name { $($(#[$n])* $variant $({ $($field: $t),* })?),* }
-        impl $crate::wire::Wire for $name {
+        impl $crate::Wire for $name {
             fn put(&self, out: &mut Vec<u8>) {
                 match self {
                     $(Self::$variant $({ $($field),* })? => {
@@ -173,9 +173,9 @@ macro_rules! wire {
                     })*
                 }
             }
-            fn take(r: &mut $crate::wire::Reader) -> Option<Self> {
+            fn take(r: &mut $crate::Reader) -> Option<Self> {
                 Some(match u8::take(r)? {
-                    $($number => Self::$variant $({ $($field: $crate::wire::Wire::take(r)?),* })?,)*
+                    $($number => Self::$variant $({ $($field: $crate::Wire::take(r)?),* })?,)*
                     _ => return None,
                 })
             }

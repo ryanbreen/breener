@@ -17,3 +17,4 @@ breener-layout = { path = "../layout" }
 breener-picture = { path = "../picture" }
 breener-text = { path = "../text" }
 breener-url = { path = "../url" }
+breener-wire = { path = "../wire" }

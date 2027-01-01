@@ -8,6 +8,7 @@ use breener_layout::{BoxId, Edge, Frag, Kind, Natural, Piece, Tree, What};
 use breener_text::{Fonts, Spec};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A picture that is drawn in a certain size.
 #[derive(Clone)]
@@ -65,7 +66,7 @@ pub struct Painter<'a> {
     pub art: &'a mut dyn Gallery,
     pub scale: f32,
     pub items: Vec<Item>,
-    pub links: Vec<Rc<str>>,
+    pub links: Vec<Arc<str>>,
     /// A whole address from one in the page.
     pub resolve: &'a dyn Fn(&str) -> String,
     numbers: HashMap<NodeId, u32>,
@@ -79,7 +80,7 @@ fn rgba(c: Rgba, fade: f32) -> Color {
 }
 
 /// Everything there is to draw, and the color behind all of it.
-pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a mut dyn Gallery, scale: f32, dark: bool, root: &Frag, resolve: &'a dyn Fn(&str) -> String) -> (Vec<Item>, Vec<Rc<str>>, Color) {
+pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a mut dyn Gallery, scale: f32, dark: bool, root: &Frag, resolve: &'a dyn Fn(&str) -> String) -> (Vec<Item>, Vec<Arc<str>>, Color) {
     let mut p = Painter { tree, doc, fonts, art, scale, items: Vec::new(), links: Vec::new(), resolve, numbers: HashMap::new(), root_look: None, scrollers: 0 };
     let first = |f: &Frag, name| f.children.iter().find(|c| tree[c.id].node.is_some_and(|n| doc.is(n, name))).cloned();
     let seen = |id: BoxId| {
@@ -476,7 +477,7 @@ impl<'a> Painter<'a> {
                     color: color.0,
                     spacing: t.spacing,
                     shown: (*t.shown).into(),
-                    says: t.says.as_deref().map(Rc::from),
+                    says: t.says.as_deref().map(Arc::from),
                     blank: t.blank,
                 },
             });

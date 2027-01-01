@@ -5,6 +5,8 @@
 //! Pictures come from strangers. The number of pixels is checked against a limit before anything is made for them,
 //! and the time goes with that number and with the length of the file.
 
+pub use breener_css::Rgba;
+
 mod gif;
 #[allow(clippy::all)]
 mod jpeg;
