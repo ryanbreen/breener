@@ -1,7 +1,16 @@
 [package]
 name = "breener-text"
-description = "x"
+description = "Line breaks, text in both directions, Arabic forms, and fonts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+breener-css = { path = "../css" }
+bu-brotli = { path = "../../deps/userland/crates/bu-brotli" }
+bu-flate = { path = "../../deps/userland/crates/bu-flate" }
+libfont = { path = "../../deps/libs/libfont" }

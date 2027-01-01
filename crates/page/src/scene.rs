@@ -1,0 +1,128 @@
+//! What a page looks like, as a list of things to draw, and the messages around it. All places are in pixels of CSS
+//! from the corner of the page, and the window turns them into those of the screen.
+
+use crate::wire::Bytes;
+use std::rc::Rc;
+
+pub type Color = [u8; 4];
+/// The left edge, the top, the width, and the height.
+pub type Rect = [f32; 4];
+
+wire! {
+    enum Item {
+        Rect { at: Rect, color: Color } = 0,
+        /// A rectangle with round corners, from the upper left one on.
+        Round { at: Rect, radius: [f32; 4], color: Color } = 1,
+        /// The line around such a one: top, right, bottom, and left.
+        Ring { at: Rect, radius: [f32; 4], width: [f32; 4], color: Color } = 2,
+        /// Any shape without holes.
+        Shape { points: Vec<(f32, f32)>, color: Color } = 3,
+        Text { text: Text } = 4,
+        /// A picture, as many times as it takes to fill AREA. FIRST is where one of them stands, and STEP how far it is
+        /// to the next one.
+        Picture { id: u32, area: Rect, first: Rect, step: (f32, f32) } = 5,
+        /// The soft shadow of a round rectangle.
+        Shadow { at: Rect, radius: f32, blur: f32, color: Color } = 6,
+        /// What comes up to the matching `End` is drawn in this way.
+        Begin { layer: Layer } = 7,
+        End = 8,
+        /// Whoever clicks here goes there. It is the place in the list of addresses.
+        Link { at: Rect, to: u32 } = 9,
+    }
+}
+wire! {
+    struct Text {
+        x: f32,
+        /// The line that the letters stand on.
+        y: f32,
+        w: f32,
+        size: f32,
+        font: u16,
+        /// Made bold by hand, and leaned by hand.
+        bold: bool,
+        slant: bool,
+        color: Color,
+        /// What is added behind each letter.
+        spacing: f32,
+        shown: Rc<str>,
+        /// What it says, if that is not what is drawn.
+        says: Option<Rc<str>>,
+        /// Whether a blank follows, and not a new line.
+        blank: bool,
+    }
+}
+wire! {
+    enum Layer {
+        Clip { at: Rect, radius: [f32; 4] } = 0,
+        /// A part that scrolls by itself: its number, the room, and the size of what is in it.
+        Scroll { id: u32, at: Rect, size: (f32, f32) } = 1,
+        /// It stays where it is while the page scrolls.
+        Fixed = 2,
+        /// It moves with the page until it is this near to an edge of the window (top, and bottom), and inside LIMIT.
+        Sticky { at: Rect, top: Option<f32>, bottom: Option<f32>, limit: Rect } = 3,
+    }
+}
+wire! {
+    struct Scene {
+        w: f32,
+        h: f32,
+        canvas: Color,
+        items: Vec<Item>,
+        links: Vec<Rc<str>>,
+        /// Whether nothing more is on its way.
+        done: bool,
+        /// How many boxes and elements there are, for the figures.
+        boxes: u32,
+        nodes: u32,
+    }
+}
+
+wire! {
+    /// The window as a page sees it.
+    struct View {
+        w: f32,
+        h: f32,
+        /// How many pixels of the screen are in one of CSS, with the zoom.
+        scale: f32,
+        dark: bool,
+    }
+}
+wire! {
+    enum Want {
+        Document = 0,
+        Style = 1,
+        Picture = 2,
+        Font = 3,
+    }
+}
+wire! {
+    /// What the window says to a page.
+    enum ToPage {
+        Open { url: String, view: View } = 0,
+        View { view: View } = 1,
+        /// How far down the page is, so that it has the pictures there ready.
+        Scroll { y: f32 } = 2,
+        /// The answer to a `Fetch`: where it came from in the end, its state, and its type.
+        Head { id: u32, url: String, status: u16, kind: String } = 3,
+        Body { id: u32, part: Bytes } = 4,
+        End { id: u32, error: Option<String> } = 5,
+        Font { number: u16, bytes: Option<Bytes> } = 6,
+        /// Go to a place in the page by its name.
+        Anchor { name: String } = 7,
+    }
+}
+wire! {
+    enum FromPage {
+        Fetch { id: u32, url: String, what: Want } = 0,
+        Font { number: u16 } = 1,
+        /// A font that the page brought, and the number that it has from now on.
+        OwnFont { number: u16, bytes: Bytes } = 2,
+        Title { text: String } = 3,
+        Scene { scene: Scene } = 4,
+        Picture { id: u32, w: u32, h: u32, opaque: bool, pixels: Bytes } = 5,
+        Forget { id: u32 } = 6,
+        ScrollTo { y: f32 } = 7,
+        /// How long the parts of the work took, in microseconds: HTML, styles, boxes with their places, and the list.
+        Times { parts: [u32; 4] } = 8,
+    }
+}

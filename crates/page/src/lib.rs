@@ -1,0 +1,702 @@
+//! A page from its first byte to what is drawn. It runs in a process of its own, opens no file and no connection,
+//! and has only its two pipes: what it needs it asks the window for.
+
+#[macro_use]
+pub mod wire;
+mod gallery;
+pub mod paint;
+pub mod scene;
+
+use breener_css::style::Family;
+use breener_css::{Cascade, Env, FontFace, Media, Sheet, Style, Styles, Tree as SheetTree};
+use breener_dom::{a, Document, Kind, NodeId, Quirks};
+use breener_html::encoding::{Decoder, Encoding};
+use breener_html::Parser;
+use breener_layout::{build, Frag, Layout, Source, Tree};
+use breener_text::{unpack, Fonts};
+use breener_url::Url;
+use gallery::Pictures;
+use paint::Gallery;
+use scene::{FromPage, Scene, ToPage, View, Want};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+use wire::Bytes;
+
+/// The two ends of the talk with the window.
+pub struct Line {
+    from: Receiver<ToPage>,
+    to: Box<dyn FnMut(FromPage)>,
+    /// What came while something else was waited for.
+    held: VecDeque<ToPage>,
+}
+impl Line {
+    fn font(&mut self, number: u16) -> Option<Vec<u8>> {
+        (self.to)(FromPage::Font { number });
+        loop {
+            match self.from.recv().ok()? {
+                ToPage::Font { number: n, bytes } if n == number => return bytes.map(|b| b.0),
+                other => self.held.push_back(other),
+            }
+        }
+    }
+}
+
+enum Body {
+    /// The bytes until it is known what they are.
+    Unread(Vec<u8>),
+    Reading(Box<Parser>, Box<Decoder>),
+    Done(Box<Document>),
+}
+enum Loaded<T> {
+    Waiting,
+    Failed,
+    Here(T),
+}
+struct Request {
+    /// The address as the page has it, and the one that the file came from in the end.
+    key: Rc<str>,
+    url: Url,
+    what: Want,
+    kind: String,
+    status: u16,
+    bytes: Vec<u8>,
+}
+
+pub struct Page {
+    line: Rc<RefCell<Line>>,
+    url: Url,
+    base: Url,
+    view: View,
+    scroll: f32,
+    body: Body,
+    kind: String,
+    charset: Option<String>,
+    fonts: Fonts,
+    requests: HashMap<u32, Request>,
+    last: u32,
+    sheets: HashMap<Rc<str>, Loaded<Rc<Sheet>>>,
+    inline: HashMap<NodeId, (usize, Rc<Sheet>)>,
+    own_fonts: HashMap<Rc<str>, Loaded<()>>,
+    faces: Vec<FontFace>,
+    /// The sheets as they were asked last, and for what.
+    cascade: Option<(Vec<Rc<SheetTree>>, Env, Quirks, Cascade)>,
+    pictures: Pictures,
+    title: String,
+    anchor: Option<String>,
+    laid: Option<(Tree, Frag)>,
+    dirty: bool,
+    repaint: bool,
+    first: Option<Instant>,
+    shown: Option<Instant>,
+    took: Duration,
+}
+
+const MAIN: u32 = 0;
+/// How long a page waits for its sheets before it shows itself without them.
+const PATIENCE: Duration = Duration::from_secs(4);
+
+/// Run a page until the window hangs up.
+pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
+    let line = Rc::new(RefCell::new(Line { from, to, held: VecDeque::new() }));
+    let other = line.clone();
+    let fonts = Fonts::new(1.0, Box::new(move |n| other.borrow_mut().font(u16::try_from(n).ok()?)));
+    let blank = Url::parse("about:blank").unwrap_or_else(|| unreachable!("this is an address"));
+    let mut p = Page {
+        line,
+        base: blank.clone(),
+        url: blank,
+        view: View { w: 800.0, h: 600.0, scale: 1.0, dark: false },
+        scroll: 0.0,
+        body: Body::Unread(Vec::new()),
+        kind: String::new(),
+        charset: None,
+        fonts,
+        requests: HashMap::new(),
+        last: 0,
+        sheets: HashMap::new(),
+        inline: HashMap::new(),
+        own_fonts: HashMap::new(),
+        faces: Vec::new(),
+        cascade: None,
+        pictures: Pictures::default(),
+        title: String::new(),
+        anchor: None,
+        laid: None,
+        dirty: false,
+        repaint: false,
+        first: None,
+        shown: None,
+        took: Duration::ZERO,
+    };
+    loop {
+        let held = p.line.borrow_mut().held.pop_front();
+        let message = match held {
+            Some(m) => Some(m),
+            None => {
+                let wait = p.wait();
+                let line = p.line.borrow();
+                match wait {
+                    None => match line.from.recv() {
+                        Ok(m) => Some(m),
+                        Err(_) => return,
+                    },
+                    Some(time) => match line.from.recv_timeout(time) {
+                        Ok(m) => Some(m),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    },
+                }
+            }
+        };
+        match message {
+            Some(m) => p.hear(m),
+            None => p.work(),
+        }
+    }
+}
+
+fn charset_of(kind: &str) -> Option<String> {
+    let at = kind.to_ascii_lowercase().find("charset=")?;
+    Some(kind[at + 8..].split(';').next()?.trim().trim_matches(['"', '\'']).to_owned())
+}
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;")
+}
+
+impl Page {
+    fn say(&self, m: FromPage) {
+        (self.line.borrow_mut().to)(m);
+    }
+    fn doc(&self) -> Option<&Document> {
+        match &self.body {
+            Body::Unread(_) => None,
+            Body::Reading(p, _) => Some(p.document()),
+            Body::Done(d) => Some(d),
+        }
+    }
+    /// How long there is nothing to do. None for as long as nobody says anything.
+    fn wait(&self) -> Option<Duration> {
+        if self.repaint {
+            return Some(Duration::ZERO);
+        }
+        if !self.dirty {
+            return None;
+        }
+        let first = self.first?;
+        if self.blocked() {
+            return Some(PATIENCE.saturating_sub(first.elapsed()));
+        }
+        // While more is on its way, most of the time goes to reading it.
+        let rest = self.shown.map_or(Duration::ZERO, |s| (self.took * 2).min(Duration::from_secs(1)).saturating_sub(s.elapsed()));
+        Some(rest)
+    }
+    fn blocked(&self) -> bool {
+        self.shown.is_none() && self.first.is_some_and(|f| f.elapsed() < PATIENCE) && self.sheets.values().any(|s| matches!(s, Loaded::Waiting))
+    }
+
+    fn fetch(&mut self, url: Url, what: Want) {
+        let key: Rc<str> = url.to_string().into();
+        if let Some((kind, bytes)) = url.data() {
+            let r = Request { key, url, what, kind, status: 200, bytes };
+            return self.arrived(r, None);
+        }
+        self.last += 1;
+        self.say(FromPage::Fetch { id: self.last, url: url.bare().to_string(), what: what.clone() });
+        self.requests.insert(self.last, Request { key, url, what, kind: String::new(), status: 0, bytes: Vec::new() });
+    }
+
+    fn hear(&mut self, m: ToPage) {
+        match m {
+            ToPage::Open { url, view } => {
+                let Some(url) = Url::parse(&url) else { return };
+                self.anchor = url.fragment.clone();
+                (self.url, self.base) = (url.clone(), url.clone());
+                self.fonts.set_scale(view.scale);
+                self.view = view;
+                self.near();
+                self.first = None;
+                if let Some((kind, bytes)) = url.data() {
+                    self.head(&url.to_string(), 200, kind);
+                    self.feed(&bytes);
+                    return self.end(None);
+                }
+                self.say(FromPage::Fetch { id: MAIN, url: url.bare().to_string(), what: Want::Document });
+            }
+            ToPage::View { view } => {
+                self.dirty |= self.view != view;
+                self.fonts.set_scale(view.scale);
+                self.view = view;
+                self.near();
+            }
+            ToPage::Scroll { y } => {
+                self.scroll = y;
+                let (top, bottom) = self.pictures.near;
+                if y - self.view.h * 0.75 < top.max(0.0) && top > 0.0 || y + self.view.h * 1.75 > bottom {
+                    self.near();
+                    self.repaint = true;
+                }
+            }
+            ToPage::Head { id: MAIN, url, status, kind } => self.head(&url, status, kind),
+            ToPage::Body { id: MAIN, part } => self.feed(&part.0),
+            ToPage::End { id: MAIN, error } => self.end(error),
+            ToPage::Head { id, url, status, kind } => {
+                if let Some(r) = self.requests.get_mut(&id) {
+                    (r.status, r.kind) = (status, kind);
+                    r.url = Url::parse(&url).unwrap_or(r.url.clone());
+                }
+            }
+            ToPage::Body { id, part } => {
+                if let Some(r) = self.requests.get_mut(&id) {
+                    r.bytes.extend_from_slice(&part.0);
+                }
+            }
+            ToPage::End { id, error } => {
+                if let Some(r) = self.requests.remove(&id) {
+                    // Files go by the address that was asked for, wherever they came from.
+                    self.arrived(r, error);
+                }
+            }
+            ToPage::Font { .. } => {}
+            ToPage::Anchor { name } => {
+                self.anchor = Some(name);
+                self.go_to_anchor();
+            }
+        }
+    }
+    fn near(&mut self) {
+        self.pictures.near = (self.scroll - self.view.h * 1.5, self.scroll + self.view.h * 3.0);
+    }
+
+    fn head(&mut self, url: &str, _status: u16, kind: String) {
+        if let Some(u) = Url::parse(url) {
+            let fragment = self.url.fragment.clone();
+            self.url = Url { fragment: u.fragment.clone().or(fragment), ..u };
+            self.base = self.url.clone();
+        }
+        self.charset = charset_of(&kind);
+        self.kind = kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        self.first = Some(Instant::now());
+    }
+    fn feed(&mut self, bytes: &[u8]) {
+        self.first.get_or_insert_with(Instant::now);
+        match &mut self.body {
+            Body::Unread(own) => {
+                own.extend_from_slice(bytes);
+                // As many as the standard looks at for what a page says of its own encoding.
+                if own.len() >= 1024 {
+                    self.start();
+                }
+            }
+            Body::Reading(p, d) => {
+                let text = d.decode(bytes, false);
+                p.feed(&text);
+                self.dirty = true;
+            }
+            Body::Done(_) => {}
+        }
+    }
+    fn start(&mut self) {
+        let Body::Unread(bytes) = &mut self.body else { return };
+        let bytes = std::mem::take(bytes);
+        let is_page = matches!(&*self.kind, "text/html" | "application/xhtml+xml" | "" | "application/xml" | "text/xml");
+        let encoding = Encoding::sniff(&bytes, self.charset.as_deref());
+        let mut parser = Parser::new(false);
+        if self.kind.starts_with("image/") {
+            let text = format!("<!doctype html><title>{0}</title><style>body{{margin:0;text-align:center}}img{{max-width:100%}}</style><img src=\"{0}\">", escaped(&self.url.to_string()).replace('"', "&quot;"));
+            let bytes_url: Rc<str> = self.url.bare().to_string().into();
+            self.pictures.wanted.borrow_mut().retain(|u| *u != bytes_url);
+            parser.feed(&text);
+            self.body = Body::Done(Box::new(parser.end()));
+            self.dirty = true;
+            return;
+        }
+        if !is_page {
+            parser.feed("<!doctype html><meta name=color-scheme content='light dark'><style>pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><plaintext>");
+        }
+        let mut decoder = Decoder::new(encoding);
+        parser.feed(&decoder.decode(&bytes, false));
+        self.body = Body::Reading(Box::new(parser), Box::new(decoder));
+        self.dirty = true;
+    }
+    fn end(&mut self, error: Option<String>) {
+        if let Some(e) = error {
+            let nothing = match &self.body {
+                Body::Unread(b) => b.is_empty(),
+                _ => false,
+            };
+            if nothing {
+                self.broken(&e);
+                return;
+            }
+        }
+        if matches!(self.body, Body::Unread(_)) {
+            self.start();
+        }
+        self.body = match std::mem::replace(&mut self.body, Body::Unread(Vec::new())) {
+            Body::Reading(mut p, mut d) => {
+                p.feed(&d.decode(&[], true));
+                Body::Done(Box::new(p.end()))
+            }
+            other => other,
+        };
+        self.dirty = true;
+    }
+    /// The page that says what went wrong. Its first line is a title, and the rest is the reason.
+    fn broken(&mut self, error: &str) {
+        let (head, rest) = error.split_once('\n').unwrap_or(("This page did not come", error));
+        let text = format!(
+            "<!doctype html><meta name=color-scheme content='light dark'><title>{0}</title>\
+             <style>body{{font:16px/1.5 sans-serif;max-width:34em;margin:15vh auto;padding:0 2em}}h1{{font-size:1.4em}}code{{overflow-wrap:anywhere;opacity:.7}}p{{margin:.8em 0}}</style>\
+             <h1>{0}</h1><p>{1}</p><p><code>{2}</code></p>",
+            escaped(head),
+            escaped(rest).replace('\n', "</p><p>"),
+            escaped(&self.url.to_string())
+        );
+        self.body = Body::Done(Box::new(breener_html::parse(&text)));
+        self.first = Some(Instant::now());
+        self.dirty = true;
+    }
+
+    fn arrived(&mut self, r: Request, error: Option<String>) {
+        let good = error.is_none() && (200..300).contains(&r.status);
+        let key = r.key;
+        match r.what {
+            Want::Style => {
+                let loaded = if good && !r.kind.starts_with("text/html") {
+                    let encoding = Encoding::sniff(&r.bytes, charset_of(&r.kind).as_deref());
+                    let encoding = if r.bytes.is_ascii() { Encoding::Utf8 } else if charset_of(&r.kind).is_none() && std::str::from_utf8(&r.bytes).is_ok() { Encoding::Utf8 } else { encoding };
+                    let text = Decoder::new(encoding).decode(&r.bytes, true);
+                    let base = r.url.clone();
+                    Loaded::Here(Rc::new(breener_css::parse(&text, &|u| base.join(u).map_or_else(String::new, |u| u.to_string()))))
+                } else {
+                    Loaded::Failed
+                };
+                self.sheets.insert(key, loaded);
+                self.dirty = true;
+            }
+            Want::Picture => {
+                if good || error.is_none() && !r.bytes.is_empty() {
+                    self.pictures.arrived(&key, r.bytes);
+                } else {
+                    self.pictures.failed(&key);
+                }
+                self.dirty = true;
+            }
+            Want::Font => {
+                let bytes = if good { unpack(&r.bytes) } else { None };
+                self.own_font(&key, bytes);
+            }
+            Want::Document => {}
+        }
+    }
+
+    /// A font that the page brought, for each face that names it.
+    fn own_font(&mut self, key: &Rc<str>, bytes: Option<Vec<u8>>) {
+        let faces: Vec<_> = self.faces.iter().filter(|f| f.urls.contains(key)).cloned().collect();
+        let mut state = Loaded::Failed;
+        if let Some(bytes) = bytes {
+            for f in faces {
+                if let Some(number) = self.fonts.add(&f, &bytes) {
+                    self.say(FromPage::OwnFont { number, bytes: Bytes(bytes.clone()) });
+                    state = Loaded::Here(());
+                }
+            }
+        }
+        self.own_fonts.insert(key.clone(), state);
+        self.dirty = true;
+    }
+
+    fn work(&mut self) {
+        // While the document is looked at, it is taken out, and it is put back at the end.
+        let body = std::mem::replace(&mut self.body, Body::Unread(Vec::new()));
+        let doc = match &body {
+            Body::Unread(_) => None,
+            Body::Reading(p, _) => Some(p.document()),
+            Body::Done(d) => Some(&**d),
+        };
+        if let Some(doc) = doc {
+            if self.dirty {
+                let sheets = self.scan(doc);
+                if !self.blocked() {
+                    self.dirty = false;
+                    self.repaint = false;
+                    let start = Instant::now();
+                    self.lay_out(doc, &sheets, matches!(body, Body::Done(_)));
+                    self.took = start.elapsed();
+                    self.shown = Some(Instant::now());
+                }
+            } else if self.repaint {
+                self.repaint = false;
+                self.draw(doc, matches!(body, Body::Done(_)), [0; 3]);
+            }
+        } else {
+            self.dirty = false;
+            self.repaint = false;
+        }
+        if matches!(self.body, Body::Unread(_)) {
+            self.body = body;
+        }
+        let all: Vec<Rc<str>> = self.pictures.wanted.borrow_mut().drain(..).collect();
+        for u in all {
+            match Url::parse(&u) {
+                Some(url) => self.fetch(url, Want::Picture),
+                None => self.pictures.failed(&u),
+            }
+        }
+        if self.anchor.is_some() {
+            self.go_to_anchor();
+        }
+    }
+
+    /// Look for what the page needs: its title, its base, and its sheets, which come back in their order.
+    fn scan(&mut self, doc: &Document) -> Vec<Rc<SheetTree>> {
+        let env = self.env();
+        let mut list: Vec<Result<Rc<str>, NodeId>> = Vec::new();
+        let mut title = None;
+        let mut has_base = false;
+        for n in doc.all(doc.root()) {
+            let Kind::Element(e) = doc.kind(n) else { continue };
+            match e.name {
+                a::BASE if !has_base && e.is(a::BASE) => {
+                    if let Some(u) = e.attr(a::HREF).and_then(|h| self.url.join(h)) {
+                        self.base = u;
+                        has_base = true;
+                    }
+                }
+                a::TITLE if title.is_none() && e.is(a::TITLE) => title = Some(doc.text(n).split_whitespace().collect::<Vec<_>>().join(" ")),
+                a::STYLE if e.is(a::STYLE) => list.push(Err(n)),
+                a::LINK if e.is(a::LINK) => {
+                    let rel = e.attr(a::REL).unwrap_or("").to_ascii_lowercase();
+                    let is = |w: &str| rel.split_ascii_whitespace().any(|r| r == w);
+                    if !is("stylesheet") || is("alternate") || e.attr(breener_dom::Atom::new("disabled")).is_some() {
+                        continue;
+                    }
+                    if e.attr(a::MEDIA).is_some_and(|m| !Media::read(&breener_css::syntax::tokens(m)).holds(&env)) {
+                        continue;
+                    }
+                    if let Some(u) = e.attr(a::HREF).filter(|h| !h.trim().is_empty()).and_then(|h| self.base.join(h)) {
+                        list.push(Ok(u.bare().to_string().into()));
+                    }
+                }
+                a::IMG if e.attr(breener_dom::Atom::new("loading")).is_some_and(|l| l.eq_ignore_ascii_case("lazy")) => {
+                    let chosen = breener_layout::choose(doc, n, (self.view.w, self.view.scale));
+                    if let Some(u) = chosen.and_then(|u| self.base.join(&u)) {
+                        self.pictures.lazy.insert(u.to_string().into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = title.filter(|t| *t != self.title) {
+            self.title = t.clone();
+            self.say(FromPage::Title { text: t });
+        }
+        let mut out = Vec::new();
+        for l in list {
+            match l {
+                Ok(url) => out.extend(self.sheet(&url, 0)),
+                Err(n) => {
+                    let text = doc.text(n);
+                    let known = self.inline.get(&n).filter(|s| s.0 == text.len()).map(|s| s.1.clone());
+                    let sheet = known.unwrap_or_else(|| {
+                        let base = self.base.clone();
+                        let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
+                        let media = doc.el(n).and_then(|e| e.attr(a::MEDIA));
+                        let sheet = Rc::new(match media {
+                            Some(m) => breener_css::parse_with(&text, &resolve, Media::read(&breener_css::syntax::tokens(m))),
+                            None => breener_css::parse(&text, &resolve),
+                        });
+                        self.inline.insert(n, (text.len(), sheet.clone()));
+                        sheet
+                    });
+                    out.push(self.with_imports(sheet, 0));
+                }
+            }
+        }
+        out
+    }
+    /// A sheet by its address, asked for if nobody did so yet.
+    fn sheet(&mut self, url: &Rc<str>, depth: u32) -> Option<Rc<SheetTree>> {
+        match self.sheets.get(url) {
+            Some(Loaded::Here(s)) => {
+                let s = s.clone();
+                Some(self.with_imports(s, depth))
+            }
+            Some(_) => None,
+            None => {
+                self.sheets.insert(url.clone(), Loaded::Waiting);
+                match Url::parse(url) {
+                    Some(u) => self.fetch(u, Want::Style),
+                    None => drop(self.sheets.insert(url.clone(), Loaded::Failed)),
+                }
+                None
+            }
+        }
+    }
+    fn with_imports(&mut self, sheet: Rc<Sheet>, depth: u32) -> Rc<SheetTree> {
+        let env = self.env();
+        let imports = sheet.imports.iter().map(|i| {
+            let holds = i.media.is_none_or(|m| {
+                let mut at = Some(m);
+                while let Some((media, around)) = at.and_then(|n| sheet.media.get(n)) {
+                    if !media.holds(&env) {
+                        return false;
+                    }
+                    at = *around;
+                }
+                true
+            });
+            if holds && depth < 5 { self.sheet(&i.url, depth + 1) } else { None }
+        }).collect();
+        Rc::new(SheetTree { sheet, imports })
+    }
+    fn env(&self) -> Env {
+        Env { viewport: (self.view.w, self.view.h), dark: self.view.dark, scale: self.view.scale }
+    }
+
+    fn lay_out(&mut self, doc: &Document, sheets: &[Rc<SheetTree>], complete: bool) {
+        let base = self.base.clone();
+        let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
+        let start = Instant::now();
+        let env = self.env();
+        let quirks = doc.quirks;
+        let same = self.cascade.as_ref().is_some_and(|(key, e, q, _)| *e == env && *q == quirks && key.len() == sheets.len() && key.iter().zip(sheets).all(|(a, b)| same_tree(a, b)));
+        if !same {
+            self.cascade = Some((sheets.to_vec(), self.env(), quirks, Cascade::new(sheets, env, quirks)));
+        }
+        let Some((_, _, _, cascade)) = &self.cascade else { return };
+        self.faces = cascade.fonts.clone();
+        let styles: Styles = cascade.styles(doc, None, &|s: &Style| self.fonts.units(s), &resolve);
+        let styled = start.elapsed();
+        let seen: RefCell<Vec<Rc<str>>> = RefCell::default();
+        let natural = |u: &str| {
+            let own = self.pictures.natural(u);
+            if own.is_none() && !u.is_empty() {
+                seen.borrow_mut().push(u.into());
+            }
+            own
+        };
+        let source = Source { doc, styles: &styles, resolve: &resolve, natural: &natural, window: (self.view.w, self.view.scale) };
+        let tree = build(&source);
+        let seen = seen.take();
+        self.pictures.note(seen);
+        let Some(tree) = tree else { return };
+        self.want_fonts(&tree, doc);
+        let root = {
+            let layout = Layout::new(&tree, &self.fonts, (self.view.w, self.view.h), quirks);
+            layout.page()
+        };
+        let placed = start.elapsed();
+        self.laid = Some((tree, root));
+        let us = |d: Duration| d.as_micros().min(u128::from(u32::MAX)) as u32;
+        self.draw(doc, complete, [us(styled), us(placed - styled), 0]);
+    }
+
+    /// Ask for the fonts of the page that some text on it uses.
+    fn want_fonts(&mut self, tree: &Tree, doc: &Document) {
+        if self.faces.is_empty() {
+            return;
+        }
+        let mut names: HashSet<String> = HashSet::new();
+        let mut seen: HashSet<*const Family> = HashSet::new();
+        for b in &tree.boxes {
+            if seen.insert(b.style.font_family.as_ptr()) {
+                names.extend(b.style.font_family.iter().filter_map(|f| if let Family::Name(n) = f { Some(n.to_lowercase()) } else { None }));
+            }
+        }
+        let mut blocks: HashSet<u32> = HashSet::new();
+        for n in doc.all(doc.root()) {
+            if let Kind::Text(t) = doc.kind(n) {
+                blocks.extend(t.chars().map(|c| c as u32));
+            }
+        }
+        for f in self.faces.clone() {
+            let fits = names.contains(&f.family.to_lowercase()) && (f.ranges.is_empty() || blocks.iter().any(|c| f.ranges.iter().any(|r| r.0 <= *c && *c <= r.1)));
+            if !fits {
+                continue;
+            }
+            for u in &f.urls {
+                if let Some(name) = u.strip_prefix("local:") {
+                    if self.fonts.local(name).is_some() {
+                        break;
+                    }
+                    continue;
+                }
+                match self.own_fonts.get(u) {
+                    Some(Loaded::Failed) => continue,
+                    Some(_) => break,
+                    None => {
+                        let Some(url) = Url::parse(u) else { continue };
+                        self.own_fonts.insert(u.clone(), Loaded::Waiting);
+                        self.fetch(url, Want::Font);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw(&mut self, doc: &Document, complete: bool, times: [u32; 3]) {
+        let Some((tree, root)) = &self.laid else { return };
+        let start = Instant::now();
+        let base = self.base.clone();
+        let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
+        self.pictures.start();
+        let (items, links, canvas) = paint::paint(tree, doc, &self.fonts, &mut self.pictures, self.view.scale, self.view.dark, root, &resolve);
+        let (w, h) = paint::size(root, 0.0, 0.0);
+        let boxes = tree.boxes.len() as u32;
+        let took = start.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+        let mut made: Vec<FromPage> = Vec::new();
+        self.pictures.settle(doc, &self.fonts, |id, image| made.push(match image {
+            Some(i) => FromPage::Picture { id, w: i.w, h: i.h, opaque: i.opaque, pixels: Bytes(i.pixels.into_flattened()) },
+            None => FromPage::Forget { id },
+        }));
+        made.into_iter().for_each(|m| self.say(m));
+        let done = complete && self.requests.is_empty() && self.pictures.wanted.borrow().is_empty();
+        let scene = Scene { w: w.max(self.view.w), h: h.max(self.view.h), canvas, items, links, done, boxes, nodes: doc.count() as u32 };
+        self.say(FromPage::Scene { scene });
+        self.say(FromPage::Times { parts: [0, times[0], times[1], took] });
+    }
+
+    fn go_to_anchor(&mut self) {
+        let Some(name) = self.anchor.clone() else { return };
+        let (Some((tree, root)), Some(doc)) = (&self.laid, self.doc()) else { return };
+        let plain = String::from_utf8_lossy(&breener_url::unescape(&name)).into_owned();
+        let has = |want: &str| doc.all(doc.root()).find(|n| doc.el(*n).is_some_and(|e| e.attr(a::ID) == Some(want) || e.is(a::A) && e.attr(a::NAME) == Some(want)));
+        let y = match has(&name).or_else(|| has(&plain)) {
+            Some(n) => {
+                // The element, or the first thing behind it that has a place.
+                let all: HashSet<NodeId> = doc.all(n).collect();
+                find(tree, root, &all, 0.0)
+            }
+            None if plain.is_empty() || plain.eq_ignore_ascii_case("top") => Some(0.0),
+            None => None,
+        };
+        let complete = matches!(self.body, Body::Done(_));
+        if let Some(y) = y {
+            self.anchor = None;
+            self.say(FromPage::ScrollTo { y });
+        } else if complete {
+            self.anchor = None;
+        }
+    }
+}
+
+fn same_tree(a: &Rc<SheetTree>, b: &Rc<SheetTree>) -> bool {
+    Rc::ptr_eq(&a.sheet, &b.sheet) && a.imports.len() == b.imports.len() && a.imports.iter().zip(&b.imports).all(|(a, b)| match (a, b) {
+        (Some(a), Some(b)) => same_tree(a, b),
+        (None, None) => true,
+        _ => false,
+    })
+}
+/// How far down the first box of one of these elements is.
+fn find(tree: &Tree, f: &Frag, nodes: &HashSet<NodeId>, y: f32) -> Option<f32> {
+    let y = y + f.y + f.shift.1;
+    if !matches!(f.piece, breener_layout::Piece::Line) && tree[f.id].node.is_some_and(|n| nodes.contains(&n)) {
+        return Some(y);
+    }
+    f.children.iter().find_map(|c| find(tree, c, nodes, y))
+}

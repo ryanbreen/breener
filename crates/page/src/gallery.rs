@@ -1,0 +1,231 @@
+//! The pictures of a page: as files, and as the pixels that the window has of them. A file is asked for when the
+//! page needs it, and pixels are made only for what is near to what somebody sees.
+
+use crate::paint::{Art, Gallery};
+use breener_css::style::Gradient;
+use breener_css::{Color, Len, Rgba, Style};
+use breener_dom::{Document, NodeId};
+use breener_layout::{svg_size, Natural};
+use breener_picture::paint::{pick, ramp, Stop};
+use breener_picture::{decode, size, svg, Image};
+use breener_text::Fonts;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// No picture has more pixels than this, whatever its file says.
+const MOST: u64 = 1 << 27;
+
+enum File {
+    Waiting,
+    Broken,
+    Pixels(Vec<u8>, Natural),
+    Drawing(Box<(Document, NodeId)>, Natural),
+}
+#[derive(PartialEq, Eq, Hash, Clone)]
+enum Key {
+    Url(Rc<str>),
+    Svg(NodeId),
+    /// A gradient by what it says.
+    Gradient(String),
+}
+struct Slot {
+    id: u32,
+    art: Art,
+    size: (u32, u32),
+    /// Where it is highest on the page.
+    y: f32,
+    used: bool,
+    sent: bool,
+}
+
+#[derive(Default)]
+pub struct Pictures {
+    files: HashMap<Rc<str>, File>,
+    /// Addresses that somebody has to ask for.
+    pub wanted: RefCell<Vec<Rc<str>>>,
+    /// Those that can wait until they are near.
+    pub lazy: HashSet<Rc<str>>,
+    slots: HashMap<(Key, (u32, u32)), Slot>,
+    last: u32,
+    /// The part of the page that is seen, and a bit around it.
+    pub near: (f32, f32),
+}
+
+impl Pictures {
+    pub fn arrived(&mut self, url: &str, bytes: Vec<u8>) {
+        let file = if let Some((w, h)) = size(&bytes) {
+            File::Pixels(bytes, Natural { width: Some(w as f32), height: Some(h as f32), ratio: None })
+        } else {
+            match svg::read(&bytes) {
+                Some((doc, root)) => {
+                    let natural = doc.el(root).map(svg_size).unwrap_or_default();
+                    File::Drawing(Box::new((doc, root)), natural)
+                }
+                None => File::Broken,
+            }
+        };
+        self.files.insert(url.into(), file);
+    }
+    pub fn failed(&mut self, url: &str) {
+        self.files.insert(url.into(), File::Broken);
+    }
+    pub fn waiting(&self) -> bool {
+        self.files.values().any(|f| matches!(f, File::Waiting))
+    }
+    fn want(&mut self, url: &Rc<str>) {
+        if !self.files.contains_key(url) {
+            self.files.insert(url.clone(), File::Waiting);
+            self.wanted.borrow_mut().push(url.clone());
+        }
+    }
+    /// Ask for what the boxes wanted to know the size of.
+    pub fn note(&mut self, seen: Vec<Rc<str>>) {
+        for url in seen {
+            if !self.lazy.contains(&url) {
+                self.want(&url);
+            }
+        }
+    }
+
+    /// Before the page is drawn again.
+    pub fn start(&mut self) {
+        self.slots.values_mut().for_each(|s| s.used = false);
+    }
+    /// Give the window what it needs now, and take back what is far away or gone.
+    pub fn settle(&mut self, doc: &Document, fonts: &Fonts, mut send: impl FnMut(u32, Option<Image>)) {
+        let (top, bottom) = self.near;
+        let high = bottom - top;
+        let files = &self.files;
+        self.slots.retain(|_, s| {
+            let tall = s.size.1 as f32;
+            let is_near = s.used && s.y < bottom && s.y + tall > top;
+            let is_far = !s.used || s.y > bottom + high || s.y + tall < top - high;
+            if is_near && !s.sent {
+                if let Some(image) = make(files, &s.art, s.size, doc, fonts) {
+                    send(s.id, Some(image));
+                }
+                s.sent = true;
+            } else if is_far && s.sent {
+                send(s.id, None);
+                s.sent = false;
+            }
+            s.used
+        });
+    }
+}
+
+fn make(files: &HashMap<Rc<str>, File>, art: &Art, size: (u32, u32), doc: &Document, fonts: &Fonts) -> Option<Image> {
+    match art {
+        Art::Url(u) => match files.get(u)? {
+            File::Pixels(bytes, _) => decode(bytes, MOST, size).ok(),
+            File::Drawing(d, _) => Some(svg::draw(&d.0, d.1, size, &Rc::new(Style { fill: Color::Is(Rgba::BLACK), ..Style::initial(false) }), Some(fonts))),
+            _ => None,
+        },
+        Art::Svg(n, style) => Some(svg::draw(doc, *n, size, style, Some(fonts))),
+        Art::Gradient(g, text) => Some(gradient(g, *text, size)),
+    }
+}
+
+impl Gallery for Pictures {
+    fn natural(&self, url: &str) -> Option<Natural> {
+        match self.files.get(url)? {
+            File::Pixels(_, n) | File::Drawing(_, n) => Some(*n),
+            _ => None,
+        }
+    }
+    fn number(&mut self, art: &Art, size: (u32, u32), y: f32) -> Option<u32> {
+        let key = match art {
+            Art::Url(u) => {
+                if self.natural(u).is_none() {
+                    if !self.lazy.contains(u) || y < self.near.1 {
+                        self.want(u);
+                    }
+                    return None;
+                }
+                Key::Url(u.clone())
+            }
+            Art::Svg(n, _) => Key::Svg(*n),
+            Art::Gradient(g, c) => Key::Gradient(format!("{g:?}{c:?}")),
+        };
+        if size.0 == 0 || size.1 == 0 {
+            return None;
+        }
+        let last = &mut self.last;
+        let slot = self.slots.entry((key, size)).or_insert_with(|| {
+            *last += 1;
+            Slot { id: *last, art: art.clone(), size, y, used: false, sent: false }
+        });
+        slot.y = if slot.used { slot.y.min(y) } else { y };
+        slot.used = true;
+        // One that is drawn in several places is always near.
+        if slot.used && (slot.y - y).abs() > 1.0 {
+            slot.y = self.near.0.max(slot.y);
+        }
+        Some(slot.id)
+    }
+}
+
+/// A gradient in so many pixels (CSS Images 3, section 3).
+fn gradient(g: &Gradient, text: Rgba, (w, h): (u32, u32)) -> Image {
+    let (fw, fh) = (w as f32, h as f32);
+    // The line along which the colors change, and how long it is.
+    let (dx, dy) = match g.corner {
+        Some((x, y)) if x != 0.0 && y != 0.0 => {
+            let long = fw.hypot(fh);
+            (x * fh / long, y * fw / long)
+        }
+        Some((x, y)) => (x, y),
+        None => { let (sin, cos) = g.angle.to_radians().sin_cos(); (sin, -cos) }
+    };
+    let long = if g.round { (fw / 2.0).hypot(fh / 2.0).max(1e-3) } else { ((fw * dx).abs() + (fh * dy).abs()).max(1e-3) };
+    let mut stops: Vec<(Option<f32>, Rgba)> = g.stops.iter().map(|(c, at)| (at.as_ref().and_then(|l: &Len| l.of(Some(long))).map(|n| n / long), c.with(text))).collect();
+    let count = stops.len();
+    if count == 0 {
+        return Image { w, h, pixels: vec![[0; 4]; (w * h) as usize], opaque: false };
+    }
+    stops[0].0.get_or_insert(0.0);
+    stops[count - 1].0.get_or_insert(1.0);
+    let mut low = 0.0f32;
+    for s in &mut stops {
+        if let Some(at) = &mut s.0 {
+            *at = at.max(low);
+            low = *at;
+        }
+    }
+    let mut n = 1;
+    while n < count {
+        if stops[n].0.is_none() {
+            let end = (n..count).find(|k| stops[*k].0.is_some()).unwrap_or(count - 1);
+            let (a, b) = (stops[n - 1].0.unwrap_or(0.0), stops[end].0.unwrap_or(1.0));
+            let parts = (end - n + 1) as f32;
+            for k in n..end {
+                stops[k].0 = Some(a + (b - a) * (k - n + 1) as f32 / parts);
+            }
+            n = end;
+        }
+        n += 1;
+    }
+    let (first, last) = (stops[0].0.unwrap_or(0.0), stops[count - 1].0.unwrap_or(1.0));
+    // The table goes from 0 to 1, and one that repeats goes from its first stop to its last.
+    let (start, room) = if g.repeats { (first, (last - first).max(1e-4)) } else { (first.min(0.0), last.max(1.0) - first.min(0.0)) };
+    let table = ramp(&stops.iter().map(|(at, color)| Stop { at: (at.unwrap_or(0.0) - start) / room, color: *color }).collect::<Vec<_>>());
+    let mut opaque = true;
+    let mut pixels = Vec::with_capacity(w as usize * h as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (px, py) = (x as f32 + 0.5 - fw / 2.0, y as f32 + 0.5 - fh / 2.0);
+            let t = if g.round {
+                // To the farthest corner, in the shape of the box.
+                (px / fw).hypot(py / fh) * std::f32::consts::SQRT_2
+            } else {
+                (px * dx + py * dy) / long + 0.5
+            };
+            let c = pick(&table, (t - start) / room, u8::from(g.repeats));
+            opaque &= c[3] > 0.998;
+            let own = |n: usize| if c[3] > 0.0 { (c[n] / c[3] * 255.0 + 0.5) as u8 } else { 0 };
+            pixels.push([own(0), own(1), own(2), (c[3] * 255.0 + 0.5) as u8]);
+        }
+    }
+    Image { w, h, pixels, opaque }
+}

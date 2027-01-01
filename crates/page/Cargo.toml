@@ -1,0 +1,19 @@
+[package]
+name = "breener-page"
+description = "A page from its text to what is drawn, and the language in which its process says so"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+breener-css = { path = "../css" }
+breener-dom = { path = "../dom" }
+breener-html = { path = "../html" }
+breener-layout = { path = "../layout" }
+breener-picture = { path = "../picture" }
+breener-text = { path = "../text" }
+breener-url = { path = "../url" }

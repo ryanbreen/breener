@@ -64,6 +64,9 @@ def main():
         for crate in (options.breenix.resolve() / 'libs').iterdir():
             links.setdefault(crate.name, crate)
         links['system'] = breengel / 'breenix/system'
+    # Wonderland has a stand-in for the library of Breenix, for every other system.
+    for crate in (wonderland / 'libs').iterdir():
+        links.setdefault(crate.name, crate)
     for name, crate in links.items():
         (libs / name).symlink_to(crate)
     for link, target in (('userland', wonderland / 'userland'), ('breengel', breengel)):

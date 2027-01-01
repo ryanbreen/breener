@@ -21,6 +21,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "breener-layout"
+version = "0.1.0"
+dependencies = [
+ "breener-css",
+ "breener-dom",
+ "breener-html",
+ "breener-text",
+]
+
+[[package]]
+name = "breener-page"
+version = "0.1.0"
+dependencies = [
+ "breener-css",
+ "breener-dom",
+ "breener-html",
+ "breener-layout",
+ "breener-picture",
+ "breener-text",
+ "breener-url",
+]
+
+[[package]]
+name = "breener-picture"
+version = "0.1.0"
+dependencies = [
+ "breener-css",
+ "breener-dom",
+ "breener-html",
+ "breener-text",
+ "bu-crc",
+ "bu-flate",
+ "bu-sys",
+]
+
+[[package]]
 name = "breener-suite"
 version = "0.1.0"
 dependencies = [
@@ -31,6 +67,66 @@ dependencies = [
 
 [[package]]
 name = "breener-text"
+version = "0.1.0"
+dependencies = [
+ "breener-css",
+ "bu-brotli",
+ "bu-flate",
+ "libfont",
+]
+
+[[package]]
+name = "breener-url"
+version = "0.1.0"
+dependencies = [
+ "bu-idn",
+]
+
+[[package]]
+name = "bu-brotli"
+version = "0.1.0"
+
+[[package]]
+name = "bu-bytes"
+version = "0.1.0"
+
+[[package]]
+name = "bu-crc"
+version = "0.1.0"
+dependencies = [
+ "bu-sys",
+]
+
+[[package]]
+name = "bu-flate"
+version = "0.1.0"
+dependencies = [
+ "bu-crc",
+]
+
+[[package]]
+name = "bu-idn"
+version = "0.1.0"
+
+[[package]]
+name = "bu-json"
+version = "0.1.0"
+
+[[package]]
+name = "bu-sys"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-json",
+ "libbreenix",
+]
+
+[[package]]
+name = "libbreenix"
+version = "0.1.0"
+
+[[package]]
+name = "libfont"
 version = "0.1.0"
 
 [[package]]

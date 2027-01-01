@@ -1,0 +1,13 @@
+[package]
+name = "breener-url"
+description = "Addresses after the URL standard of the WHATWG"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bu-idn = { path = "../../deps/userland/crates/bu-idn" }

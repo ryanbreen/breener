@@ -1,0 +1,744 @@
+//! The boxes of a document: what is laid out, in the order of the text. A box of blocks has blocks in it, or runs
+//! of text and of what stands in lines with it. A block inside an inline box cuts the run in two there.
+
+use crate::counters::{marker_text, Counters};
+use crate::images::{self, Natural};
+use breener_css::style::*;
+use breener_css::{Computed, Pseudo, Style, Styles};
+use breener_dom::{a, Atom, Document, Element, Kind as NodeKind, NodeId, Ns};
+use std::rc::Rc;
+
+pub type BoxId = u32;
+
+#[derive(Clone, Debug)]
+pub enum Kind {
+    /// A block, a cell, a flex box, or any other box that holds others. What it does with them is in its style.
+    Box,
+    /// A box in a line that can be cut where the line ends.
+    Inline,
+    /// A picture or another thing that comes with its own size.
+    Replaced(Replaced),
+}
+#[derive(Clone, Debug)]
+pub struct Replaced {
+    pub what: What,
+    pub natural: Natural,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum What {
+    /// A picture by its address. Empty while there is none to show.
+    Image(Rc<str>),
+    /// An `svg` element in the page itself.
+    Svg(NodeId),
+    /// Something that this browser does not show yet, as an empty frame.
+    Frame,
+    Check { round: bool, on: bool },
+    /// A bar and how much of it is full, from 0 to 1.
+    Bar(f32),
+}
+
+#[derive(Clone, Debug)]
+pub enum Child {
+    Block(BoxId),
+    Run(Rc<Run>),
+}
+
+/// Text and boxes that stand in lines together.
+#[derive(Default, Debug)]
+pub struct Run {
+    pub items: Vec<Item>,
+    /// The characters of all text in it, with a U+FFFC for each box in a line.
+    pub text: Vec<char>,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Item {
+    /// The start of an inline box, and whether it is the first part of it.
+    Open(BoxId, bool),
+    /// The end, and whether it is the last part.
+    Close(BoxId, bool),
+    /// Characters from one place to another, of the box that they are in.
+    Text(u32, u32, BoxId),
+    /// A box that stands in the line as one.
+    Atom(BoxId),
+    Br(BoxId),
+    Float(BoxId),
+    Placed(BoxId),
+}
+
+#[derive(Debug)]
+pub struct LBox {
+    pub node: Option<NodeId>,
+    pub style: Rc<Style>,
+    pub kind: Kind,
+    pub children: Vec<Child>,
+    /// The sign of a list's item, when it stands beside the text.
+    pub marker: Option<Marker>,
+    /// The box around it in the tree. For the box at the top, itself.
+    pub parent: BoxId,
+    /// How many columns and rows a cell spans, or a column.
+    pub span: (u32, u32),
+}
+#[derive(Clone, Debug)]
+pub struct Marker {
+    pub text: Vec<char>,
+    pub image: Option<Rc<str>>,
+    pub style: Rc<Style>,
+}
+
+pub struct Tree {
+    pub boxes: Vec<LBox>,
+}
+impl std::ops::Index<BoxId> for Tree {
+    type Output = LBox;
+    fn index(&self, id: BoxId) -> &LBox {
+        &self.boxes[id as usize]
+    }
+}
+
+/// What the tree asks about the page.
+pub struct Source<'a> {
+    pub doc: &'a Document,
+    pub styles: &'a Styles,
+    /// A whole address from one in the page.
+    pub resolve: &'a dyn Fn(&str) -> String,
+    /// The size of a picture that is there.
+    pub natural: &'a dyn Fn(&str) -> Option<Natural>,
+    /// The width of the window and the pixels of the screen in one of CSS, for pictures that come in several sizes.
+    pub window: (f32, f32),
+}
+
+struct Builder<'a> {
+    src: &'a Source<'a>,
+    boxes: Vec<LBox>,
+    counters: Counters,
+    quotes: usize,
+    depth: usize,
+}
+
+/// A box that is being filled.
+struct Filling {
+    id: BoxId,
+    children: Vec<Child>,
+    run: Run,
+    /// The inline boxes that are open now.
+    open: Vec<BoxId>,
+    /// Whether the last character was a blank that swallows the next one.
+    blank: bool,
+}
+
+/// The box of a whole page, or None for a page without an element.
+pub fn build(src: &Source) -> Option<Tree> {
+    let html = src.doc.html()?;
+    let computed = src.styles.of(html)?;
+    let mut b = Builder { src, boxes: Vec::new(), counters: Counters::default(), quotes: 0, depth: 0 };
+    // The box around the root has the size of the window.
+    let outer = b.add(None, Rc::new(Style { display: Display::FlowRoot, ..Style::initial(false) }), Kind::Box, 0);
+    let mut f = Filling::new(outer);
+    b.element(&mut f, html, computed);
+    let children = b.finish(f);
+    b.boxes[0].children = children;
+    Some(Tree { boxes: b.boxes })
+}
+
+impl Filling {
+    fn new(id: BoxId) -> Self {
+        Self { id, children: Vec::new(), run: Run::default(), open: Vec::new(), blank: true }
+    }
+}
+
+fn blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+impl<'a> Builder<'a> {
+    fn add(&mut self, node: Option<NodeId>, style: Rc<Style>, kind: Kind, parent: BoxId) -> BoxId {
+        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, parent, span: (1, 1) });
+        (self.boxes.len() - 1) as BoxId
+    }
+    fn style(&self, id: BoxId) -> &Rc<Style> {
+        &self.boxes[id as usize].style
+    }
+
+    /// End the run of text that a box is at. One without anything to see in it goes away.
+    fn cut(&mut self, f: &mut Filling) {
+        let run = std::mem::take(&mut f.run);
+        f.blank = true;
+        let seen = run.items.iter().any(|i| match *i {
+            Item::Text(from, to, id) => {
+                let keeps = self.style(id).collapse != Collapse::Collapse;
+                run.text[from as usize..to as usize].iter().any(|c| !blank(*c) || keeps && (*c == '\n' || self.style(id).collapse != Collapse::PreserveBreaks))
+            }
+            Item::Atom(_) | Item::Br(_) | Item::Float(_) | Item::Placed(_) => true,
+            Item::Open(id, _) | Item::Close(id, _) => {
+                let s = self.style(id);
+                [1, 3].iter().any(|&n| s.border_width[n] > 0.0 || s.padding[n] != breener_css::Len::ZERO || s.margin[n] != breener_css::Len::ZERO)
+            }
+        });
+        if seen {
+            f.children.push(Child::Run(Rc::new(run)));
+        }
+    }
+    fn finish(&mut self, mut f: Filling) -> Vec<Child> {
+        self.cut(&mut f);
+        let id = f.id;
+        let display = self.style(id).display;
+        let mut children = f.children;
+        // A flex or grid box has only boxes in it: text becomes one. What is floated stays what it is.
+        if matches!(display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) {
+            children = children.into_iter().map(|c| match c {
+                Child::Run(r) => {
+                    let style = Rc::new(self.style(id).anonymous(Display::Block));
+                    let own = self.add(None, style, Kind::Box, id);
+                    self.boxes[own as usize].children = vec![Child::Run(r)];
+                    Child::Block(own)
+                }
+                block => block,
+            }).collect();
+        }
+        if matches!(display, Display::Table | Display::InlineTable | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Row) {
+            children = self.table_parts(id, display, children);
+        } else if children.iter().any(|c| matches!(c, Child::Block(b) if self.style(*b).display.is_table_part())) {
+            children = self.wrap(id, children, |d| d.is_table_part(), Display::Table);
+        }
+        children
+    }
+
+    /// Put each row of children that PICK takes into a box of its own (CSS Tables 3, section 2).
+    fn wrap(&mut self, parent: BoxId, children: Vec<Child>, pick: impl Fn(Display) -> bool, display: Display) -> Vec<Child> {
+        let mut out: Vec<Child> = Vec::new();
+        let mut inside: Vec<Child> = Vec::new();
+        for c in children {
+            let fits = match &c {
+                Child::Block(b) => pick(self.style(*b).display),
+                Child::Run(_) => false,
+            };
+            if fits {
+                inside.push(c);
+                continue;
+            }
+            if !inside.is_empty() {
+                out.push(self.box_of(parent, std::mem::take(&mut inside), display));
+            }
+            out.push(c);
+        }
+        if !inside.is_empty() {
+            out.push(self.box_of(parent, inside, display));
+        }
+        out
+    }
+    fn box_of(&mut self, parent: BoxId, children: Vec<Child>, display: Display) -> Child {
+        let style = Rc::new(self.style(parent).anonymous(display));
+        let own = self.add(None, style, Kind::Box, parent);
+        let children = if display == Display::Table || display == Display::Row { self.table_parts(own, display, children) } else { children };
+        for c in &children {
+            if let Child::Block(b) = c {
+                self.boxes[*b as usize].parent = own;
+            }
+        }
+        self.boxes[own as usize].children = children;
+        Child::Block(own)
+    }
+    /// A table has rows in it, and a row has cells. What is something else gets the boxes that are missing.
+    fn table_parts(&mut self, id: BoxId, display: Display, children: Vec<Child>) -> Vec<Child> {
+        let good = |d: Display| match display {
+            Display::Table | Display::InlineTable => d.is_table_part() && d != Display::Cell,
+            Display::Row => d == Display::Cell,
+            _ => d == Display::Row,
+        };
+        let missing = if display == Display::Row { Display::Cell } else { Display::Row };
+        let mut out = Vec::new();
+        let mut inside: Vec<Child> = Vec::new();
+        for c in children {
+            let (fits, placed) = match &c {
+                Child::Block(b) => (good(self.style(*b).display), self.style(*b).is_placed()),
+                Child::Run(_) => (false, false),
+            };
+            if fits {
+                if !inside.is_empty() {
+                    out.push(self.box_of(id, std::mem::take(&mut inside), missing));
+                }
+                out.push(c);
+            } else if placed && inside.is_empty() {
+                out.push(c);
+            } else {
+                inside.push(c);
+            }
+        }
+        if !inside.is_empty() {
+            out.push(self.box_of(id, inside, missing));
+        }
+        out
+    }
+
+    /// Put a block where the box is now. Inline boxes that are open end before it, and go on behind it.
+    fn block(&mut self, f: &mut Filling, id: BoxId) {
+        let open = f.open.clone();
+        for &o in open.iter().rev() {
+            f.run.items.push(Item::Close(o, false));
+        }
+        self.cut(f);
+        f.children.push(Child::Block(id));
+        for &o in &open {
+            f.run.items.push(Item::Open(o, false));
+        }
+    }
+
+    fn nodes(&mut self, f: &mut Filling, parent: NodeId) {
+        let doc = self.src.doc;
+        let mut here = doc.first(parent);
+        while let Some(n) = here {
+            match doc.kind(n) {
+                NodeKind::Text(t) => {
+                    let id = f.open.last().copied().unwrap_or(f.id);
+                    self.text(f, t, id);
+                }
+                NodeKind::Element(_) => {
+                    if let Some(c) = self.src.styles.of(n) {
+                        self.element(f, n, c);
+                    }
+                }
+                _ => {}
+            }
+            here = doc.next(n);
+        }
+    }
+
+    fn element(&mut self, f: &mut Filling, n: NodeId, c: &Computed) {
+        let src = self.src;
+        let Some(e) = src.doc.el(n) else { return };
+        let s = &c.style;
+        if s.display == Display::None {
+            return;
+        }
+        self.depth += 1;
+        self.count(n, e, s);
+        if s.display == Display::Contents {
+            self.pseudo(f, n, c, Pseudo::Before);
+            self.nodes(f, n);
+            self.pseudo(f, n, c, Pseudo::After);
+        } else if e.is(a::BR) {
+            let id = f.open.last().copied().unwrap_or(f.id);
+            let own = self.add(Some(n), s.clone(), Kind::Inline, id);
+            f.run.items.push(Item::Br(own));
+            f.blank = true;
+        } else if e.is(a::WBR) {
+            let id = f.open.last().copied().unwrap_or(f.id);
+            push_char(f, '\u{200b}', id);
+        } else {
+            let parent = f.open.last().copied().unwrap_or(f.id);
+            match self.replaced(n, e, s) {
+                Some(r) => {
+                    let own = self.add(Some(n), s.clone(), Kind::Replaced(r), parent);
+                    self.place(f, own);
+                }
+                None if s.display == Display::Inline || matches!(s.display, Display::Ruby | Display::RubyText) => self.inline(f, n, c, parent),
+                None => {
+                    let own = self.add(Some(n), s.clone(), Kind::Box, parent);
+                    self.fill(own, n, e, c);
+                    self.place(f, own);
+                }
+            }
+        }
+        self.depth -= 1;
+        self.counters.leave(self.depth + 1);
+    }
+
+    fn inline(&mut self, f: &mut Filling, n: NodeId, c: &Computed, parent: BoxId) {
+        let own = self.add(Some(n), c.style.clone(), Kind::Inline, parent);
+        f.run.items.push(Item::Open(own, true));
+        f.open.push(own);
+        self.pseudo(f, n, c, Pseudo::Before);
+        if let Some(alt) = self.src.doc.el(n).filter(|e| e.is(a::IMG)).and_then(|e| e.attr(a::ALT)) {
+            self.text(f, alt, own);
+        }
+        self.nodes(f, n);
+        self.pseudo(f, n, c, Pseudo::After);
+        f.open.pop();
+        f.run.items.push(Item::Close(own, true));
+    }
+
+    /// What is in a box of its own.
+    fn fill(&mut self, own: BoxId, n: NodeId, e: &Element, c: &Computed) {
+        let mut inside = Filling::new(own);
+        if c.style.display == Display::ListItem {
+            self.marker(&mut inside, n, c);
+        }
+        self.pseudo(&mut inside, n, c, Pseudo::Before);
+        if let Some(text) = self.control(n, e) {
+            let style = match (text.1, c.pseudo(Pseudo::Placeholder)) {
+                (true, Some(s)) => s.clone(),
+                _ => c.style.clone(),
+            };
+            if text.1 {
+                let p = self.add(None, Rc::new(Style { display: Display::Inline, ..style.anonymous(Display::Inline) }), Kind::Inline, own);
+                inside.run.items.push(Item::Open(p, true));
+                inside.open.push(p);
+                self.text(&mut inside, &text.0, p);
+                inside.open.pop();
+                inside.run.items.push(Item::Close(p, true));
+            } else {
+                self.text(&mut inside, &text.0, own);
+            }
+        } else {
+            self.nodes(&mut inside, n);
+        }
+        self.pseudo(&mut inside, n, c, Pseudo::After);
+        let children = self.finish(inside);
+        let number = |name: Atom, most: u32, least: u32| e.attr(name).and_then(|v| v.trim().parse::<u32>().ok()).map_or(1, |v| v.clamp(least, most));
+        if matches!(e.name, a::TD | a::TH) && e.ns == Ns::Html {
+            self.boxes[own as usize].span = (number(a::COLSPAN, 1000, 1), number(a::ROWSPAN, 65534, 0));
+        } else if matches!(e.name, a::COL | a::COLGROUP) && e.ns == Ns::Html {
+            self.boxes[own as usize].span = (number(a::SPAN, 1000, 1), 1);
+        }
+        self.boxes[own as usize].children = children;
+    }
+
+    /// Put a box into the line or between the blocks, as it asks for.
+    fn place(&mut self, f: &mut Filling, own: BoxId) {
+        let s = self.style(own).clone();
+        let container = self.style(f.id).display;
+        let items = matches!(container, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
+        let in_line = !f.run.text.is_empty() || !f.open.is_empty() || f.run.items.iter().any(|i| !matches!(i, Item::Open(..) | Item::Close(..)));
+        if items && f.open.is_empty() {
+            self.cut(f);
+            f.children.push(Child::Block(own));
+        } else if s.is_placed() {
+            if in_line { f.run.items.push(Item::Placed(own)) } else { f.children.push(Child::Block(own)) }
+        } else if s.float != Float::None {
+            if in_line { f.run.items.push(Item::Float(own)) } else { f.children.push(Child::Block(own)) }
+        } else if s.display.is_inline() {
+            f.run.items.push(Item::Atom(own));
+            f.run.text.push('\u{fffc}');
+            f.blank = false;
+        } else {
+            self.block(f, own);
+        }
+    }
+
+    fn text(&mut self, f: &mut Filling, text: &str, id: BoxId) {
+        let s = self.style(id).clone();
+        let start = f.run.text.len();
+        let collapses = matches!(s.collapse, Collapse::Collapse | Collapse::PreserveBreaks);
+        let breaks = s.collapse == Collapse::PreserveBreaks;
+        let mut word = f.run.text.last().is_none_or(|c| !breener_text::is_word(*c));
+        let mut gap_has_line = false;
+        for c in text.chars() {
+            if collapses && blank(c) {
+                if breaks && c == '\n' {
+                    while f.run.text.len() > start && f.run.text.last() == Some(&' ') {
+                        f.run.text.pop();
+                    }
+                    f.run.text.push('\n');
+                    f.blank = true;
+                } else if !f.blank {
+                    f.run.text.push(' ');
+                    f.blank = true;
+                    gap_has_line = false;
+                }
+                gap_has_line |= c == '\n';
+                word = true;
+                continue;
+            }
+            // A new line in the source between two Chinese characters is no blank.
+            if gap_has_line && f.run.text.len() >= start + 2 && f.run.text.last() == Some(&' ') && wide(c) && wide(f.run.text[f.run.text.len() - 2]) {
+                f.run.text.pop();
+            }
+            gap_has_line = false;
+            let c = if s.collapse == Collapse::PreserveSpaces && (c == '\n' || c == '\t') { ' ' } else { c };
+            f.blank = false;
+            match s.text_transform {
+                TextTransform::None => f.run.text.push(c),
+                TextTransform::Uppercase => f.run.text.extend(c.to_uppercase()),
+                TextTransform::Lowercase => f.run.text.extend(c.to_lowercase()),
+                TextTransform::Capitalize if word && breener_text::is_word(c) => f.run.text.extend(c.to_uppercase()),
+                TextTransform::Capitalize => f.run.text.push(c),
+                TextTransform::FullWidth => f.run.text.push(match c {
+                    '!'..='~' => char::from_u32(c as u32 + 0xfee0).unwrap_or(c),
+                    ' ' => '\u{3000}',
+                    c => c,
+                }),
+            }
+            word = !(breener_text::is_word(c) || c == '\'' || c == '\u{2019}' || breener_text::is_mark(c));
+        }
+        if s.collapse == Collapse::Preserve || s.collapse == Collapse::BreakSpaces {
+            f.blank = false;
+        }
+        if f.run.text.len() > start {
+            f.run.items.push(Item::Text(start as u32, f.run.text.len() as u32, id));
+        }
+    }
+
+    fn count(&mut self, n: NodeId, e: &Element, s: &Style) {
+        let depth = self.depth;
+        for (name, value) in s.counter_reset.iter() {
+            let mut value = *value;
+            if &**name == "list-item" && e.is(a::OL) {
+                let start = e.attr(a::START).and_then(|v| v.trim().parse::<i32>().ok());
+                value = match (start, e.attr(a::REVERSED)) {
+                    (Some(s), None) => s.saturating_sub(1),
+                    (Some(s), Some(_)) => s.saturating_add(1),
+                    (None, Some(_)) => self.src.doc.children(n).filter(|&c| self.src.doc.is(c, a::LI)).count() as i32 + 1,
+                    (None, None) => 0,
+                };
+            }
+            self.counters.reset(name, value, depth);
+        }
+        let item = s.display == Display::ListItem;
+        if item && !s.counter_increment.iter().any(|(n, _)| &**n == "list-item") {
+            let back = self.src.doc.parent(n).and_then(|p| self.src.doc.el(p)).is_some_and(|p| p.is(a::OL) && p.attr(a::REVERSED).is_some());
+            self.counters.add(&"list-item".into(), if back { -1 } else { 1 }, depth);
+        }
+        for (name, value) in s.counter_increment.iter() {
+            self.counters.add(name, *value, depth);
+        }
+        if let Some(v) = e.attr(a::VALUE).filter(|_| item && e.is(a::LI)).and_then(|v| v.trim().parse().ok()) {
+            self.counters.set(&"list-item".into(), v, depth);
+        }
+        for (name, value) in s.counter_set.iter() {
+            self.counters.set(name, *value, depth);
+        }
+    }
+
+    fn marker(&mut self, f: &mut Filling, n: NodeId, c: &Computed) {
+        let own = c.pseudo(Pseudo::Marker);
+        let style = own.cloned().unwrap_or_else(|| Rc::new(c.style.anonymous(Display::Inline)));
+        let mut text: Vec<char> = Vec::new();
+        let mut image = None;
+        match &style.content {
+            Content::None => return,
+            Content::Parts(parts) => text.extend(self.content(n, parts, &style).0.chars()),
+            Content::Normal => match &c.style.list_image {
+                Image::Url(u) if (self.src.natural)(u).is_some() => image = Some(u.clone()),
+                _ => match &c.style.list_style {
+                    ListStyle::None => return,
+                    ListStyle::Text(t) => text.extend(t.chars()),
+                    ListStyle::Name(name) => text.extend(marker_text(name, self.counters.get("list-item"), true).chars()),
+                },
+            },
+        }
+        if text.is_empty() && image.is_none() {
+            return;
+        }
+        if c.style.list_position == ListPosition::Inside {
+            let mut own = (*style).clone();
+            own.collapse = Collapse::Preserve;
+            let p = self.add(None, Rc::new(own), Kind::Inline, f.id);
+            f.run.items.push(Item::Open(p, true));
+            if let Some(u) = image {
+                self.picture(f, u, p);
+            }
+            let text: String = text.into_iter().collect();
+            self.text(f, &text, p);
+            f.run.items.push(Item::Close(p, true));
+            f.blank = false;
+            return;
+        }
+        self.boxes[f.id as usize].marker = Some(Marker { text, image, style });
+    }
+
+    fn picture(&mut self, f: &mut Filling, url: Rc<str>, parent: BoxId) {
+        let natural = (self.src.natural)(&url).unwrap_or_default();
+        let style = Rc::new(self.style(parent).anonymous(Display::InlineBlock));
+        let own = self.add(None, style, Kind::Replaced(Replaced { what: What::Image(url), natural }), parent);
+        f.run.items.push(Item::Atom(own));
+        f.run.text.push('\u{fffc}');
+        f.blank = false;
+    }
+
+    /// What `content` says, as text and pictures in their order.
+    fn content(&mut self, n: NodeId, parts: &[ContentPart], s: &Style) -> (String, Vec<(usize, Rc<str>)>) {
+        let (mut out, mut pictures) = (String::new(), Vec::new());
+        let pair = |depth: usize| -> (Rc<str>, Rc<str>) {
+            match &s.quotes {
+                Quotes::None => ("".into(), "".into()),
+                Quotes::Auto => if depth == 0 { ("\u{201c}".into(), "\u{201d}".into()) } else { ("\u{2018}".into(), "\u{2019}".into()) },
+                Quotes::Pairs(all) => all[depth.min(all.len() - 1)].clone(),
+            }
+        };
+        for p in parts {
+            match p {
+                ContentPart::Text(t) => out += t,
+                ContentPart::Attr(name) => out += self.src.doc.el(n).and_then(|e| e.attr(*name)).unwrap_or(""),
+                ContentPart::Counter(name, between, style) => {
+                    let all = self.counters.all(name);
+                    let all = match between {
+                        None => &all[all.len() - 1..],
+                        Some(_) => &all[..],
+                    };
+                    let texts: Vec<String> = all.iter().map(|v| marker_text(&style.to_ascii_lowercase(), *v, false)).collect();
+                    out += &texts.join(between.as_deref().unwrap_or(""));
+                }
+                ContentPart::Image(u) => pictures.push((out.chars().count(), u.clone())),
+                ContentPart::OpenQuote => {
+                    out += &pair(self.quotes).0;
+                    self.quotes += 1;
+                }
+                ContentPart::CloseQuote => {
+                    self.quotes = self.quotes.saturating_sub(1);
+                    out += &pair(self.quotes).1;
+                }
+                ContentPart::NoOpenQuote => self.quotes += 1,
+                ContentPart::NoCloseQuote => self.quotes = self.quotes.saturating_sub(1),
+            }
+        }
+        (out, pictures)
+    }
+
+    fn pseudo(&mut self, f: &mut Filling, n: NodeId, c: &Computed, which: Pseudo) {
+        let Some(s) = c.pseudo(which) else { return };
+        let Content::Parts(parts) = &s.content else { return };
+        if s.display == Display::None {
+            return;
+        }
+        self.depth += 1;
+        for (name, value) in s.counter_reset.iter() {
+            self.counters.reset(name, *value, self.depth);
+        }
+        for (name, value) in s.counter_increment.iter() {
+            self.counters.add(name, *value, self.depth);
+        }
+        for (name, value) in s.counter_set.iter() {
+            self.counters.set(name, *value, self.depth);
+        }
+        let (text, pictures) = self.content(n, parts, s);
+        let parent = f.open.last().copied().unwrap_or(f.id);
+        let put = |b: &mut Self, f: &mut Filling, id: BoxId| {
+            let chars: Vec<char> = text.chars().collect();
+            let mut at = 0;
+            for (place, url) in &pictures {
+                let part: String = chars[at..*place].iter().collect();
+                b.text(f, &part, id);
+                at = *place;
+                if (b.src.natural)(url).is_some() {
+                    b.picture(f, url.clone(), id);
+                }
+            }
+            let part: String = chars[at..].iter().collect();
+            b.text(f, &part, id);
+        };
+        if matches!(s.display, Display::Inline | Display::Contents | Display::Ruby | Display::RubyText) {
+            let own = self.add(None, s.clone(), Kind::Inline, parent);
+            f.run.items.push(Item::Open(own, true));
+            f.open.push(own);
+            put(self, f, own);
+            f.open.pop();
+            f.run.items.push(Item::Close(own, true));
+        } else {
+            let own = self.add(None, s.clone(), Kind::Box, parent);
+            let mut inside = Filling::new(own);
+            put(self, &mut inside, own);
+            let children = self.finish(inside);
+            self.boxes[own as usize].children = children;
+            self.place(f, own);
+        }
+        self.depth -= 1;
+        self.counters.leave(self.depth + 1);
+    }
+
+    /// The text that a control shows, and whether it is only a hint of what belongs there.
+    fn control(&self, n: NodeId, e: &Element) -> Option<(String, bool)> {
+        if e.ns != Ns::Html {
+            return None;
+        }
+        let doc = self.src.doc;
+        let hint = || e.attr(Atom::new("placeholder")).map(|p| (p.to_owned(), true));
+        match e.name {
+            a::INPUT => {
+                let kind = e.attr(a::TYPE).unwrap_or("text").to_ascii_lowercase();
+                let value = e.attr(a::VALUE).filter(|v| !v.is_empty());
+                Some(match (&*kind, value) {
+                    ("submit", None) => ("Submit".into(), false),
+                    ("reset", None) => ("Reset".into(), false),
+                    ("file", _) => ("Choose File".into(), false),
+                    ("password", Some(v)) => ("\u{2022}".repeat(v.chars().count()), false),
+                    (_, Some(v)) => (v.into(), false),
+                    (_, None) => hint().unwrap_or(("\u{200b}".into(), false)),
+                })
+            }
+            a::TEXTAREA => {
+                let text = doc.text(n);
+                Some(if text.is_empty() { hint().unwrap_or((text, false)) } else { (text, false) })
+            }
+            a::SELECT => {
+                let options: Vec<NodeId> = doc.all(n).filter(|&o| doc.is(o, a::OPTION)).collect();
+                let chosen = options.iter().find(|&&o| doc.el(o).is_some_and(|e| e.attr(a::SELECTED).is_some())).or(options.first());
+                let text = chosen.map(|&o| doc.text(o).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+                Some((text + " \u{25be}", false))
+            }
+            _ => None,
+        }
+    }
+
+    fn replaced(&self, n: NodeId, e: &Element, s: &Style) -> Option<Replaced> {
+        if let (Content::Parts(parts), true) = (&s.content, e.ns == Ns::Html) {
+            // An element whose `content` is one picture becomes that picture.
+            if let [ContentPart::Image(u)] = &parts[..] {
+                return Some(Replaced { what: What::Image(u.clone()), natural: (self.src.natural)(u).unwrap_or_default() });
+            }
+        }
+        if e.ns == Ns::Svg && e.name == a::SVG {
+            return Some(Replaced { what: What::Svg(n), natural: images::svg_size(e) });
+        }
+        if e.ns != Ns::Html {
+            return None;
+        }
+        let image = |url: Option<String>| {
+            let url = url.map(|u| (self.src.resolve)(&u));
+            url.map(|u| Replaced { natural: (self.src.natural)(&u).unwrap_or_default(), what: What::Image(u.into()) })
+        };
+        let frame = |w: f32, h: f32| Some(Replaced { what: What::Frame, natural: Natural { width: Some(w), height: Some(h), ratio: None } });
+        let attr = |name: &str| e.attr(Atom::new(name)).and_then(|v| v.trim().parse::<f32>().ok()).filter(|n| n.is_finite());
+        match e.name {
+            a::IMG => {
+                let found = image(images::choose(self.src.doc, n, self.src.window));
+                let missing = found.as_ref().is_none_or(|r| r.natural == Natural::default());
+                // A picture that is not there shows its text in its place.
+                let alt = e.attr(a::ALT).is_some_and(|t| !t.is_empty());
+                if missing && alt && e.attr(a::WIDTH).is_none() && s.width.is_auto() && s.height.is_auto() {
+                    return None;
+                }
+                found.or(Some(Replaced { what: What::Image("".into()), natural: Natural::default() }))
+            }
+            a::INPUT => match &*e.attr(a::TYPE).unwrap_or("").to_ascii_lowercase() {
+                "image" => image(e.attr(a::SRC).map(str::to_owned)),
+                kind @ ("checkbox" | "radio") => {
+                    let size = Natural { width: Some(13.0), height: Some(13.0), ratio: None };
+                    Some(Replaced { what: What::Check { round: kind == "radio", on: e.attr(a::CHECKED).is_some() }, natural: size })
+                }
+                "range" => Some(Replaced { what: What::Bar(0.5), natural: Natural { width: Some(129.0), height: Some(16.0), ratio: None } }),
+                _ => None,
+            },
+            a::VIDEO => {
+                let poster = e.attr(Atom::new("poster")).filter(|p| !p.is_empty());
+                image(poster.map(str::to_owned)).filter(|r| r.natural != Natural::default()).or_else(|| frame(300.0, 150.0))
+            }
+            a::AUDIO => frame(300.0, 32.0),
+            a::IFRAME | a::CANVAS | a::EMBED => {
+                let canvas = e.name == a::CANVAS;
+                frame(if canvas { attr("width").unwrap_or(300.0) } else { 300.0 }, if canvas { attr("height").unwrap_or(150.0) } else { 150.0 })
+            }
+            a::OBJECT => {
+                let kind = e.attr(a::TYPE).unwrap_or("");
+                let data = e.attr(a::DATA).filter(|d| !d.is_empty() && (kind.starts_with("image/") || kind.is_empty()));
+                image(data.map(str::to_owned)).filter(|r| r.natural != Natural::default())
+            }
+            a::PROGRESS | a::METER => {
+                let (most, least) = (attr("max").unwrap_or(1.0), attr("min").unwrap_or(0.0));
+                let value = attr("value").map_or(0.0, |v| ((v - least) / (most - least).max(0.0001)).clamp(0.0, 1.0));
+                Some(Replaced { what: What::Bar(value), natural: Natural { width: Some(s.font_size * if e.name == a::METER { 5.0 } else { 10.0 }), height: Some(s.font_size), ratio: None } })
+            }
+            _ => None,
+        }
+    }
+}
+
+fn push_char(f: &mut Filling, c: char, id: BoxId) {
+    let at = f.run.text.len() as u32;
+    f.run.text.push(c);
+    f.run.items.push(Item::Text(at, at + 1, id));
+}
+
+/// Characters of Chinese and Japanese, between which a new line in the source means nothing.
+fn wide(c: char) -> bool {
+    matches!(c as u32, 0x2e80..=0x312f | 0x3190..=0x9fff | 0xf900..=0xfaff | 0xfe30..=0xfe4f | 0xff00..=0xffdc | 0x20000..=0x3ffff)
+}
