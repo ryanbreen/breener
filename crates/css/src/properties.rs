@@ -601,7 +601,7 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
                 let both = split(rest, |t| *t == Token::Delim('/'));
                 let x = number(both[0], c).filter(|n| *n >= 0.0)?;
                 let y = both.get(1).map_or(Some(1.0), |y| number(y, c)).filter(|n| *n >= 0.0)?;
-                (x > 0.0 && y > 0.0).then_some((x / y, auto))
+                (x > 0.0 && y > 0.0).then_some(((x / y).clamp(1e-5, 1e5), auto))
             };
         }
         P::MarginTop | P::MarginRight | P::MarginBottom | P::MarginLeft | P::MarginInlineStart | P::MarginInlineEnd => {
@@ -777,6 +777,7 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
         P::ColumnRuleWidth => s.rule_width = border_width(t, c)?,
         P::ColumnRuleStyle => s.rule_style = read!(BorderStyle),
         P::ColumnRuleColor => s.rule_color = color(t, c)?,
+        P::FieldWidth => s.field = Some(length(t, c)?.of(None)?),
         P::LineClamp => s.line_clamp = if w == Some("none") { None } else { Some(whole(t, c).filter(|n| *n > 0)? as u32) },
         P::Fill => s.fill = if w == Some("none") { Color::Is(Rgba::CLEAR) } else { color(t, c).or(Some(Color::Current).filter(|_| matches!(t, [Token::Url(_), ..])))? },
     }

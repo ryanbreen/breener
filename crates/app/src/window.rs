@@ -117,6 +117,8 @@ pub struct Window {
     at: (i32, i32),
     chosen: Option<(usize, usize)>,
     words: Option<Rc<Words>>,
+    /// The link that the keyboard is at, by its place in the scene.
+    stop: Option<usize>,
     marks: Vec<Mark>,
     /// Where the page is scrolling to.
     goal: Option<f32>,
@@ -205,6 +207,7 @@ impl Window {
             clicks: (0, 0, (0, 0)),
             at: (-1, -1),
             chosen: None,
+            stop: None,
             words: None,
             marks: Vec::new(),
             goal: None,
@@ -298,7 +301,7 @@ impl Window {
         if self.seen != (t.number, t.turn) {
             self.seen = (t.number, t.turn);
             self.words = None;
-            self.chosen = None;
+            (self.chosen, self.stop) = (None, None);
             self.look();
         }
         let Some(t) = self.b.tab() else { return };
@@ -524,11 +527,71 @@ impl Window {
                 }
             }
         });
+        self.bring(y);
+    }
+
+    // ---- Links by the keyboard ----
+
+    /// Go to the next link, or to the one before. From nowhere it is the first one that is seen.
+    fn next_link(&mut self, by: isize) {
+        let Some(scene) = self.scene() else { return };
+        let to = |n: usize| match scene.items.get(n) {
+            Some(Item::Link { to, .. }) => Some(*to),
+            _ => None,
+        };
+        let now = self.stop.and_then(to);
+        let next = match self.stop {
+            None => {
+                let (port, mut first) = (self.port(), None);
+                self.walk(&scene, |n, item, place| {
+                    if let Item::Link { at, .. } = item {
+                        let a = place.area(at);
+                        let seen = a.y >= port.y && a.y < port.y + port.h && draw::meet(a, place.clip).w > 0;
+                        if seen && (first.is_none() || by < 0) {
+                            first = Some(n);
+                        }
+                    }
+                });
+                first
+            }
+            Some(at) if by > 0 => (at + 1..scene.items.len()).find(|n| to(*n).is_some_and(|t| Some(t) != now)),
+            // The first piece of the one before, which can stand in two lines.
+            Some(at) => (0..at).rev().find(|n| to(*n).is_some_and(|t| Some(t) != now)).map(|end| {
+                let own = to(end);
+                (0..end).rev().filter(|n| to(*n).is_some()).take_while(|n| to(*n) == own).last().unwrap_or(end)
+            }),
+        };
+        self.stop = next;
+        let Some(next) = next else {
+            self.hover = None;
+            return self.set_focus(Focus::Address);
+        };
+        let mut y = None;
+        self.walk(&scene, |n, item, place| if let (Item::Link { at, .. }, true) = (item, n == next) { y = Some(place.y(at[1])) });
+        self.bring(y);
+        self.hover = self.link(&Hit { link: to(next).map(|t| t as usize), ..Hit::default() });
+    }
+    /// Scroll so that this height in the window is well inside of it.
+    fn bring(&mut self, y: Option<i32>) {
         let (port, scale) = (self.port(), self.page_scale());
         if let Some(y) = y.filter(|y| *y < port.y + port.h / 10 || *y > port.y + port.h * 9 / 10) {
             let now = self.b.tab().map_or(0.0, |t| t.scroll.1);
             self.goal = Some(now + (y - port.y - port.h / 3) as f32 / scale);
         }
+    }
+    /// Where the pieces of the link are that the keyboard is at.
+    fn stop_areas(&self) -> Vec<Area> {
+        let (Some(stop), Some(scene)) = (self.stop, self.scene()) else { return Vec::new() };
+        let Some(Item::Link { to: own, .. }) = scene.items.get(stop) else { return Vec::new() };
+        let (mut out, mut ended) = (Vec::new(), false);
+        self.walk(&scene, |n, item, place| if let Item::Link { at, to } = item {
+            ended |= n > stop && to != own;
+            if n >= stop && !ended {
+                let a = place.area(at);
+                out.push(Area::new(a.x - 3, a.y - 2, a.w + 6, a.h + 4));
+            }
+        });
+        out
     }
 
     // ---- Going places ----
@@ -1050,14 +1113,21 @@ impl Window {
             Key::Space if types_text(k) => self.glide(room * if k.shift { -0.9 } else { 0.9 }),
             Key::Left => return self.b.tab().map(|t| t.scroll.0).is_some_and(|x| self.b.scroll_across(self.b.shown, x - 60.0)),
             Key::Right => return self.b.tab().map(|t| t.scroll.0).is_some_and(|x| self.b.scroll_across(self.b.shown, x + 60.0)),
-            Key::Tab => self.set_focus(Focus::Address),
+            Key::Tab => self.next_link(if k.shift { -1 } else { 1 }),
+            Key::Enter if self.stop.is_some() => {
+                let link = self.hover.clone();
+                self.stop = None;
+                if let Some(link) = link {
+                    self.open(&link, line);
+                }
+            }
             Key::Escape => {
                 if self.find.is_some() {
                     self.close_find();
                 } else if self.b.tab().is_some_and(|t| t.loading) {
                     self.b.stop(self.b.shown);
                 } else {
-                    (self.chosen, self.toast) = (None, None);
+                    (self.chosen, self.toast, self.stop) = (None, None, None);
                     self.mark();
                 }
             }
@@ -1238,10 +1308,17 @@ impl App for Window {
             self.b.again();
         }
         let (port, scale) = (self.port(), self.page_scale());
+        let stops = self.stop_areas();
         let Self { b, tools, marks, .. } = self;
         if let Some(t) = b.tab_mut() {
             let scene = t.scene.clone();
             draw::draw(fb, tools, &mut t.brush, &scene, port, scale, t.scroll, &t.scrollers, marks);
+            let line = (2 * self.scale).max(2);
+            fb.push_clip(port);
+            for a in stops {
+                draw::round(fb, tools, a, [4 * self.scale; 4], Some([line; 4]), 0, [theme.accent.r, theme.accent.g, theme.accent.b, 255]);
+            }
+            fb.pop_clip();
         }
         self.draw_over(fb, theme);
         self.draw_bar(fb, theme);

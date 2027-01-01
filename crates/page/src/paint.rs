@@ -20,6 +20,8 @@ pub enum Art {
     Gradient(Rc<Gradient>, Rgba),
     /// One color that is seen where another picture is.
     Mask(Box<Art>, Rgba),
+    /// A picture without what is outside the round corners of a box, both in pixels of the picture.
+    Cut(Box<Art>, [f32; 4], [f32; 4]),
 }
 /// Who has the pictures. Sizes are in pixels of the screen, and places in those of CSS.
 pub trait Gallery {
@@ -77,6 +79,8 @@ pub struct Painter<'a> {
     /// The element whose background is that of the whole page.
     root_look: Option<BoxId>,
     scrollers: u32,
+    /// The boxes with round corners that cut off what is drawn now.
+    round: Vec<(Rect, [f32; 4])>,
     /// What the pictures of a background are drawn in, if they are a mask.
     tint: Option<Rgba>,
 }
@@ -87,7 +91,7 @@ fn rgba(c: Rgba, fade: f32) -> Color {
 
 /// Everything there is to draw, and the color behind all of it.
 pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a mut dyn Gallery, scale: f32, dark: bool, root: &Frag, resolve: &'a dyn Fn(&str) -> String) -> (Vec<Item>, Vec<Arc<str>>, Color) {
-    let mut p = Painter { tree, doc, fonts, art, scale, items: Vec::new(), links: Vec::new(), resolve, numbers: HashMap::new(), root_look: None, scrollers: 0, tint: None };
+    let mut p = Painter { tree, doc, fonts, art, scale, items: Vec::new(), links: Vec::new(), resolve, numbers: HashMap::new(), root_look: None, scrollers: 0, round: Vec::new(), tint: None };
     let first = |f: &Frag, name| f.children.iter().find(|c| tree[c.id].node.is_some_and(|n| doc.is(n, name))).cloned();
     let seen = |id: BoxId| {
         let s = &tree[id].style;
@@ -171,14 +175,31 @@ impl<'a> Painter<'a> {
     fn rect(&mut self, at: Rect, color: Rgba, fade: f32) {
         let color = rgba(color, fade);
         if at[2] > 0.0 && at[3] > 0.0 && color[3] > 0 {
+            // What fills a box with round corners has them too.
+            if let Some((b, r)) = self.round.last() {
+                let (x0, y0) = (at[0].max(b[0]), at[1].max(b[1]));
+                let (x1, y1) = ((at[0] + at[2]).min(b[0] + b[2]), (at[1] + at[3]).min(b[1] + b[3]));
+                let (left, right) = (x0 <= b[0] + 0.5, x1 >= b[0] + b[2] - 0.5);
+                let (high, low) = (y0 <= b[1] + 0.5, y1 >= b[1] + b[3] - 0.5);
+                let own = [left && high, right && high, right && low, left && low];
+                let radius = [0, 1, 2, 3].map(|n: usize| if own[n] { r[n] } else { 0.0 });
+                if radius != [0.0; 4] && x1 > x0 && y1 > y0 {
+                    return self.items.push(Item::Round { at: [x0, y0, x1 - x0, y1 - y0], radius, color });
+                }
+            }
             self.items.push(Item::Rect { at, color });
         }
     }
     /// Draw what EACH draws inside some layers, and leave them out if that was nothing.
     fn inside(&mut self, layers: &[Layer], each: impl FnOnce(&mut Self)) {
-        let first = self.items.len();
+        let (first, round) = (self.items.len(), self.round.len());
+        self.round.extend(layers.iter().filter_map(|l| match l {
+            Layer::Clip { at, radius } if *radius != [0.0; 4] => Some((*at, *radius)),
+            _ => None,
+        }));
         self.items.extend(layers.iter().cloned().map(|layer| Item::Begin { layer }));
         each(self);
+        self.round.truncate(round);
         if self.items.len() == first + layers.len() {
             self.items.truncate(first);
         } else {
@@ -579,14 +600,17 @@ impl<'a> Painter<'a> {
                     _ => (thick * 2.0, 0.0),
                 };
                 // The pattern goes on from one piece of text to the next.
-                let mut n = (x / (long + gap)).floor();
-                while n * (long + gap) < x + w && self.items.len() < 2_000_000 {
+                let first = (x / (long + gap)).floor();
+                for k in 0..20_000 {
+                    let n = first + k as f32;
+                    if n * (long + gap) >= x + w {
+                        break;
+                    }
                     let (from, to) = ((n * (long + gap)).max(x), (n * (long + gap) + long).min(x + w));
                     let down = if l.style == LineStyle::Wavy && n.rem_euclid(2.0) == 1.0 { thick } else { 0.0 };
                     if to > from {
                         self.rect([from, y + down, to - from, thick], l.color, env.fade);
                     }
-                    n += 1.0;
                 }
             }
         }
@@ -709,6 +733,19 @@ impl<'a> Painter<'a> {
             }
         }
     }
+    /// A picture whose first pixel is at FIRST, without the corners that the boxes around it round off.
+    fn rounded(&self, art: Art, first: (f32, f32), area: Rect) -> Art {
+        self.round.iter().fold(art, |art, (at, r)| {
+            let corners = [(at[0], at[1]), (at[0] + at[2] - r[1], at[1]), (at[0] + at[2] - r[2], at[1] + at[3] - r[2]), (at[0], at[1] + at[3] - r[3])];
+            let touched = corners.iter().zip(r).any(|(c, r)| *r > 0.0 && meets([c.0, c.1, *r, *r], area, 0.0));
+            if !touched {
+                return art;
+            }
+            let k = self.scale;
+            Art::Cut(Box::new(art), [(at[0] - first.0) * k, (at[1] - first.1) * k, at[2] * k, at[3] * k], r.map(|r| r * k))
+        })
+    }
+
     /// The background of a row or a column, which is seen in its cells and not between them.
     fn behind(&mut self, s: &Style, at: Rect, cells: &[Rect], env: &Env) {
         let bg = s.bg_color.with(s.color);
@@ -780,7 +817,6 @@ impl<'a> Painter<'a> {
             let place = |l: &Len, room: f32, own: f32| l.of(Some(room - own)).unwrap_or(0.0);
             let x = origin[0] + place(&s.bg_x[n % s.bg_x.len()], origin[2], w);
             let y = origin[1] + place(&s.bg_y[n % s.bg_y.len()], origin[3], h);
-            let Some(id) = self.art.number(&art, (pw as u32, ph as u32), at[1]) else { continue };
             let mut area = clip;
             let gap = |r: Repeat, own: f32, room: f32| if r == Repeat::Space { let n = (room / own).floor(); if n > 1.0 { (room - n * own) / (n - 1.0) } else { 0.0 } } else { 0.0 };
             let step = (w + gap(rx, w, origin[2]), h + gap(ry, h, origin[3]));
@@ -795,12 +831,16 @@ impl<'a> Painter<'a> {
             if area[2] <= 0.0 || area[3] <= 0.0 || env.fade < 0.05 {
                 continue;
             }
-            let item = Item::Picture { id, area, first: [self.snap(x), self.snap(y), w, h], step };
-            if radius == [0.0; 4] {
-                self.items.push(item);
-            } else {
-                self.inside(&[Layer::Clip { at: clip, radius }], |p| p.items.push(item));
-            }
+            let first = (self.snap(x), self.snap(y));
+            let layers = [Layer::Clip { at: clip, radius }];
+            self.inside(if radius == [0.0; 4] { &[] } else { &layers }, |p| {
+                // One that is seen once loses its corners, and a pattern keeps them.
+                let once = area[0] + 0.5 >= first.0 && area[1] + 0.5 >= first.1 && area[0] + area[2] <= first.0 + w + 0.5 && area[1] + area[3] <= first.1 + h + 0.5;
+                let art = if once { p.rounded(art, first, area) } else { art };
+                if let Some(id) = p.art.number(&art, (pw as u32, ph as u32), at[1]) {
+                    p.items.push(Item::Picture { id, area, first: [first.0, first.1, w, h], step });
+                }
+            });
         }
     }
 
@@ -909,7 +949,7 @@ impl<'a> Painter<'a> {
         let w = edges.map(|e| if e.width > 0.0 { self.snap(e.width).max(px) } else { 0.0 });
         let [x, y, bw, bh] = at;
         // The middle of each line is on the edge of the cell, and a corner belongs to both lines.
-        let start = |middle: f32, w: f32| ((middle - w / 2.0) * self.scale + 0.25).floor() / self.scale;
+        let start = |middle: f32, w: f32| ((self.snap(middle) - w / 2.0) * self.scale + 0.25).floor() / self.scale;
         let (x0, x1, y0, y1) = (start(x, w[3]), start(x + bw, w[1]), start(y, w[0]), start(y + bh, w[2]));
         let strips = [[x0, y0, x1 + w[1] - x0, w[0]], [x1, y0, w[1], y1 + w[2] - y0], [x0, y1, x1 + w[1] - x0, w[2]], [x0, y0, w[3], y1 + w[2] - y0]];
         for n in 0..4 {
@@ -984,19 +1024,17 @@ impl<'a> Painter<'a> {
         let (pw, ph) = ((iw * self.scale).round().max(1.0), (ih * self.scale).round().max(1.0));
         let (px, py) = (s.object_position.0.or_zero(room[2] - iw), s.object_position.1.or_zero(room[3] - ih));
         if pw * ph <= 6.0e7 {
-            if let Some(id) = self.art.number(&art, (pw as u32, ph as u32), y) {
-                let first = [self.snap(room[0] + px), self.snap(room[1] + py), pw / self.scale, ph / self.scale];
-                let (x0, y0) = (first[0].max(room[0]), first[1].max(room[1]));
-                let area = [x0, y0, (first[0] + first[2]).min(room[0] + room[2]) - x0, (first[1] + first[3]).min(room[1] + room[3]) - y0];
-                let radius = self.radii(s, f.w, f.h);
-                let item = Item::Picture { id, area, first, step: (first[2], first[3]) };
-                if radius == [0.0; 4] {
-                    self.items.push(item);
-                } else {
-                    let radius = radius.map(|r| (r - b[0] - p[0]).max(0.0));
-                    self.inside(&[Layer::Clip { at: room, radius }], |p| p.items.push(item));
+            let first = [self.snap(room[0] + px), self.snap(room[1] + py), pw / self.scale, ph / self.scale];
+            let (x0, y0) = (first[0].max(room[0]), first[1].max(room[1]));
+            let area = [x0, y0, (first[0] + first[2]).min(room[0] + room[2]) - x0, (first[1] + first[3]).min(room[1] + room[3]) - y0];
+            let radius = self.radii(s, f.w, f.h).map(|r| (r - b[0] - p[0]).max(0.0));
+            let layers = [Layer::Clip { at: room, radius }];
+            self.inside(if radius == [0.0; 4] { &[] } else { &layers }, |p| {
+                let art = p.rounded(art, (first[0], first[1]), area);
+                if let Some(id) = p.art.number(&art, (pw as u32, ph as u32), y) {
+                    p.items.push(Item::Picture { id, area, first, step: (first[2], first[3]) });
                 }
-            }
+            });
         }
         self.link(f.id, [x, y, f.w, f.h]);
     }

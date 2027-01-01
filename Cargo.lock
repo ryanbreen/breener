@@ -18,6 +18,7 @@ dependencies = [
  "breener-net",
  "breener-page",
  "breener-picture",
+ "breener-text",
  "breener-url",
  "breener-wire",
  "breengel",
@@ -103,9 +104,11 @@ name = "breener-suite"
 version = "0.1.0"
 dependencies = [
  "breener",
+ "breener-css",
  "breener-dom",
  "breener-html",
  "breener-page",
+ "breener-picture",
  "breener-url",
  "breener-wire",
  "libgfx",

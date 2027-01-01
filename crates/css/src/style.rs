@@ -438,6 +438,7 @@ properties! {
     ColumnRuleWidth "column-rule-width" no [rule_width]
     ColumnRuleStyle "column-rule-style" no [rule_style]
     ColumnRuleColor "column-rule-color" no [rule_color]
+    FieldWidth "-breener-field-width" no [field]
     LineClamp "-webkit-line-clamp" no [line_clamp]
     Fill "fill" yes [fill]
     // These two stand for `left` or `right`, by the direction of the text.
@@ -616,6 +617,8 @@ pub struct Style {
     pub rule_width: f32,
     pub rule_style: BorderStyle,
     pub rule_color: Color,
+    /// How wide a field for text is when nothing says how wide it shall be.
+    pub field: Option<f32>,
     pub line_clamp: Option<u32>,
     /// The custom properties, which all are inherited.
     pub custom: Rc<Custom>,
@@ -780,6 +783,7 @@ impl Style {
             rule_width: 3.0,
             rule_style: BorderStyle::None,
             rule_color: Color::Current,
+            field: None,
             line_clamp: None,
             custom: Rc::default(),
         })

@@ -14,7 +14,8 @@ type Ink4 = libgfx::color::Color;
 type Key = (u16, bool);
 
 fn font(bytes: &[u8]) -> Option<Font> {
-    Font::parse(bytes).ok()
+    // With the same kerning as the page measured with.
+    Font::parse(&breener_text::kerned(bytes)).ok()
 }
 fn cached(font: &Font, slant: bool) -> CachedFont {
     CachedFont::new(if slant { font.slanted() } else { font.clone() }, 8192)

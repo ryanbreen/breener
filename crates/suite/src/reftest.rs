@@ -33,7 +33,7 @@ struct Test {
     fuzzy: Option<([u32; 2], [u32; 2])>,
 }
 
-fn font(number: u16) -> Option<Bytes> {
+pub fn font(number: u16) -> Option<Bytes> {
     static FONTS: OnceLock<Mutex<HashMap<u16, Option<Arc<Vec<u8>>>>>> = OnceLock::new();
     let mut all = FONTS.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner);
     let own = all.entry(number).or_insert_with(|| breener_page::paths(usize::from(number)).iter().find_map(|p| std::fs::read(p).ok()).map(Arc::new));

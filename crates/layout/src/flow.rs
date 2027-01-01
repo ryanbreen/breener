@@ -70,7 +70,12 @@ impl Floats {
     /// must be lower all the same, or the search for it would never end.
     pub(crate) fn lower_from(&self, top: f32, y: f32) -> f32 {
         let next = self.lower(top + y) - top;
-        if top + next > top + y + 0.005 { next } else { y + 0.1f32.max(top.abs() * 1e-6) }
+        if top + next > top + y + 0.005 {
+            return next;
+        }
+        // Where numbers are this coarse, it is below all of them.
+        let least = 0.1f32.max((top.abs() + y.abs()) * 1e-6);
+        (y + least).max(if self.all.is_empty() || top + y >= self.bottom || top.abs() + y.abs() < 1e6 { f32::NEG_INFINITY } else { self.bottom - top + least })
     }
     pub(crate) fn clear(&self, which: Clear) -> f32 {
         self.all.iter().filter(|f| match which {

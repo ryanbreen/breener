@@ -584,7 +584,8 @@ impl Browser {
 /// The type of a file by its name.
 fn kind_of(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-        "html" | "htm" | "xhtml" | "xht" => "text/html",
+        "html" | "htm" => "text/html",
+        "xhtml" | "xht" => "application/xhtml+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",

@@ -197,7 +197,7 @@ impl<'a> Builder<'a> {
         let mut children = f.children;
         // A flex or grid box has only boxes in it: text becomes one. What is floated stays what it is.
         if matches!(display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) {
-            children = children.into_iter().map(|c| match c {
+            children = children.into_iter().filter(|c| !only_blanks(c)).map(|c| match c {
                 Child::Run(r) => {
                     let style = Rc::new(self.style(id).anonymous(Display::Block));
                     let own = self.add(None, style, Kind::Box, id);
@@ -219,22 +219,31 @@ impl<'a> Builder<'a> {
     fn wrap(&mut self, parent: BoxId, children: Vec<Child>, pick: impl Fn(Display) -> bool, display: Display) -> Vec<Child> {
         let mut out: Vec<Child> = Vec::new();
         let mut inside: Vec<Child> = Vec::new();
+        let mut gap = None;
         for c in children {
             let fits = match &c {
                 Child::Block(b) => pick(self.style(*b).display),
                 Child::Run(_) => false,
             };
             if fits {
+                // Blanks between two of them are nothing, also where blanks count.
+                gap = None;
                 inside.push(c);
                 continue;
             }
             if !inside.is_empty() {
+                if gap.is_none() && only_blanks(&c) {
+                    gap = Some(c);
+                    continue;
+                }
                 out.push(self.box_of(parent, std::mem::take(&mut inside), display));
+                out.extend(gap.take());
             }
             out.push(c);
         }
         if !inside.is_empty() {
             out.push(self.box_of(parent, inside, display));
+            out.extend(gap);
         }
         out
     }
@@ -270,15 +279,22 @@ impl<'a> Builder<'a> {
                 Child::Run(_) => (false, false),
             };
             if fits {
+                if inside.last().is_some_and(only_blanks) {
+                    inside.pop();
+                }
                 if !inside.is_empty() {
                     out.push(self.box_of(id, std::mem::take(&mut inside), missing));
                 }
                 out.push(c);
+            } else if inside.is_empty() && only_blanks(&c) {
             } else if placed && inside.is_empty() {
                 out.push(c);
             } else {
                 inside.push(c);
             }
+        }
+        if inside.last().is_some_and(only_blanks) {
+            inside.pop();
         }
         if !inside.is_empty() {
             out.push(self.box_of(id, inside, missing));
@@ -881,7 +897,11 @@ impl<'a> Builder<'a> {
         }
         let image = |url: Option<String>| {
             let url = url.map(|u| (self.src.resolve)(&u));
-            url.map(|u| Replaced { natural: (self.src.natural)(&u).unwrap_or_default(), what: What::Image(u.into()) })
+            url.map(|u| {
+                // A drawing that says nothing of its size is as wide as any frame.
+                let natural = (self.src.natural)(&u).map(|n| if n == Natural::default() { Natural { width: Some(300.0), ..n } } else { n });
+                Replaced { natural: natural.unwrap_or_default(), what: What::Image(u.into()) }
+            })
         };
         let frame = |w: f32, h: f32| Some(Replaced { what: What::Frame, natural: Natural { width: Some(w), height: Some(h), ratio: None } });
         let attr = |name: &str| e.attr(Atom::new(name)).and_then(|v| v.trim().parse::<f32>().ok()).filter(|n| n.is_finite());
@@ -936,6 +956,14 @@ impl<'a> Builder<'a> {
             }
             _ => None,
         }
+    }
+}
+
+/// Text of blanks alone, which is nothing between the parts of a table or of a flex box even where blanks count.
+fn only_blanks(c: &Child) -> bool {
+    match c {
+        Child::Run(r) => r.items.iter().all(|i| matches!(i, Item::Text(..))) && r.text.iter().all(|c| blank(*c)),
+        Child::Block(_) => false,
     }
 }
 

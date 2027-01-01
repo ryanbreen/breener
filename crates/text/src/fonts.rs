@@ -1,5 +1,6 @@
 //! Which font draws which character, and how wide it is there. A font comes as bytes from whoever may open files.
 
+use crate::kerned;
 use breener_css::style::Family;
 use breener_css::{FontFace, Style};
 use libfont::Font;
@@ -204,7 +205,7 @@ impl Fonts {
     }
     /// Take a font that the page brought. Its number is given back, for whoever draws with it.
     pub fn add(&self, face: &FontFace, bytes: &[u8]) -> Option<u16> {
-        let font = Font::parse(bytes).ok()?;
+        let font = Font::parse(&kerned(bytes)).ok()?;
         let mut slots = self.slots.borrow_mut();
         let number = u16::try_from(slots.len()).ok()?;
         slots.push(Slot::Font(Rc::new(font)));
@@ -231,7 +232,7 @@ impl Fonts {
             Slot::Missing => return None,
             Slot::Unread => {}
         }
-        let font = (self.load)(at).and_then(|b| Font::parse(&b).ok()).map(Rc::new);
+        let font = (self.load)(at).and_then(|b| Font::parse(&kerned(&b)).ok()).map(Rc::new);
         self.slots.borrow_mut()[at] = font.clone().map_or(Slot::Missing, Slot::Font);
         font
     }

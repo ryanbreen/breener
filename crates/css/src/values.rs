@@ -56,7 +56,7 @@ impl Len {
 
     /// The length in pixels, where a part is of WHOLE. None for a word, and for a part of something unknown.
     pub fn of(&self, whole: Option<f32>) -> Option<f32> {
-        Some(match self {
+        Some(bounded(match self {
             Self::Px(px) => *px,
             Self::Part(part) => part * whole?,
             Self::Mix(px, part) => px + part * whole?,
@@ -67,7 +67,7 @@ impl Len {
                 Calc::Times(x, n) => x.of(whole)? * n,
             },
             _ => return None,
-        })
+        }))
     }
     /// The same with 0 where there is no length.
     pub fn or_zero(&self, whole: f32) -> f32 {

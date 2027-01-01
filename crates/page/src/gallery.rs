@@ -30,6 +30,7 @@ enum Key {
     /// A gradient by what it says.
     Gradient(String),
     Mask(Box<Key>, [u8; 4]),
+    Cut(Box<Key>, [[u32; 4]; 2]),
 }
 struct Slot {
     id: u32,
@@ -137,6 +138,11 @@ fn make(files: &HashMap<Rc<str>, File>, art: &Art, size: (u32, u32), doc: &Docum
             image.opaque = false;
             Some(image)
         }
+        Art::Cut(of, at, r) => {
+            let mut image = make(files, of, size, doc, fonts)?;
+            round_off(&mut image, *at, *r);
+            Some(image)
+        }
     }
 }
 
@@ -183,7 +189,28 @@ impl Pictures {
             Art::Sign(c, thick, color) => Key::Sign(*c, thick.to_bits(), color.0),
             Art::Gradient(g, c) => Key::Gradient(format!("{g:?}{c:?}")),
             Art::Mask(of, c) => Key::Mask(Box::new(self.key(of, y)?), c.0),
+            Art::Cut(of, at, r) => Key::Cut(Box::new(self.key(of, y)?), [at, r].map(|n| n.map(f32::to_bits))),
         })
+    }
+}
+
+/// Take away what is outside the round corners of a box.
+fn round_off(image: &mut Image, [x, y, w, h]: [f32; 4], radius: [f32; 4]) {
+    let most = (w.min(h) / 2.0).max(0.0);
+    for (n, r) in radius.iter().map(|r| r.min(most)).enumerate().filter(|(_, r)| *r > 0.0) {
+        let (right, low) = (n == 1 || n == 2, n >= 2);
+        let (cx, cy) = (if right { x + w - r } else { x + r }, if low { y + h - r } else { y + r });
+        let range = |from: f32, to: f32, most: u32| from.floor().clamp(0.0, most as f32) as u32..to.ceil().clamp(0.0, most as f32) as u32;
+        for py in if low { range(cy, cy + r, image.h) } else { range(cy - r, cy, image.h) } {
+            for px in if right { range(cx, cx + r, image.w) } else { range(cx - r, cx, image.w) } {
+                let far = (px as f32 + 0.5 - cx).hypot(py as f32 + 0.5 - cy) - r;
+                if far > -0.5 {
+                    let p = &mut image.pixels[(py * image.w + px) as usize];
+                    p[3] = (f32::from(p[3]) * (0.5 - far).max(0.0)) as u8;
+                    image.opaque = false;
+                }
+            }
+        }
     }
 }
 

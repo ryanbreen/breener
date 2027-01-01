@@ -10,7 +10,7 @@ use breener_dom::{a, is_space, Atom, Document, Element, NodeId, Ns};
 /// The attributes that are read here. Together with their values they say which elements look the same.
 const READ: &[&str] = &[
     "width", "height", "bgcolor", "text", "link", "background", "marginwidth", "marginheight", "topmargin", "leftmargin", "rightmargin", "bottommargin",
-    "border", "bordercolor", "cellspacing", "cellpadding", "hspace", "vspace", "size", "color", "face", "align", "start", "value", "noshade",
+    "border", "bordercolor", "cellspacing", "cellpadding", "hspace", "vspace", "size", "color", "face", "align", "start", "value", "noshade", "rows", "cols",
 ];
 const SVG: &[&str] = &["fill", "color", "display", "visibility", "opacity", "font-size", "font-family", "font-weight", "width", "height"];
 
@@ -203,6 +203,12 @@ pub(crate) fn hints(doc: &Document, id: NodeId, e: &Element, page: &Page, resolv
         }
         a::IMG | a::IFRAME | a::EMBED | a::OBJECT | a::VIDEO | a::CANVAS | a::INPUT | a::MARQUEE | a::SOURCE => {
             if e.name == a::INPUT && !get(a::TYPE).is_some_and(|t| t.eq_ignore_ascii_case("image")) {
+                // A field is as wide as so many letters, unless the page says something else.
+                let other = ["submit", "reset", "button", "checkbox", "radio", "range", "file", "hidden", "color"];
+                if !get(a::TYPE).is_some_and(|t| other.iter().any(|o| t.eq_ignore_ascii_case(o))) {
+                    let n = get(a::SIZE).and_then(whole).filter(|n| *n > 0).unwrap_or(20);
+                    put(Prop::FieldWidth, vec![Token::Dim(n.min(1000) as f32 * 0.56, "em".into())]);
+                }
                 return out;
             }
             let (w, h) = (length(a::WIDTH), length(a::HEIGHT));
@@ -233,6 +239,11 @@ pub(crate) fn hints(doc: &Document, id: NodeId, e: &Element, page: &Page, resolv
                     put(prop, vec![Token::Ident("solid".into())]);
                 }
             }
+        }
+        a::TEXTAREA => {
+            let count = |name, other| get(name).and_then(whole).filter(|n| *n > 0).unwrap_or(other).min(1000) as f32;
+            put(Prop::FieldWidth, vec![Token::Dim(count(a::COLS, 20) * 0.61 + 0.4, "em".into())]);
+            put(Prop::Height, vec![Token::Dim(count(a::ROWS, 2) * 1.2 + 0.4, "em".into())]);
         }
         a::HR => {
             if let Some(l) = length(a::WIDTH) {

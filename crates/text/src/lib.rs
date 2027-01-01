@@ -5,11 +5,13 @@ pub mod arabic;
 pub mod bidi;
 pub mod breaks;
 mod fonts;
+mod kerning;
 #[rustfmt::skip]
 mod tables;
 mod woff;
 
 pub use fonts::{catalog, Face, Fonts, Metrics, Spec};
+pub use kerning::kerned;
 pub use woff::unpack;
 
 /// What stands in the place of a character that went into the one before it. It is never drawn.

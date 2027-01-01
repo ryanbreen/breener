@@ -135,6 +135,8 @@ mod tests {
         assert_eq!(b("a 1.5x, b 2x", None, 2.0).as_deref(), Some("b"));
         assert_eq!(b("a 1.5x, b 2x", None, 1.0).as_deref(), Some("s"));
         assert_eq!(b("a 300w, b 600w,c 1200w", Some("(max-width: 500px) 100vw, 300px"), 2.0).as_deref(), Some("b"));
-        assert_eq!(b("a,b 3x", None, 4.0).as_deref(), Some("b"));
+        assert_eq!(b("a, b 3x", None, 4.0).as_deref(), Some("b"));
+        // A comma inside belongs to the address, as the standard collects up to the next blank.
+        assert_eq!(b("a,b 3x", None, 4.0).as_deref(), Some("a,b"));
     }
 }

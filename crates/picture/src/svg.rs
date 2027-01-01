@@ -70,6 +70,8 @@ pub struct Drawing<'a> {
     fonts: Option<&'a Fonts>,
     rules: Vec<Rule_>,
     ids: HashMap<&'a str, NodeId>,
+    /// Those elsewhere in the page, when one is asked for that is not in this drawing.
+    others: std::cell::OnceCell<HashMap<&'a str, NodeId>>,
     canvas: Canvas,
     /// How many elements may still be drawn, so that parts which use each other come to an end.
     left: u32,
@@ -77,7 +79,7 @@ pub struct Drawing<'a> {
 
 /// Draw the `svg` element ROOT in so many pixels. TEXT is the style around it, for `currentColor` and for fonts.
 pub fn draw(doc: &Document, root: NodeId, (w, h): (u32, u32), text: &Rc<Style>, fonts: Option<&Fonts>) -> Image {
-    let mut d = Drawing { doc, fonts, rules: Vec::new(), ids: HashMap::new(), canvas: Canvas::new(w as usize, h as usize), left: 200_000 };
+    let mut d = Drawing { doc, fonts, rules: Vec::new(), ids: HashMap::new(), others: Default::default(), canvas: Canvas::new(w as usize, h as usize), left: 200_000 };
     for n in std::iter::once(root).chain(doc.all(root)) {
         let Some(e) = doc.el(n) else { continue };
         if let Some(id) = e.attr(a::ID) {
@@ -402,7 +404,7 @@ impl<'a> Drawing<'a> {
         let m = self.own(e, "transform").map_or(m, |t| both(m, transform(&t)));
         let before = self.own(e, "clip-path").and_then(|c| {
             let name = c.strip_prefix("url(")?.split(')').next()?.trim().trim_matches(['"', '\'']).trim_start_matches('#').to_owned();
-            let clip = *self.ids.get(name.as_str())?;
+            let clip = self.named(name.as_str())?;
             let path = self.clip(clip, m, &look, size);
             Some(self.canvas.clip(&path, if look.clip_even { Rule::Even } else { Rule::Winding }))
         });
@@ -422,7 +424,7 @@ impl<'a> Drawing<'a> {
             }
             "use" => {
                 let href = e.attr(a::HREF).or_else(|| e.any_attr(a::HREF)).unwrap_or("");
-                let Some(&what) = self.ids.get(href.trim().trim_start_matches('#')) else { return };
+                let Some(what) = self.named(href.trim().trim_start_matches('#')) else { return };
                 let m = both(m, [1.0, 0.0, 0.0, 1.0, num("x", size.0), num("y", size.1)]);
                 let Some(own) = doc.el(what) else { return };
                 if own.name.as_str() == "symbol" {
@@ -447,6 +449,23 @@ impl<'a> Drawing<'a> {
         }
     }
 
+    /// The element with this name, here or anywhere in the page.
+    fn named(&self, name: &str) -> Option<NodeId> {
+        if let Some(&n) = self.ids.get(name) {
+            return Some(n);
+        }
+        let all = self.others.get_or_init(|| {
+            let mut out = HashMap::new();
+            for n in self.doc.all(self.doc.root()) {
+                if let Some(id) = self.doc.el(n).filter(|e| e.ns == Ns::Svg).and_then(|e| e.attr(a::ID)) {
+                    out.entry(id).or_insert(n);
+                }
+            }
+            out
+        });
+        all.get(name).copied()
+    }
+
     fn clip(&self, n: NodeId, m: Matrix, look: &Look, size: (f32, f32)) -> Path {
         let mut out = Path::default();
         let Some(e) = self.doc.el(n) else { return out };
@@ -458,7 +477,7 @@ impl<'a> Drawing<'a> {
                 let href = own.attr(a::HREF).or_else(|| own.any_attr(a::HREF)).unwrap_or("");
                 let num = |name: &str| own.attr(Atom::new(name)).and_then(|v| length(v, 0.0)).unwrap_or(0.0);
                 m = both(m, [1.0, 0.0, 0.0, 1.0, num("x"), num("y")]);
-                match self.ids.get(href.trim().trim_start_matches('#')).and_then(|n| self.doc.el(*n)) {
+                match self.named(href.trim().trim_start_matches('#')).and_then(|n| self.doc.el(n)) {
                     Some(e) => own = e,
                     None => continue,
                 }
@@ -480,15 +499,15 @@ impl<'a> Drawing<'a> {
             Paint::Server(name, other) => (name, other),
         };
         let plain = || other.map(|c| Ink::Flat(c.faded(fade)));
-        let Some(&n) = self.ids.get(&**name) else { return plain() };
+        let Some(n) = self.named(&**name) else { return plain() };
         let Some(e) = self.doc.el(n) else { return plain() };
         // What one gradient leaves out it takes from the one that it names.
         let mut chain = vec![n];
-        while let Some(next) = chain.last().and_then(|n| self.doc.el(*n)).and_then(|e| e.attr(a::HREF).or_else(|| e.any_attr(a::HREF))).and_then(|h| self.ids.get(h.trim().trim_start_matches('#'))) {
-            if chain.contains(next) || chain.len() > 10 {
+        while let Some(next) = chain.last().and_then(|n| self.doc.el(*n)).and_then(|e| e.attr(a::HREF).or_else(|| e.any_attr(a::HREF))).and_then(|h| self.named(h.trim().trim_start_matches('#'))) {
+            if chain.contains(&next) || chain.len() > 10 {
                 break;
             }
-            chain.push(*next);
+            chain.push(next);
         }
         let attr = |name: &str| { let name = Atom::new(name); chain.iter().filter_map(|n| self.doc.el(*n)).find_map(|e| e.attr(name)) };
         let mut stops: Vec<Stop> = Vec::new();

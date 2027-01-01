@@ -194,7 +194,7 @@ impl<'a> Layout<'a> {
     /// The whole page. Its first fragment is as large as the window, and what is taller goes out of it.
     pub fn page(&self) -> Frag {
         let mut out = Out::new();
-        let space = Space { fixed: (Some(self.window.0), None), ..Space::new(self.window.0, Some(self.window.1)) };
+        let space = Space { fixed: (Some(self.window.0), Some(self.window.1)), ..Space::new(self.window.0, Some(self.window.1)) };
         let mut root = self.boxed(0, &space, None, &mut out).0;
         // What is placed in nothing nearer is placed in the window.
         root.h = root.h.max(self.window.1);
@@ -212,7 +212,8 @@ impl<'a> Layout<'a> {
         let s = &b.style;
         matches!(b.kind, Kind::Replaced(_)) || s.float != Float::None || s.is_placed() || !matches!(s.display, Display::Block | Display::ListItem)
             || s.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip)) || s.column_count.is_some() || s.column_width.is_some()
-            || s.column_span || b.parent == id
+            // The margins in the root of the document end at it.
+            || s.column_span || b.parent == id || b.parent == 0
             || matches!(self.style(b.parent).display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
             || !matches!(s.align_content, Place::Normal)
     }
@@ -304,8 +305,8 @@ impl<'a> Layout<'a> {
         let (auto_w, auto_h) = (w.is_none(), h.is_none());
         let (mut rw, mut rh) = match (w, h) {
             (Some(w), Some(h)) => (w, h),
-            (Some(w), None) => (w, ratio.map(|r| w / r).or(n.height).unwrap_or(if matches!(r.what, What::Image(_)) { 0.0 } else { 150.0 })),
-            (None, Some(h)) => (ratio.map(|r| h * r).or(n.width).unwrap_or(if matches!(r.what, What::Image(_)) { 0.0 } else { 300.0 }), h),
+            (Some(w), None) => (w, ratio.map(|r| w / r).or(n.height).unwrap_or(if matches!(r.what, What::Image(_)) && n == Natural::default() { 0.0 } else { 150.0 })),
+            (None, Some(h)) => (ratio.map(|r| h * r).or(n.width).unwrap_or(if matches!(r.what, What::Image(_)) && n == Natural::default() { 0.0 } else { 300.0 }), h),
             (None, None) => match (n.width, n.height, ratio) {
                 (Some(w), Some(h), _) => (w, h),
                 (Some(w), None, Some(r)) => (w, w / r),
@@ -401,8 +402,11 @@ impl<'a> Layout<'a> {
         if self.depth.get() > DEEPEST {
             return (0.0, 0.0);
         }
-        self.depth.set(self.depth.get() + 1);
         let s = self.style(id);
+        if let Some(w) = s.field {
+            return (w, w);
+        }
+        self.depth.set(self.depth.get() + 1);
         let out = match s.display {
             Display::Table | Display::InlineTable => self.table_widths(id),
             Display::Flex | Display::InlineFlex => self.flex_widths(id),
@@ -473,7 +477,7 @@ impl<'a> Layout<'a> {
                 };
                 let w = own.or_else(by_ratio).unwrap_or_else(|| {
                     let room = space.w - margins;
-                    if space.shrink || table {
+                    if space.shrink || table || s.field.is_some() {
                         let (min, max) = self.widths(id);
                         max.min(room.max(min))
                     } else {

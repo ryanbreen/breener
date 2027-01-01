@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 breener-net = { path = "../net" }
+breener-text = { path = "../text" }
 breener-picture = { path = "../picture" }
 breener-page = { path = "../page" }
 breener-url = { path = "../url" }

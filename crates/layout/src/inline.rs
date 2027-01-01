@@ -116,6 +116,9 @@ impl Layout<'_> {
         let Some(face) = self.fonts.first(&Spec::of(s)) else {
             return Rise { up: s.font_size * 0.8, down: s.font_size * 0.2, above: s.font_size * 0.8, below: s.font_size * 0.2, x: s.font_size / 2.0 };
         };
+        self.rise_of(face, s)
+    }
+    fn rise_of(&self, face: Face, s: &Style) -> Rise {
         let m = self.fonts.metrics(face, s.font_size);
         let line = match s.line_height {
             LineHeight::Normal => m.ascent + m.descent + m.gap,
@@ -446,6 +449,26 @@ impl Layout<'_> {
     /// Put a run into lines inside BLOCK. AT is the corner of the first line among the floats.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn lines(&self, block: BoxId, run: &Rc<Run>, w: f32, h: Option<f32>, floats: &mut Floats, at: (f32, f32), first: bool, most: Option<u32>, out: &mut Out) -> Lines {
+        let simple = !run.items.iter().any(|i| matches!(i, Item::Float(_) | Item::Placed(_)));
+        if self.style(block).wrap != Wrap::Balance || !simple || at.1 < floats.bottom() || w <= 1.0 {
+            return self.lines_within(block, run, w, h, floats, at, first, most, 0.0, out);
+        }
+        // `text-wrap: balance`: as narrow as it can be in the same number of lines.
+        let mut count = |less: f32| self.lines_within(block, run, w, h, floats, at, first, None, less, &mut Out::new()).count;
+        let all = count(0.0);
+        let (mut good, mut bad) = (0.0f32, w);
+        if (2..=10).contains(&all) {
+            while bad - good > 1.0 {
+                let less = (good + bad) / 2.0;
+                if count(less) > all { bad = less } else { good = less }
+            }
+        }
+        self.lines_within(block, run, w, h, floats, at, first, most, good, out)
+    }
+
+    /// The same, with so much LESS room before a line is cut than there is.
+    #[allow(clippy::too_many_arguments)]
+    fn lines_within(&self, block: BoxId, run: &Rc<Run>, w: f32, h: Option<f32>, floats: &mut Floats, at: (f32, f32), first: bool, most: Option<u32>, less: f32, out: &mut Out) -> Lines {
         let s = self.style(block);
         let shaped = self.shape(block, run);
         let mut bits: Cow<[Bit]> = Cow::Borrowed(&shaped.bits);
@@ -463,7 +486,7 @@ impl Layout<'_> {
             let mut tries = 0;
             let (end, forced, band) = loop {
                 let (mut l, mut r) = floats.band(at.0, at.0 + w, at.1 + y, guess);
-                let mut room = r - l;
+                let mut room = r - l - less;
                 let (mut x, mut blank) = (indent, 0.0f32);
                 let mut cut: Option<usize> = None;
                 let mut any = false;
@@ -471,7 +494,7 @@ impl Layout<'_> {
                 let mut lower = false;
                 let (end, forced) = loop {
                     let Some(&b) = bits.get(k) else { break (k, true) };
-                    if any && b.ends != Break::No {
+                    if any && b.ends != Break::No && b.at as usize > i {
                         let hyphen = self.hyphen_before(&shaped, &b);
                         if b.ends == Break::Must {
                             break (b.at as usize, true);
@@ -534,7 +557,7 @@ impl Layout<'_> {
                                 if waiting.is_empty() && (!any || x - blank + wide <= room + 0.01) {
                                     all.frags.push(self.float(f, own, w, y, floats, at, out));
                                     (l, r) = floats.band(at.0, at.0 + w, at.1 + y, guess);
-                                    room = r - l;
+                                    room = r - l - less;
                                 } else {
                                     waiting.push((f, own));
                                 }
@@ -552,7 +575,7 @@ impl Layout<'_> {
                             break (at, false);
                         }
                         // Below the floats there is more room.
-                        if room < w - 0.01 {
+                        if room < w - less - 0.01 && at.1 + y < floats.bottom() {
                             lower = true;
                             break (i, false);
                         }
@@ -601,7 +624,7 @@ impl Layout<'_> {
                     y = floats.lower_from(at.1, y);
                     continue;
                 }
-                let line = self.line(block, &shaped, &bits[i..end], &carry, (w, h), (l, room, indent), forced || end == bits.len(), &atoms, strut);
+                let line = self.line(block, &shaped, &bits[i..end], &carry, (w, h), (l, room + less, indent), forced || end == bits.len(), &atoms, strut);
                 // A line that became higher than it was thought to be can meet a float further down.
                 let Some((mut frag, mut own)) = line else { break (end, forced, None) };
                 if frag.h > guess && tries < 3 {
@@ -878,6 +901,14 @@ impl Layout<'_> {
             (nodes[n].group, nodes[n].base) = (group, base);
             if counts(n, &nodes) {
                 add(&mut groups, group, base - rise.above, base + rise.below);
+            }
+        }
+        // A letter from another font needs its own room in a line that is as high as its fonts want.
+        for l in leaves.iter().filter(|l| l.bit.what == What::Word) {
+            let (node, style) = (&nodes[l.node], self.style(nodes[l.node].id));
+            if style.line_height == LineHeight::Normal && self.fonts.first(&Spec::of(style)) != Some(l.bit.face) {
+                let rise = self.rise_of(l.bit.face, style);
+                add(&mut groups, node.group, node.base - rise.above, node.base + rise.below);
             }
         }
         // The group and the top of each box in the line.
