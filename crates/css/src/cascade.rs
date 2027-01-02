@@ -455,6 +455,13 @@ impl Cascade {
 
     /// The style from the rules that match, from the weakest to the strongest one.
     fn compute(&self, parent: &Rc<Style>, matched: &[u32], hinted: &Block, inline: Option<&Block>, rem: Option<f32>, measure: Measure, near: (f32, f32)) -> Style {
+        // To measure a font, somebody has to open it, and hardly an element asks for that.
+        let (style, asked) = self.compute_by(parent, matched, hinted, inline, rem, &|_| (0.5, 0.5, 1.2), near);
+        if asked { self.compute_by(parent, matched, hinted, inline, rem, measure, near).0 } else { style }
+    }
+    /// The same, and whether it depends on what MEASURE says.
+    #[allow(clippy::too_many_arguments)]
+    fn compute_by(&self, parent: &Rc<Style>, matched: &[u32], hinted: &Block, inline: Option<&Block>, rem: Option<f32>, measure: Measure, near: (f32, f32)) -> (Style, bool) {
         // All declarations from the strongest on, each with its origin and its layer.
         let mut all: Vec<(&Decl, Origin, u32)> = Vec::new();
         let entries = || matched.iter().rev().map(|&n| &self.entries[n as usize]);
@@ -650,7 +657,7 @@ impl Cascade {
                 apply(&mut s, parent, p, v, &c);
             }
         }
-        s
+        (s, c.asked.get())
     }
 
     /// The custom properties of an element: its own with every `var()` in them done, and those from above.

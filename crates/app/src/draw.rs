@@ -6,6 +6,7 @@ use crate::account::{Account, Hold};
 use crate::px::{around, between, is_empty, Px};
 pub use crate::px::meet;
 use crate::shelf::{Shelf, Tile, Wake, SIDE};
+use crate::types;
 use breener_page::scene::{Color, Item, Layer, Rect, Scene, Text};
 use libfont::GlyphLayout;
 use libgfx::blit::{blit_over, blit_over_parts, Source};
@@ -21,10 +22,6 @@ type Key = (u16, bool);
 /// A font of a page. Its kerning was looked up where it came from, in the page's own process.
 pub fn read_font(bytes: &[u8]) -> Option<Font> {
     Font::parse(bytes).ok()
-}
-/// The bytes of a font of the system.
-pub fn bytes(number: u16) -> Option<Vec<u8>> {
-    breener_page::font(number.into(), |path| std::fs::metadata(path).ok().filter(|m| m.len() <= crate::browser::FONT as u64).and_then(|_| std::fs::read(path).ok()))
 }
 
 /// How many steps a frame has. One is about what it takes to compare two places. The busiest of the pages that
@@ -85,8 +82,6 @@ const GLYPHS: usize = 8192;
 const GLYPH_BYTES: usize = if cfg!(target_os = "breenix") { 32 << 20 } else { 160 << 20 };
 /// The bytes of the letters of all fonts.
 const ALL_GLYPHS: usize = 2 * GLYPH_BYTES;
-/// The bytes of the system's fonts that the window has open.
-const OPEN: usize = 256 << 20;
 impl Face {
     fn new(font: &Font, slant: bool, strange: bool) -> Self {
         let font = CachedFont::new(if slant { font.slanted() } else { font.clone() }, GLYPHS);
@@ -184,6 +179,8 @@ pub struct Brush {
     faces: HashMap<Key, Face>,
     /// Where the last frame was: letters are thrown away only when another one comes.
     last: Option<(usize, (f32, f32))>,
+    /// When the fonts of the system were made ready for what it shows.
+    pub types: u64,
 }
 impl Brush {
     /// A brush for a page whose things are counted in ACCOUNT, and what to do when something is ready that was late.
@@ -228,9 +225,9 @@ impl Brush {
 
 /// What all pages share: the fonts of the system, and shapes of the window's own.
 pub struct Tools {
+    /// As they were at a turn of theirs.
     fonts: HashMap<u16, Option<Font>>,
-    /// How many bytes the files of these have.
-    open: usize,
+    turn: u64,
     faces: HashMap<Key, Face>,
     shelf: Shelf,
     losses: u64,
@@ -245,7 +242,7 @@ impl Default for Tools {
     fn default() -> Self {
         let mut shelf = Shelf::default();
         shelf.at_once = true;
-        Self { fonts: HashMap::new(), open: 0, faces: HashMap::new(), shelf, losses: 0, patient: true, late: false, steps: 0 }
+        Self { fonts: HashMap::new(), turn: 0, faces: HashMap::new(), shelf, losses: 0, patient: true, late: false, steps: 0 }
     }
 }
 impl Tools {
@@ -268,15 +265,29 @@ impl Tools {
         if let Some((f, _)) = brush.fonts.get(&key.0) {
             return Some(brush.faces.entry(key).or_insert_with(|| Face::new(f, key.1, true)));
         }
-        let f = self.fonts.entry(key.0).or_insert_with(|| {
-            bytes(key.0).and_then(|b| {
-                self.open += b.len();
-                // With the same kerning as the page measured with.
-                Font::parse(&breener_text::kerned(&b)).ok()
-            })
-        });
-        let f = f.as_ref()?;
+        let f = self.fonts.entry(key.0).or_insert_with(|| types::drawn(key.0)).as_ref()?;
         Some(self.faces.entry(key).or_insert_with(|| Face::new(f, key.1, false)))
+    }
+
+    /// Take the fonts of the system as they are now, if any of them has more letters than before.
+    fn renew(&mut self, brush: &mut Brush, scene: &Scene) {
+        if brush.types != types::age() {
+            brush.types = types::prepare(scene);
+        }
+        let turn = types::turn();
+        if std::mem::replace(&mut self.turn, turn) != turn {
+            self.fonts.retain(|n, old| {
+                let same = match (&*old, types::drawn(*n)) {
+                    (Some(a), Some(b)) => std::ptr::eq::<libfont::Font>(&**a, &*b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same {
+                    self.faces.retain(|k, _| k.0 != *n);
+                }
+                same
+            });
+        }
     }
 
     /// Where each character of a text begins, and where the last one ends, in pixels of the screen from its start.
@@ -480,14 +491,6 @@ impl<'s> Texts<'s> {
         while let Some(key) = all.last().map(|w| w.0) {
             let at = all.partition_point(|w| w.0 < key);
             let mut runs: Vec<TextRun<'s>> = all.drain(at..).map(|w| w.1).collect();
-            // To open one of the system's fonts takes as long as many letters.
-            if !tools.fonts.contains_key(&key.0) && !brush.fonts.contains_key(&key.0) {
-                if budget.any && Instant::now() > budget.letters {
-                    budget.late = true;
-                    continue;
-                }
-                budget.any = true;
-            }
             let Some(f) = tools.face(brush, key) else { continue };
             let (known, own) = (f.font.cache_stats().entries as u64, f.font.font().clone());
             runs.retain_mut(|r| {
@@ -559,14 +562,10 @@ fn ink(c: Color) -> Ink4 {
 pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scene, port: Area, scale: f32, scroll: (f32, f32), scrollers: &HashMap<u32, (f32, f32)>, marks: &[Mark]) {
     let mut budget = Budget::new(tools.patient);
     brush.shelf.begin();
+    tools.renew(brush, scene);
     let now = (scene.items.as_ptr() as usize, scroll);
     if brush.last.replace(now) != Some(now) {
         brush.faces.values_mut().chain(tools.faces.values_mut()).for_each(Face::clean);
-        if tools.open > OPEN {
-            tools.fonts.clear();
-            tools.faces.clear();
-            tools.open = 0;
-        }
         if letters(brush, tools) > ALL_GLYPHS / 4 * 3 {
             brush.faces.clear();
             tools.faces.clear();

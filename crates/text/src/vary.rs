@@ -240,6 +240,29 @@ fn moves(gvar: &[u8], glyph: usize, at: &[f32], was: [&[f32]; 2], ends: &[u16]) 
     Some(out)
 }
 
+/// How much wider a glyph with so many points becomes, without a look at where they stand.
+fn wider(gvar: &[u8], glyph: usize, at: &[f32], count: usize) -> Option<f32> {
+    let none = vec![0.0; count + 4];
+    let [x, _] = moves(gvar, glyph, at, [&none, &none], &[])?;
+    Some(x[count + 1] - x[count])
+}
+/// How many points a glyph has, or parts that it is made of.
+fn size(b: &[u8]) -> Option<usize> {
+    let count = i16_at(b, 0)?;
+    if count >= 0 {
+        return Some(if count == 0 { 0 } else { usize::from(u16_at(b, 8 + 2 * count as usize)?) + 1 });
+    }
+    let (mut parts, mut at) = (0, 10);
+    loop {
+        let flags = u16_at(b, at)?;
+        parts += 1;
+        at += if flags & 1 != 0 { 8 } else { 6 } + if flags & 8 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 };
+        if flags & 0x20 == 0 {
+            return Some(parts);
+        }
+    }
+}
+
 /// A glyph with its points moved, and how much wider it became. None when it is broken, or has no outline.
 fn glyph(b: &[u8], wide: f32, gvar: &[u8], n: usize, at: &[f32]) -> Option<(Vec<u8>, f32)> {
     let count = i16_at(b, 0)?;
@@ -344,7 +367,7 @@ fn track(trak: &[u8], size: f32) -> Option<f32> {
 }
 
 /// The glyphs of these characters and those that they are made of.
-fn used(count: usize, glyf: impl Fn(usize) -> Option<(usize, usize)>, data: &[u8], letters: &[(u32, u16)]) -> Vec<bool> {
+pub(crate) fn used(count: usize, glyf: impl Fn(usize) -> Option<(usize, usize)>, data: &[u8], letters: &[(u32, u16)]) -> Vec<bool> {
     let mut out = vec![false; count];
     let mut todo: Vec<usize> = letters.iter().map(|l| usize::from(l.1)).chain([0]).collect();
     while let Some(n) = todo.pop() {
@@ -382,13 +405,18 @@ pub fn cmap(letters: &[(u32, u16)]) -> Vec<u8> {
 
 /// The glyph of each of these characters that the font has.
 pub fn letters(tables: &[Table], characters: impl Iterator<Item = u32>) -> Option<Vec<(u32, u16)>> {
-    let needed = |t: &&Table| matches!(&t.0, b"head" | b"hhea" | b"maxp" | b"cmap" | b"hmtx" | b"loca" | b"glyf");
-    let font = libfont::Font::parse(&crate::woff::build(tables.iter().filter(needed).cloned().collect())?).ok()?;
+    let needed = |t: &&Table| matches!(&t.0, b"head" | b"hhea" | b"maxp" | b"cmap" | b"hmtx");
+    let mut own: Vec<Table> = tables.iter().filter(needed).cloned().collect();
+    // The lines of the glyphs are not asked for, and can have many MB.
+    let of = |name: &[u8; 4], at| tables.iter().find(|t| &t.0 == name).and_then(|t| u16_at(&t.1, at));
+    own.extend([(*b"glyf", Vec::new()), (*b"loca", vec![0; (usize::from(of(b"maxp", 4)?) + 1) * if of(b"head", 50)? == 0 { 2 } else { 4 }])]);
+    let font = libfont::Font::parse(&crate::woff::build(own)?).ok()?;
     Some(characters.map(|c| (c, font.glyph_for(c))).filter(|l| l.1 != 0).collect())
 }
 
-/// The tables of the plain font with these letters. The rest of its glyphs are empty.
-pub fn vary(mut tables: Vec<Table>, want: Want, letters: &[(u32, u16)]) -> Option<Vec<Table>> {
+/// The tables of the plain font with these letters. The rest of its glyphs are empty. If ONLY some are drawn, the others
+/// have no more than their width.
+pub fn vary(mut tables: Vec<Table>, want: Want, letters: &[(u32, u16)], only: Option<&crate::Letters>) -> Option<Vec<Table>> {
     let of = |name: &[u8; 4]| tables.iter().find(|t| &t.0 == name).map(|t| &*t.1);
     let at = place(of(b"fvar")?, of(b"avar"), want)?;
     let (gvar, glyf, loca, hmtx) = (of(b"gvar")?, of(b"glyf")?, of(b"loca")?, of(b"hmtx")?);
@@ -397,17 +425,19 @@ pub fn vary(mut tables: Vec<Table>, want: Want, letters: &[(u32, u16)]) -> Optio
     let wide = (u16_at(of(b"hhea")?, 34)? as usize).max(1);
     let more = of(b"trak").and_then(|t| track(t, want.size)).unwrap_or(0.0);
     let offset = |n: usize| if long { u32_at(loca, 4 * n) } else { Some(u16_at(loca, 2 * n)? as usize * 2) };
-    let used = used(count, |n| Some((offset(n)?, offset(n + 1)?)), glyf, letters);
-    let (mut new, mut places, mut widths) = (Vec::with_capacity(glyf.len() * 2), Vec::with_capacity(4 * count + 4), Vec::with_capacity(4 * count));
-    for n in 0..count {
-        places.extend((new.len() as u32).to_be_bytes());
+    let all = used(count, |n| Some((offset(n)?, offset(n + 1)?)), glyf, letters);
+    let drawn = only.map(|o| {
+        let some: Vec<(u32, u16)> = letters.iter().filter(|l| o.has(l.0)).copied().collect();
+        used(count, |n| Some((offset(n)?, offset(n + 1)?)), glyf, &some)
+    });
+    let one = |n: usize| -> Option<(Vec<u8>, f32, f32)> {
         let was = f32::from(u16_at(hmtx, 4 * n.min(wide - 1))?);
-        if !used[n] {
-            widths.extend([0; 4]);
-            continue;
-        }
         let b = glyf.get(offset(n)?..offset(n + 1)?)?;
-        let (bytes, grown) = if at.iter().all(|v| *v == 0.0) {
+        let plain = at.iter().all(|v| *v == 0.0);
+        if drawn.as_ref().is_some_and(|d| !d[n]) {
+            return Some((Vec::new(), was, if plain { 0.0 } else { size(b).or(b.is_empty().then_some(0)).and_then(|count| wider(gvar, n, &at, count)).unwrap_or(0.0) }));
+        }
+        let (bytes, grown) = if plain {
             (b.to_vec(), 0.0)
         } else if b.is_empty() {
             let xs = [0.0, was, 0.0, 0.0];
@@ -415,6 +445,25 @@ pub fn vary(mut tables: Vec<Table>, want: Want, letters: &[(u32, u16)]) -> Optio
         } else {
             glyph(b, was, gvar, n, &at).unwrap_or_else(|| (b.to_vec(), 0.0))
         };
+        Some((bytes, was, grown))
+    };
+    // Each glyph is made by itself, so all processors can do some of them.
+    let wanted: Vec<usize> = (0..count).filter(|n| all[*n]).collect();
+    let hands = std::thread::available_parallelism().map_or(1, usize::from).min(8).min(wanted.len().div_ceil(64)).max(1);
+    let made: Vec<Option<(Vec<u8>, f32, f32)>> = std::thread::scope(|s| {
+        let one = &one;
+        let parts: Vec<_> = wanted.chunks(wanted.len().div_ceil(hands).max(1)).map(|some| s.spawn(move || some.iter().map(|n| one(*n)).collect::<Vec<_>>())).collect();
+        parts.into_iter().map(std::thread::ScopedJoinHandle::join).collect::<Result<Vec<_>, _>>()
+    }).ok()?.into_iter().flatten().collect();
+    let (mut new, mut places, mut widths) = (Vec::new(), Vec::with_capacity(4 * count + 4), Vec::with_capacity(4 * count));
+    let mut made = made.into_iter();
+    for n in 0..count {
+        places.extend((new.len() as u32).to_be_bytes());
+        if !all[n] {
+            widths.extend([0; 4]);
+            continue;
+        }
+        let (bytes, was, grown) = made.next()??;
         let left = if bytes.is_empty() { 0 } else { i16_at(&bytes, 2)? };
         // A mark has no width, and gets none.
         let now = if was == 0.0 { 0.0 } else { (was + grown + more).max(0.0) };

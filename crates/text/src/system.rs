@@ -2,7 +2,6 @@
 //! out of it. A file can hold several fonts, and one font can hold all of its weights and sizes.
 
 use crate::kerning::tables_at;
-use crate::vary::{letters, vary, Want};
 
 /// One font of a family: its file, which one it is in there, how bold it is, and whether it leans.
 pub type Member = (&'static str, u32, u16, bool);
@@ -450,61 +449,31 @@ pub fn is_higher(number: u16) -> bool {
     HIGHER.iter().any(|f| members(f).iter().any(|m| m.0 == number))
 }
 
-/// The bytes of a font by its number, as one plain font. READ gives those of a file.
-pub fn font(number: usize, read: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
-    Some(crate::kerned(&made(number, read)?).into_owned())
+/// Where a font is: in one that holds all weights and sizes, for one of each, or by itself in a file, with how far its
+/// lines go up and down and how far they are apart, if the file is not asked for that.
+pub(crate) enum Place {
+    Made(&'static str, f32, f32),
+    Plain(&'static str, u32, [Option<f32>; 3]),
 }
-fn made(number: usize, read: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
-    let open = |file: &str| FOLDERS.iter().find_map(|d| read(&format!("{d}{file}")));
+pub(crate) fn place(number: usize) -> Option<Place> {
     if let Some(n) = number.checked_sub(PLAIN) {
         let (_, file, _) = VARIABLE.get(n / WEIGHTS / SIZES)?;
-        let bytes = open(file)?;
-        let step = n % SIZES;
-        let all = alone(&bytes, 0, |_| true)?;
-        let all = match step {
-            0 => all,
-            _ => {
-                let size = if step <= QUARTERS { 6.0 + (step - 1) as f32 / 4.0 } else { f32::from(LARGE[step - 1 - QUARTERS]) };
-                // These fonts have thousands of signs beside their letters.
-                let usual = (0x20..0x0700).chain(0x10a0..0x1100).chain(0x1c90..0x1cc0).chain(0x1e00..0x2c00).chain(0x2d00..0x2d30).chain(0xfb00..0xfb50);
-                let letters = letters(&all, usual)?;
-                vary(all, Want { weight: (n / SIZES % WEIGHTS + 1) as f32 * 100.0, size }, &letters)?
-            }
-        };
-        return crate::woff::build(all.into_iter().filter(|t| kept(&t.0)).collect());
+        return Some(match n % SIZES {
+            0 => Place::Plain(file, 0, [None; 3]),
+            step => Place::Made(file, (n / SIZES % WEIGHTS + 1) as f32 * 100.0, if step <= QUARTERS { 6.0 + (step - 1) as f32 / 4.0 } else { f32::from(LARGE[step - 1 - QUARTERS]) }),
+        });
     }
     let mut first = 0;
     for (name, all) in FAMILIES {
         if let Some(m) = all.get(number - first) {
-            let mut tables = alone(&open(m.0)?, m.1, kept)?;
-            if let Some((_, up, down)) = LINES.iter().find(|l| l.0 == *name) {
-                lines(&mut tables, [Some(*up), Some(*down), Some(0.0)])?;
-            }
-            if tables.iter().any(|t| &t.0 == b"MATH") {
-                tables = with_signs(tables)?;
-            }
-            return crate::woff::build(tables);
+            let own = LINES.iter().find(|l| l.0 == *name).map_or([None; 3], |(_, up, down)| [Some(*up), Some(*down), Some(0.0)]);
+            return Some(Place::Plain(m.0, m.1, own));
         }
         first += all.len();
     }
     None
 }
-/// A font for formulas whose larger signs have characters of their own.
-fn with_signs(mut tables: Vec<crate::woff::Table>) -> Option<Vec<crate::woff::Table>> {
-    if tables.iter().any(|t| &t.0 == b"CFF ") {
-        tables = crate::cff::convert(tables)?;
-    }
-    let signs = of_tables(&tables)?.signs();
-    let mut all = letters(&tables, 0x20..0x3_0000)?;
-    all.extend(signs);
-    tables.iter_mut().filter(|t| &t.0 == b"cmap").for_each(|t| t.1 = crate::vary::cmap(&all));
-    Some(tables)
-}
-/// What a font says of formulas.
-pub(crate) fn formula(bytes: &[u8]) -> Option<crate::Formula> {
-    of_tables(&alone(bytes, 0, |t| matches!(t, b"MATH" | b"head" | b"maxp"))?)
-}
-fn of_tables(tables: &[crate::woff::Table]) -> Option<crate::Formula> {
+pub(crate) fn of_tables(tables: &[crate::woff::Table]) -> Option<crate::Formula> {
     let of = |name: &[u8; 4]| tables.iter().find(|t| &t.0 == name).map(|t| &t.1[..]);
     let number = |b: &[u8], at: usize| Some(u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?));
     crate::Formula::read(of(b"MATH")?, number(of(b"head")?, 18)?, number(of(b"maxp")?, 4)?)

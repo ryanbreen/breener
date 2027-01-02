@@ -646,7 +646,7 @@ impl<'a> Drawing<'a> {
     fn glyphs(&self, fonts: &Fonts, text: &str, look: &Look, (mut x, y): (f32, f32), out: &mut Path) -> f32 {
         let spec = Spec::of(&look.style);
         for c in text.chars() {
-            let Some(font) = fonts.face(&spec, c).and_then(|f| fonts.font(f.number)) else { continue };
+            let Some(font) = fonts.face(&spec, c).and_then(|f| fonts.drawn(f.number, text)) else { continue };
             x = glyph(&font, c, look.style.font_size, (x, y), out);
         }
         x
@@ -657,7 +657,7 @@ impl<'a> Drawing<'a> {
 #[allow(clippy::too_many_arguments)]
 pub fn words(fonts: &Fonts, font: u16, text: &str, (size, spacing): (f32, f32), (slant, bold): (bool, bool), color: Rgba, m: Matrix, (w, h): (u32, u32)) -> Image {
     let mut path = Path::default();
-    if let Some(font) = fonts.font(font) {
+    if let Some(font) = fonts.drawn(font, text) {
         let mut x = 0.0;
         for c in text.chars() {
             x = glyph(&font, c, size, (x, 0.0), &mut path) + spacing;

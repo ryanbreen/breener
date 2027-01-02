@@ -222,7 +222,7 @@ fn show(text: Vec<u8>, kind: &str) -> usize {
         let Some(line) = &to else { return };
         match m {
             FromPage::Fetch { id, .. } if id > 0 => drop(line.send(ToPage::End { id, error: Some("nothing".into()) })),
-            FromPage::Font { number, part } => drop(line.send(ToPage::Font { number, bytes: crate::reftest::font(number).filter(|_| part.is_none()) })),
+            FromPage::Font { number, much } => drop(line.send(ToPage::Font { number, bytes: crate::reftest::font(number, &much) })),
             FromPage::Scene { scene } if scene.done => {
                 own.set(scene.items.len());
                 to = None;

@@ -3,7 +3,7 @@
 use crate::vary::{letters, vary, Want};
 use crate::woff::{build, Table};
 use crate::system::Like;
-use crate::{color, kerned, system};
+use crate::{color, kerned, system, Letters};
 use breener_css::style::{Family, Script};
 use breener_css::{FontFace, NamedForms, Style};
 use libfont::Font;
@@ -98,8 +98,18 @@ fn adjust(tables: &mut [Table], face: &FontFace) -> Option<()> {
     Some(())
 }
 
-/// Gives a font by its number, or so many bytes of it from some place on.
-type Load = Box<dyn Fn(usize, Option<(u32, u32)>) -> Option<Vec<u8>>>;
+/// What is asked of a font of the system.
+pub enum Ask<'a> {
+    /// What it takes to measure a text.
+    Measure,
+    /// The same with the lines of these letters, and maybe of more.
+    Letters(&'a str),
+    All,
+    /// So many bytes of its file from some place on.
+    Part(u32, u32),
+}
+/// Gives a font by its number.
+type Load = Box<dyn Fn(usize, Ask) -> Option<Vec<u8>>>;
 /// The weight asked for, and what the page sets on the axis itself.
 type Weight = (u16, Option<u16>);
 type ChainKey = (Vec<String>, Weight, bool, Script);
@@ -107,6 +117,8 @@ pub struct Fonts {
     load: Load,
     /// The fonts that were asked for, by number. Those that the page brought come behind those of the system.
     known: RefCell<HashMap<u16, Option<Rc<Font>>>>,
+    /// Those of the system of which the lines are known too, and of which letters.
+    drawn: RefCell<HashMap<u16, (Letters, Option<Rc<Font>>)>>,
     color: OnceCell<Option<color::Color>>,
     web: RefCell<Vec<Web>>,
     /// Those that were made from one of a page with axes: from which, for which weight, and for which size in quarters of
@@ -137,6 +149,7 @@ impl Fonts {
         Self {
             load,
             known: RefCell::default(),
+            drawn: RefCell::default(),
             color: OnceCell::new(),
             web: RefCell::default(),
             made: RefCell::default(),
@@ -166,7 +179,7 @@ impl Fonts {
     pub fn add(&self, face: &FontFace, rule: usize, bytes: &[u8]) -> Option<()> {
         let mut tables = system::alone(bytes, 0, |t| system::kept(t) || matches!(t, b"fvar" | b"avar" | b"gvar" | b"GSUB"))?;
         if tables.iter().any(|t| &t.0 == b"CFF ") {
-            tables = crate::cff::convert(tables)?;
+            tables = crate::cff::convert(tables, |_| true)?;
         }
         adjust(&mut tables, face)?;
         let had: Vec<[u8; 4]> = tables.iter().map(|t| t.0).collect();
@@ -236,7 +249,7 @@ impl Fonts {
         }
         let full = self.made.borrow().len() >= MOST_MADE;
         let want = Want { weight: weight.into(), size: f32::from(quarter) / 4.0 };
-        let number = if full { None } else { vary(tables.clone(), want, letters).and_then(|t| self.keep(t)) }.unwrap_or(web);
+        let number = if full { None } else { vary(tables.clone(), want, letters, None).and_then(|t| self.keep(t)) }.unwrap_or(web);
         let forms = self.forms.borrow().get(&web).cloned();
         if let Some(f) = forms {
             self.forms.borrow_mut().insert(number, f);
@@ -261,15 +274,30 @@ impl Fonts {
 
     /// The bytes of a font of the system, for a page that names one as its own.
     pub fn bytes(&self, number: u16) -> Option<Vec<u8>> {
-        (self.load)(number.into(), None)
+        (self.load)(number.into(), Ask::All)
     }
+    /// A font to measure with. One of the system has no lines of its letters.
     pub fn font(&self, number: u16) -> Option<Rc<Font>> {
         if let Some(f) = self.known.borrow().get(&number) {
             return f.clone();
         }
-        let font = (self.load)(number.into(), None).and_then(|b| Font::parse(&kerned(&b)).ok()).map(Rc::new);
+        let font = (self.load)(number.into(), Ask::Measure).and_then(|b| Font::parse(&b).ok()).map(Rc::new);
         self.known.borrow_mut().insert(number, font.clone());
         font
+    }
+    /// The same font with the lines of the letters of a text.
+    pub fn drawn(&self, number: u16, text: &str) -> Option<Rc<Font>> {
+        if usize::from(number) >= system::COUNT {
+            return self.font(number);
+        }
+        let mut all = self.drawn.borrow_mut();
+        let (known, font) = all.entry(number).or_default();
+        if font.is_none() || text.chars().any(|c| !known.has(c as u32)) {
+            known.join(&Letters::usual());
+            known.join(&text.chars().collect());
+            *font = (self.load)(number.into(), Ask::Letters(&known.iter().collect::<String>())).and_then(|b| Font::parse(&b).ok()).map(Rc::new);
+        }
+        font.clone()
     }
 
     /// The member of a family that is nearest to what is asked, with the rest made by hand.
@@ -355,7 +383,7 @@ impl Fonts {
     }
 
     fn colored(&self) -> Option<&color::Color> {
-        self.color.get_or_init(|| color::Color::open(&|from, len| (self.load)(COLOR.into(), Some((from, len))))).as_ref()
+        self.color.get_or_init(|| color::Color::open(&|from, len| (self.load)(COLOR.into(), Ask::Part(from, len)))).as_ref()
     }
     pub fn has_picture(&self, c: char) -> bool {
         self.colored().is_some_and(|f| f.has(c))
@@ -366,7 +394,7 @@ impl Fonts {
     }
     /// The picture of a character that no letter can show, as a file.
     pub fn picture(&self, c: char) -> Option<Rc<[u8]>> {
-        self.colored()?.picture(c, &|from, len| (self.load)(COLOR.into(), Some((from, len))))
+        self.colored()?.picture(c, &|from, len| (self.load)(COLOR.into(), Ask::Part(from, len)))
     }
 
     fn has(&self, face: Face, c: char, size: f32) -> bool {
@@ -378,7 +406,7 @@ impl Fonts {
         if let Some(f) = self.formulas.borrow().get(&face.number) {
             return f.clone();
         }
-        let f = Rc::new((self.load)(face.number.into(), None).and_then(|b| system::formula(&b)).unwrap_or_default());
+        let f = Rc::new((self.load)(face.number.into(), Ask::Measure).and_then(|b| crate::made::formula(&b)).unwrap_or_default());
         self.formulas.borrow_mut().insert(face.number, f.clone());
         f
     }
@@ -427,7 +455,7 @@ impl Fonts {
 
     /// The widths of characters that stand side by side in one font, each with the kerning before it, in CSS pixels.
     pub fn widths(&self, face: Face, size: f32, text: impl Iterator<Item = char>, mut each: impl FnMut(f32)) {
-        if let Some(f) = self.colored().filter(|_| face.number == COLOR) {
+        if let Some(f) = (face.number == COLOR).then(|| self.colored()).flatten() {
             return text.for_each(|c| each(if f.has(c) { f.advance * color::Color::drawn(size) } else { 0.0 }));
         }
         let (Some(font), Some(size26)) = (self.font(face.number), self.size26(size)) else {
@@ -467,7 +495,7 @@ impl Fonts {
     /// middle over or under the ink of their letter, and over each other.
     pub fn pinned(&self, face: Face, size: f32, spacing: f32, text: &str) -> Vec<Pinned> {
         let mut out = Vec::new();
-        let Some(font) = self.font(face.number).filter(|_| text.chars().any(crate::is_loose)) else { return out };
+        let Some(font) = text.chars().any(crate::is_loose).then(|| self.drawn(face.number, text)).flatten() else { return out };
         let mut wide = Vec::new();
         self.widths(face, size, text.chars(), |w| wide.push(w));
         let px = size / f32::from(font.units_per_em().max(1));
@@ -511,7 +539,7 @@ impl Fonts {
         if let Some(m) = self.metrics.borrow().get(&key) {
             return *m;
         }
-        let picture = self.colored().filter(|_| face.number == COLOR).map(|f| {
+        let picture = (face.number == COLOR).then(|| self.colored()).flatten().map(|f| {
             let size = color::Color::drawn(size);
             Metrics { ascent: (f.tall.0 * size).round(), descent: (f.tall.1 * size).round(), gap: 0.0, x: size / 2.0 }
         });

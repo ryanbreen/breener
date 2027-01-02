@@ -1,12 +1,13 @@
 //! Lengths, colors, and what is computed from them (CSS Values 4 and CSS Color 4).
 
 use crate::syntax::{commas, function, split, trim, words, Token};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 /// What lengths are measured by.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Context {
     /// The size of the element's own font, or of its parent's while that size itself is read.
     pub em: f32,
@@ -19,10 +20,18 @@ pub struct Context {
     /// The container around, or the window where there is none.
     pub near: (f32, f32),
     pub dark: bool,
+    /// Whether a length asked for one of the three that only the font itself knows.
+    pub asked: Cell<bool>,
+}
+impl Context {
+    fn of_font(&self, n: f32) -> f32 {
+        self.asked.set(true);
+        n
+    }
 }
 impl Default for Context {
     fn default() -> Self {
-        Self { em: 16.0, rem: 16.0, ex: 0.5, ch: 0.5, line: 19.2, viewport: (1000.0, 800.0), near: (1000.0, 800.0), dark: false }
+        Self { em: 16.0, rem: 16.0, ex: 0.5, ch: 0.5, line: 19.2, viewport: (1000.0, 800.0), near: (1000.0, 800.0), dark: false, asked: Cell::new(false) }
     }
 }
 
@@ -125,11 +134,11 @@ fn unit(n: f32, unit: &str, c: &Context) -> Option<Math> {
         "px" => 1.0,
         "em" => c.em,
         "rem" => c.rem,
-        "ex" | "rex" => c.ex * c.em,
-        "ch" | "rch" => c.ch * c.em,
+        "ex" | "rex" => c.of_font(c.ex) * c.em,
+        "ch" | "rch" => c.of_font(c.ch) * c.em,
         "cap" | "rcap" => 0.7 * c.em,
         "ic" | "ric" => c.em,
-        "lh" | "rlh" => c.line,
+        "lh" | "rlh" => c.of_font(c.line),
         "vw" | "svw" | "lvw" | "dvw" | "vi" | "svi" | "lvi" | "dvi" => w,
         "cqw" | "cqi" => near_w,
         "vh" | "svh" | "lvh" | "dvh" | "vb" | "svb" | "lvb" | "dvb" => h,

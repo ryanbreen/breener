@@ -8,8 +8,6 @@ use crate::account::Hold;
 use crate::child::{self, File, Heard, Inbox, News, Process};
 use crate::draw::Brush;
 use breener_net::{may, FromNet, Mode, Space, ToNet, Who, LONGEST};
-use breener_page::PICTURES;
-use breener_text::COLOR;
 use breener_page::scene::{FromPage, Item, Scene, ToPage, View, Want};
 use breener_url::Url;
 use breener_wire::Bytes;
@@ -157,9 +155,6 @@ const REQUESTS: usize = 4096;
 const ADDRESS: usize = 1 << 16;
 /// How many bytes may come for one page.
 const FOR_ONE: usize = 4 * LONGEST;
-/// The largest font of the system that a page gets as a whole, and how many bytes of them the window keeps at hand.
-pub const FONT: usize = 64 << 20;
-const FONTS: usize = 96 << 20;
 /// How long the window listens before it looks at hands and eyes again.
 const LISTENS: Duration = Duration::from_millis(12);
 
@@ -180,7 +175,6 @@ pub struct Browser {
     last_ask: u32,
     /// Which load a request of the network belongs to.
     asked: HashMap<u32, u64>,
-    fonts: HashMap<u16, Option<Rc<Vec<u8>>>>,
     /// A process that waits for the next page, so that it need not start then.
     spare: Option<(u64, Process<ToPage>)>,
     pub closed: Vec<Entry>,
@@ -206,7 +200,6 @@ impl Browser {
             last: 0,
             last_ask: 0,
             asked: HashMap::new(),
-            fonts: HashMap::new(),
             spare: None,
             closed: Vec::new(),
             told: Vec::new(),
@@ -717,34 +710,14 @@ impl Browser {
                 }
                 return shown;
             }
-            Heard::Scene(scene, hold) => return self.hear_scene(at, next, *scene, hold),
+            Heard::Scene(scene, types, hold) => {
+                brush.types = types;
+                return self.hear_scene(at, next, *scene, hold);
+            }
         };
         match m {
             FromPage::Fetch { id, url, what } => {
                 self.fetch(at, next, id, &url, &what);
-                false
-            }
-            FromPage::Font { number, part: Some((from, len)) } => {
-                let bytes = Some(PICTURES).filter(|p| number == COLOR && !p.is_empty()).and_then(|p| part(p, from, len));
-                if let Some(load) = self.tabs[at].load(next) {
-                    load.say(ToPage::Font { number, bytes: bytes.map(Bytes) });
-                }
-                false
-            }
-            FromPage::Font { number, part: None } => {
-                let there = self.fonts.get(&number).cloned();
-                let bytes = there.unwrap_or_else(|| {
-                    let new = crate::draw::bytes(number).map(Rc::new);
-                    let size = |f: &Option<Rc<Vec<u8>>>| f.as_ref().map_or(0, |b| b.len());
-                    if self.fonts.values().map(size).sum::<usize>() + size(&new) > FONTS {
-                        self.fonts.clear();
-                    }
-                    self.fonts.insert(number, new.clone());
-                    new
-                });
-                if let Some(load) = self.tabs[at].load(next) {
-                    load.say(ToPage::Font { number, bytes: bytes.map(|b| Bytes(b.to_vec())) });
-                }
                 false
             }
             FromPage::Title { text } => {
@@ -777,7 +750,7 @@ impl Browser {
                 false
             }
             // They came as something else.
-            FromPage::Scene { .. } | FromPage::Picture { .. } | FromPage::OwnFont { .. } => false,
+            FromPage::Scene { .. } | FromPage::Picture { .. } | FromPage::OwnFont { .. } | FromPage::Font { .. } => false,
         }
     }
     fn hear_scene(&mut self, at: usize, next: bool, scene: Scene, hold: Hold) -> bool {
@@ -865,14 +838,4 @@ fn kind_of(path: &str) -> &'static str {
         "svg" => "image/svg+xml",
         _ => "text/plain",
     }
-}
-
-/// Some bytes of a file of fonts.
-fn part(path: &str, from: u32, len: u32) -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    file.seek(SeekFrom::Start(from.into())).ok()?;
-    let mut out = vec![0; len.min(1 << 22) as usize];
-    file.read_exact(&mut out).ok()?;
-    Some(out)
 }

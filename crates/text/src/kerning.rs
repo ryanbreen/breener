@@ -3,9 +3,15 @@
 
 use libfont::Font;
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// The bytes of a font with its kerning in the old table, or as they were when it has none to add.
 pub fn kerned(bytes: &[u8]) -> Cow<'_, [u8]> {
+    kerned_for(bytes, None)
+}
+/// The same for a font with which only some letters are drawn.
+pub(crate) fn kerned_for<'a>(bytes: &'a [u8], only: Option<&crate::Letters>) -> Cow<'a, [u8]> {
     let more = || {
         let known = tables(bytes)?;
         let old = known.iter().find(|t| &t.0 == b"kern").and_then(|t| bytes.get(t.1..t.1.checked_add(4)?));
@@ -14,7 +20,7 @@ pub fn kerned(bytes: &[u8]) -> Cow<'_, [u8]> {
         }
         // A table in the form of Apple is none for libfont, but may keep it from taking the font.
         let plain = with_table(bytes, &table(&[]))?;
-        let pairs = pairs(bytes, &Font::parse(&plain).ok()?).filter(|p| !p.is_empty()).or_else(|| of_apple(bytes))?;
+        let pairs = pairs(bytes, &Font::parse(&plain).ok()?, only).filter(|p| !p.is_empty()).or_else(|| of_apple(bytes))?;
         with_table(bytes, &table(&pairs)).filter(|b| Font::parse(b).is_ok())
     };
     more().map_or(Cow::Borrowed(bytes), Cow::Owned)
@@ -150,11 +156,11 @@ fn lookups(b: &[u8]) -> Option<Vec<usize>> {
 }
 
 /// How much closer the second glyph comes, for each pair of known letters. None when the font has nothing to say.
-fn pairs(bytes: &[u8], font: &Font) -> Option<Vec<(u16, u16, i16)>> {
+fn pairs(bytes: &[u8], font: &Font, only: Option<&crate::Letters>) -> Option<Vec<(u16, u16, i16)>> {
     let (_, at, len) = tables(bytes)?.into_iter().find(|t| &t.0 == b"GPOS")?;
     let b = bytes.get(at..at.checked_add(len)?)?;
     let more = More::open(bytes);
-    let mut glyphs: Vec<u16> = letters().map(|c| font.glyph_for(c)).filter(|g| *g != 0).collect();
+    let mut glyphs: Vec<u16> = letters().filter(|c| only.is_none_or(|o| o.has(*c))).map(|c| font.glyph_for(c)).filter(|g| *g != 0).collect();
     glyphs.sort_unstable();
     glyphs.dedup();
     let mut all = vec![0i32; glyphs.len() * glyphs.len()];
@@ -177,16 +183,17 @@ fn pairs(bytes: &[u8], font: &Font) -> Option<Vec<(u16, u16, i16)>> {
         }
         for (row, &first) in glyphs.iter().enumerate() {
             let row = row * glyphs.len();
-            let mut known = vec![false; glyphs.len()];
-            for p in &parts {
+            let (mut known, mut open) = (vec![false; glyphs.len()], glyphs.len());
+            for p in &mut parts {
                 left = left.saturating_sub(16);
-                if left == 0 {
+                if left == 0 || open == 0 {
                     break;
                 }
                 if let Some(at) = covered(b, p.cover, first) {
                     left = left.saturating_sub(p.size(b, at));
                     p.values(b, more.as_ref(), first, at, &glyphs, |n, v| {
                         if !std::mem::replace(&mut known[n], true) {
+                            open -= 1;
                             all[row + n] += i32::from(v);
                         }
                     });
@@ -253,6 +260,8 @@ struct Part {
     change: Option<usize>,
     /// The classes of the letters as second glyphs, for a part by classes.
     classes: Vec<usize>,
+    /// What was read of it for a class of the first glyph: a number for each class of the second, up to one that is missing.
+    rows: HashMap<usize, Rc<[i16]>>,
 }
 impl Part {
     fn new(b: &[u8], at: usize, glyphs: &[u16]) -> Option<Self> {
@@ -266,7 +275,7 @@ impl Part {
             false => Vec::new(),
         };
         let record = 2 * (one.count_ones() + two.count_ones()) as usize + if by_class { 0 } else { 2 };
-        Some(Self { at, cover: at + u16_at(b, at + 2)? as usize, by_class, record, skip: 2 * (one & 3).count_ones() as usize, change: (one & 0x40 != 0).then(|| 2 * (one & 0x3f).count_ones() as usize), classes })
+        Some(Self { at, cover: at + u16_at(b, at + 2)? as usize, by_class, record, skip: 2 * (one & 3).count_ones() as usize, change: (one & 0x40 != 0).then(|| 2 * (one & 0x3f).count_ones() as usize), classes, rows: HashMap::new() })
     }
     /// How many numbers `values` looks at.
     fn size(&self, b: &[u8], covered: usize) -> usize {
@@ -276,7 +285,7 @@ impl Part {
         u16_at(b, self.at + 10 + 2 * covered).and_then(|s| u16_at(b, self.at + s as usize)).unwrap_or(0) as usize
     }
     /// What it says of this glyph, which stands at this place of its coverage, with each of these after it, by their numbers.
-    fn values(&self, b: &[u8], more: Option<&More>, first: u16, covered: usize, glyphs: &[u16], mut each: impl FnMut(usize, i16)) -> Option<()> {
+    fn values(&mut self, b: &[u8], more: Option<&More>, first: u16, covered: usize, glyphs: &[u16], mut each: impl FnMut(usize, i16)) -> Option<()> {
         let number = |at: usize, from: usize| {
             let v = u16_at(b, at + self.skip)? as i16;
             let change = || {
@@ -288,10 +297,26 @@ impl Part {
         if self.by_class {
             let (ones, twos) = (u16_at(b, self.at + 12)? as usize, u16_at(b, self.at + 14)? as usize);
             let one = class(b, self.at + u16_at(b, self.at + 8)? as usize, first);
-            let row = self.at + 16 + one * twos * self.record;
-            for (n, two) in self.classes.iter().enumerate().filter(|c| one < ones && *c.1 < twos) {
-                each(n, number(row + two * self.record, self.at)?);
+            if one >= ones {
+                return Some(());
             }
+            if twos > 4 * self.classes.len() {
+                let row = self.at + 16 + one * twos * self.record;
+                for (n, two) in self.classes.iter().enumerate().filter(|c| *c.1 < twos) {
+                    each(n, number(row + two * self.record, self.at)?);
+                }
+                return Some(());
+            }
+            // Hundreds of letters share some tens of classes.
+            let known = self.rows.get(&one).cloned();
+            let row = known.unwrap_or_else(|| {
+                let row = self.at + 16 + one * twos * self.record;
+                (0..twos).map_while(|two| number(row + two * self.record, self.at)).collect()
+            });
+            for (n, two) in self.classes.iter().enumerate().filter(|c| *c.1 < twos) {
+                each(n, *row.get(*two)?);
+            }
+            self.rows.insert(one, row);
         } else {
             let set = self.at + u16_at(b, self.at + 10 + 2 * covered)? as usize;
             for n in 0..u16_at(b, set)? as usize {
@@ -361,19 +386,21 @@ mod tests {
     fn pairs_by_glyph_and_by_class() {
         // By glyph: 5 and 9 are 40 closer.
         let b = words(&[1, 12, 4, 0, 1, 18, 1, 1, 5, 1, 9, (-40i16) as u16]);
-        let p = Part::new(&b, 0, &[5, 9]).unwrap();
+        let mut p = Part::new(&b, 0, &[5, 9]).unwrap();
         // The coverage stands at byte 12, and the set at 18.
         assert_eq!((covered(&b, p.cover, 5), covered(&b, p.cover, 9)), (Some(0), None));
-        let all = |b: &[u8], p: &Part| {
+        let all = |b: &[u8], p: &mut Part| {
             let mut out = Vec::new();
             p.values(b, None, 5, 0, &[5, 9], |n, v| out.push((n, v)));
             out
         };
-        assert_eq!(all(&b, &p), [(1, -40)]);
+        assert_eq!(all(&b, &mut p), [(1, -40)]);
         // By class: 5 is of class 1, and 9 of class 1 among those that come second.
         let b = words(&[2, 24, 4, 0, 30, 38, 2, 2, 0, 0, 0, (-7i16) as u16, 1, 1, 5, 1, 5, 1, 1, 1, 9, 1, 1]);
-        let p = Part::new(&b, 0, &[5, 9]).unwrap();
-        assert_eq!(all(&b, &p), [(0, 0), (1, -7)]);
+        let mut p = Part::new(&b, 0, &[5, 9]).unwrap();
+        assert_eq!(all(&b, &mut p), [(0, 0), (1, -7)]);
+        // What was read once says the same.
+        assert_eq!(all(&b, &mut p), [(0, 0), (1, -7)]);
     }
 
     #[test]

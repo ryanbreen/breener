@@ -73,7 +73,7 @@ pub type Table = ([u8; 4], Vec<u8>);
 
 pub(crate) fn build(mut tables: Vec<Table>) -> Option<Vec<u8>> {
     if tables.iter().any(|t| &t.0 == b"CFF ") {
-        tables = crate::cff::convert(tables)?;
+        tables = crate::cff::convert(tables, |_| true)?;
     }
     tables.sort_by_key(|t| t.0);
     let count = u16::try_from(tables.len()).ok().filter(|n| (1..1000).contains(n))?;

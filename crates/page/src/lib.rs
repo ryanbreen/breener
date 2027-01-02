@@ -9,7 +9,7 @@ pub const PICTURE: usize = 96 << 20;
 /// How much memory the list of a page can take in the window. What is more is left out at its end.
 pub(crate) const LIST: usize = 96 << 20;
 
-pub use breener_text::{font, PICTURES};
+pub use breener_text::{font, Letters, Much, COLOR, COUNT as SYSTEM, PICTURES};
 mod after;
 mod gallery;
 mod press;
@@ -23,7 +23,7 @@ use breener_dom::{a, Document, Kind, NodeId, Quirks};
 use breener_html::encoding::{Decoder, Encoding};
 use breener_html::Parser;
 use breener_layout::{build, Frag, Layout, Source, Tree};
-use breener_text::{unpack, Fonts};
+use breener_text::{unpack, Ask, Fonts};
 use breener_url::Url;
 use gallery::Pictures;
 use paint::Gallery;
@@ -50,8 +50,14 @@ impl Line {
         (self.to)(m);
         self.saying += start.elapsed();
     }
-    fn font(&mut self, number: u16, part: Option<(u32, u32)>) -> Option<Vec<u8>> {
-        (self.to)(FromPage::Font { number, part });
+    fn font(&mut self, number: u16, ask: Ask) -> Option<Vec<u8>> {
+        let much = match ask {
+            Ask::Measure => scene::Much::Measure,
+            Ask::Letters(text) => scene::Much::Letters { text: text.into() },
+            Ask::All => scene::Much::All,
+            Ask::Part(from, len) => scene::Much::Part { from, len },
+        };
+        (self.to)(FromPage::Font { number, much });
         loop {
             match self.from.recv().ok()? {
                 ToPage::Font { number: n, bytes } if n == number => return bytes.map(|b| b.0),
@@ -125,7 +131,7 @@ const PATIENCE: Duration = Duration::from_secs(4);
 pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
     let line = Rc::new(RefCell::new(Line { from, to, held: VecDeque::new(), saying: Duration::ZERO }));
     let other = line.clone();
-    let fonts = Fonts::new(1.0, Box::new(move |n, part| other.borrow_mut().font(u16::try_from(n).ok()?, part)));
+    let fonts = Fonts::new(1.0, Box::new(move |n, ask| other.borrow_mut().font(u16::try_from(n).ok()?, ask)));
     let blank = Url::parse("about:blank").unwrap_or_else(|| unreachable!("this is an address"));
     let mut p = Page {
         line,

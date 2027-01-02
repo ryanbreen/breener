@@ -5,7 +5,7 @@
 use crate::damage::{self, Chance};
 use breener::browser::Options;
 use breener::script::Play;
-use breener_page::scene::{FromPage, Item, Layer, Scene, Text, ToPage, Want};
+use breener_page::scene::{Much, FromPage, Item, Layer, Scene, Text, ToPage, Want};
 use breener_wire::{pack, receive, Bytes};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -778,7 +778,7 @@ fn speak(kind: &str, seed: u64) {
         },
         "fonts" => loop {
             for number in 0..200 {
-                say(&pack(&FromPage::Font { number, part: None }));
+                say(&pack(&FromPage::Font { number, much: Much::All }));
             }
         },
         "font" => {
@@ -898,10 +898,14 @@ fn message(c: &mut Chance) -> FromPage {
             let url = c.one(&["http://a.invalid/", "file:///etc/hosts", "file:///dev/zero", "http://127.0.0.1:9/", "nonsense", "", "https://[::1]:1/", "http://hostile.invalid/"]);
             FromPage::Fetch { id: c.below(5) as u32, url: url.into(), what: if c.is(50) { Want::Document } else { Want::Picture } }
         }
-        15 => FromPage::Font { number: c.next() as u16 % 300, part: c.is(70).then(|| (c.next() as u32, c.next() as u32)) },
+        15 => FromPage::Font { number: c.next() as u16 % 300, much: match c.below(4) {
+            0 => Much::Measure,
+            1 => Much::Letters { text: c.one(damage::WORDS).into() },
+            _ => Much::Part { from: c.next() as u32, len: c.next() as u32 },
+        } },
         16 => FromPage::OwnFont { number: 60_000 + c.below(9) as u16, bytes: Bytes((0..c.below(400)).map(|_| c.next() as u8).collect()) },
         17 => FromPage::Times { parts: [c.next() as u32; 4] },
-        18 => FromPage::Font { number: 65_535, part: None },
+        18 => FromPage::Font { number: 65_535, much: Much::Measure },
         _ => FromPage::Forget { id: c.next() as u32 },
     }
 }

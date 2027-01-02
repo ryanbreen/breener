@@ -4,10 +4,10 @@
 //! made ready by the thread that reads it, and is counted in the page's account before it is there.
 
 use crate::account::{Account, Gate, Hold, Ticket, MOST};
-use crate::{draw, shelf};
+use crate::{draw, shelf, types};
 use breener_net::{FromNet, ToNet};
 use breener_page::scene::{FromPage, Scene, ToPage};
-use breener_wire::{body, length, receive, send, Wire};
+use breener_wire::{body, length, receive, send, Bytes, Wire};
 use libgfx::ttf_font::Font;
 use libimg::Decoded;
 use std::collections::VecDeque;
@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 /// What a page said, ready for the window.
 pub enum Heard {
     Say(FromPage),
-    Scene(Box<Scene>, Hold),
+    /// With the fonts of the system ready for it, and when they were.
+    Scene(Box<Scene>, u64, Hold),
     Picture(u32, Option<Decoded<'static>>, Hold),
     Font(u16, Option<Font>, Hold),
 }
@@ -87,6 +88,9 @@ struct Out<T>(T, Option<Hold>, Option<Box<dyn Send>>);
 /// A process and the way to it. It ends with this value.
 pub struct Process<T> {
     child: Option<Child>,
+    way: Arc<Way<T>>,
+}
+struct Way<T> {
     to: Sender<Out<T>>,
     account: Account,
     inbox: Inbox,
@@ -97,17 +101,17 @@ impl<T> Process<T> {
         self.child.as_ref().map_or(0, Child::id)
     }
     pub fn account(&self) -> &Account {
-        &self.account
+        &self.way.account
     }
 }
 impl Process<ToNet> {
     pub fn say(&self, m: ToNet) {
         // One that is gone says so by itself.
-        let _ = self.to.send(Out(m, None, None));
+        let _ = self.way.to.send(Out(m, None, None));
     }
     /// What tells the network that so many bytes of an answer arrived, when it goes away.
     pub fn receipt(&self, id: u32, bytes: usize) -> Box<dyn Send> {
-        Box::new(Receipt(self.to.clone(), id, bytes as u32))
+        Box::new(Receipt(self.way.to.clone(), id, bytes as u32))
     }
 }
 struct Receipt(Sender<Out<ToNet>>, u32, u32);
@@ -120,9 +124,14 @@ impl Process<ToPage> {
     pub fn say(&self, m: ToPage) {
         self.hand(m, None);
     }
-    /// Say something, and let RECEIPT go as soon as the page has it. A page that reads nothing and asks for more and
-    /// more ends here.
+    /// Say something, and let RECEIPT go as soon as the page has it.
     pub fn hand(&self, m: ToPage, receipt: Option<Box<dyn Send>>) {
+        self.way.hand(m, receipt);
+    }
+}
+impl Way<ToPage> {
+    /// A page that reads nothing and asks for more and more ends here.
+    fn hand(&self, m: ToPage, receipt: Option<Box<dyn Send>>) {
         let size = 64 + match &m {
             ToPage::Body { part, .. } => part.0.len(),
             ToPage::Font { bytes: Some(b), .. } => b.0.len(),
@@ -173,11 +182,20 @@ pub fn talk(number: u64, inbox: &Inbox, child: Option<Child>, to: impl Write + S
     let (tell, told) = channel();
     std::thread::spawn(move || write(told, to));
     let (account, own) = (Account::default(), inbox.clone());
-    let process = Process { child, to: tell, account: account.clone(), inbox: inbox.clone(), number };
+    let way = Arc::new(Way { to: tell, account: account.clone(), inbox: inbox.clone(), number });
+    // The way ends with the process, and not with whoever listens to it.
+    let back = Arc::downgrade(&way);
     std::thread::spawn(move || {
         let door = Gate::new(AT_THE_DOOR);
         let why = loop {
             match hear(&mut from, &account) {
+                // The page waits for this, and the window need not know.
+                Ok(Some(Heard::Say(FromPage::Font { number, much }))) => {
+                    let bytes = types::answer(number, &much).map(Bytes);
+                    if let Some(way) = back.upgrade() {
+                        way.hand(ToPage::Font { number, bytes }, None);
+                    }
+                }
                 Ok(Some(m)) => {
                     let ticket = door.enter(1);
                     own.put(News::Page(number, m, ticket));
@@ -188,7 +206,7 @@ pub fn talk(number: u64, inbox: &Inbox, child: Option<Child>, to: impl Write + S
         };
         own.put(News::PageGone(number, why));
     });
-    process
+    Process { child, way }
 }
 /// How many messages of one page wait for the window. The page waits then before it can say more.
 const AT_THE_DOOR: usize = 64;
@@ -230,7 +248,10 @@ fn hear(from: &mut impl Read, account: &Account) -> Result<Option<Heard>, &'stat
             Heard::Picture(id, image, hold)
         }
         FromPage::OwnFont { number, bytes } => Heard::Font(number, draw::read_font(&bytes.0), hold),
-        FromPage::Scene { scene } => Heard::Scene(Box::new(scene), hold),
+        FromPage::Scene { scene } => {
+            let ready = types::prepare(&scene);
+            Heard::Scene(Box::new(scene), ready, hold)
+        }
         FromPage::Title { text } => Heard::Say(FromPage::Title { text: text.chars().take(1000).collect() }),
         other => Heard::Say(other),
     }))
@@ -248,7 +269,7 @@ pub fn net(arguments: &[String], inbox: &Inbox) -> io::Result<Process<ToNet>> {
         }
         own.put(News::NetGone);
     });
-    Ok(Process { child: Some(child), to: tell, account: Account::default(), inbox: inbox.clone(), number: 0 })
+    Ok(Process { child: Some(child), way: Arc::new(Way { to: tell, account: Account::default(), inbox: inbox.clone(), number: 0 }) })
 }
 
 /// How much of a file of this computer is on its way to a page at once, and how long one may be.

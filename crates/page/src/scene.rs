@@ -120,10 +120,19 @@ wire! {
     }
 }
 wire! {
+    /// How much of a font of the system is asked for: what it takes to measure a text, the same with the lines of some
+    /// letters, or so many bytes of its file from some place on.
+    enum Much {
+        Measure = 0,
+        Letters { text: String } = 1,
+        All = 2,
+        Part { from: u32, len: u32 } = 3,
+    }
+}
+wire! {
     enum FromPage {
         Fetch { id: u32, url: String, what: Want } = 0,
-        /// The bytes of a font, or so many of them from some place on.
-        Font { number: u16, part: Option<(u32, u32)> } = 1,
+        Font { number: u16, much: Much } = 1,
         /// A font that the page brought, and the number that it has from now on.
         OwnFont { number: u16, bytes: Bytes } = 2,
         Title { text: String } = 3,

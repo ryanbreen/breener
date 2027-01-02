@@ -142,7 +142,7 @@ impl Layout<'_> {
     /// A glyph of the font of a formula, as the sign of a character. The answer has how far it leans.
     fn glyph(&self, id: BoxId, c: char, glyph: u16, size: f32) -> Option<(Frag, f32)> {
         let (face, says) = self.says(id);
-        let font = self.fonts.font(face.number)?;
+        let font = self.fonts.drawn(face.number, Formula::sign(glyph).encode_utf8(&mut [0; 4]))?;
         let g = font.glyph_metrics(glyph).ok()?;
         let unit = size / f32::from(font.units_per_em().max(1));
         let (up, down, w) = (f32::from(g.y_max) * unit, -f32::from(g.y_min) * unit, f32::from(g.advance) * unit);
@@ -388,7 +388,7 @@ impl Layout<'_> {
             let Some(face) = self.fonts.face(&spec, c) else { continue };
             let c = if c == '-' && self.part(id).is_some_and(|m| m.part == Part::Op) { '\u{2212}' } else { c };
             let w = self.fonts.width(face, size, c.encode_utf8(&mut [0; 4]));
-            let ink = self.fonts.font(face.number).and_then(|f| {
+            let ink = self.fonts.drawn(face.number, c.encode_utf8(&mut [0; 4])).and_then(|f| {
                 let g = f.glyph_metrics(f.glyph_for(c as u32)).ok()?;
                 let unit = size / f32::from(f.units_per_em());
                 Some((f32::from(g.y_max) * unit, -f32::from(g.y_min) * unit, (f32::from(g.x_max) - f32::from(g.advance)) * unit))

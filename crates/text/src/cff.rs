@@ -9,8 +9,8 @@ const MOST_STEPS: usize = 400_000;
 /// The most that the outlines of a font may come to.
 const MOST: usize = 64 << 20;
 
-/// The tables with new outlines in place of the old ones.
-pub fn convert(tables: Vec<Table>) -> Option<Vec<Table>> {
+/// The tables with new outlines in place of the old ones, for those glyphs that are WANTED.
+pub fn convert(tables: Vec<Table>, wanted: impl Fn(usize) -> bool) -> Option<Vec<Table>> {
     let cff = &tables.iter().find(|t| &t.0 == b"CFF ")?.1;
     let (mut glyf, mut loca) = (Vec::new(), Vec::new());
     let font = Cff::open(cff)?;
@@ -19,7 +19,7 @@ pub fn convert(tables: Vec<Table>) -> Option<Vec<Table>> {
     for n in 0..count {
         loca.extend((glyf.len() as u32).to_be_bytes());
         // One that is broken has no outline, and the others stay.
-        if let Some(pen) = font.glyph(n) {
+        if let Some(pen) = Some(n).filter(|n| wanted(*n)).and_then(|n| font.glyph(n)) {
             points = points.max(pen.points.len());
             contours = contours.max(pen.ends.len());
             pen.write(&mut glyf);

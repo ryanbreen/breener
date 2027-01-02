@@ -12,4 +12,5 @@ pub mod picture;
 pub mod remote;
 pub mod script;
 pub mod window;
+pub mod types;
 mod words;

@@ -4,13 +4,13 @@
 
 use breener::draw::{draw, Brush, Tools};
 use breener_dom::{a, Document, Kind};
-use breener_page::scene::{FromPage, Scene, ToPage, View};
+use breener_page::scene::{Much, FromPage, Scene, ToPage, View};
 use breener_wire::Bytes;
 use libgfx::surface::{Format, Rect as Area, Surface};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const SIZE: (usize, usize) = (800, 600);
@@ -33,11 +33,9 @@ struct Test {
     fuzzy: Option<([u32; 2], [u32; 2])>,
 }
 
-pub fn font(number: u16) -> Option<Bytes> {
-    static FONTS: OnceLock<Mutex<HashMap<u16, Option<Arc<Vec<u8>>>>>> = OnceLock::new();
-    let mut all = FONTS.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner);
-    let own = all.entry(number).or_insert_with(|| breener_page::font(number.into(), |p| std::fs::read(p).ok()).map(Arc::new));
-    own.as_ref().map(|b| Bytes((**b).clone()))
+/// A font as the window gives it, but for the pictures in the place of letters.
+pub fn font(number: u16, much: &Much) -> Option<Bytes> {
+    Some(much).filter(|m| !matches!(m, Much::Part { .. })).and_then(|m| breener::types::answer(number, m)).map(Bytes)
 }
 fn kind(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("") {
@@ -105,9 +103,9 @@ fn render(root: &Path, path: &str) -> Result<Rendered, String> {
                     None => drop(to.send(ToPage::End { id, error: Some("there is no such file".into()) })),
                 }
             }
-            FromPage::Font { number, part } => {
+            FromPage::Font { number, much } => {
                 if let Some(to) = &to {
-                    let _ = to.send(ToPage::Font { number, bytes: font(number).filter(|_| part.is_none()) });
+                    let _ = to.send(ToPage::Font { number, bytes: font(number, &much) });
                 }
             }
             FromPage::OwnFont { number, bytes } => out.fonts.push((number, bytes.0)),

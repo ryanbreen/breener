@@ -10,6 +10,7 @@ mod cff;
 mod color;
 mod fonts;
 mod kerning;
+mod made;
 #[rustfmt::skip]
 mod tables;
 mod system;
@@ -18,10 +19,11 @@ mod woff;
 
 pub use forms::Forms;
 pub use formula::{At, Formula};
-pub use fonts::{Face, COLOR, Fonts, Metrics, Pinned, Spec};
+pub use fonts::{Ask, Face, COLOR, Fonts, Metrics, Pinned, Spec};
 pub use libfont::Font;
 pub use kerning::kerned;
-pub use system::{font, PICTURES};
+pub use made::{font, Letters, Much};
+pub use system::{COUNT, PICTURES};
 pub use woff::unpack;
 
 /// What stands in the place of a character that went into the one before it. It is never drawn.
