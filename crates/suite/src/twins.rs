@@ -365,10 +365,10 @@ pub fn least(n: u64, count: u64) {
         }
         text = chars.into_iter().collect();
     }
-    println!("{text}\n{list:?}");
+    println!("{list:?}");
     let hook = std::panic::take_hook();
     drop(hook);
-    match run(&text, &list, true) {
+    match run(&text, &list, false) {
         Err((_, e)) => println!("{e}"),
         Ok(()) => println!("does not fail now"),
     }

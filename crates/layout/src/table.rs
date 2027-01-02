@@ -147,6 +147,13 @@ impl Layout<'_> {
         }
         if collapses {
             self.collapse(id, &mut t);
+        } else {
+            for c in &t.cells {
+                self.memory.of(c.id, |a| if a.borders.is_some() {
+                    a.forget();
+                    a.borders = None;
+                });
+            }
         }
         self.column_widths(id, &mut t);
         let t = Rc::new(t);

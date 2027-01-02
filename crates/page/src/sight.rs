@@ -47,7 +47,9 @@ pub struct Look {
     styles: Styles,
     /// What changed since the page was laid out, and what was looked at then.
     changes: Vec<Change>,
-    seen: Seen,
+    lines: restyle::Lines,
+    /// The elements that say something of sheets, as they were found last.
+    sayers: Vec<NodeId>,
     memory: Memory,
     /// The families that the boxes ask for, and the letters on the page.
     families: HashSet<String>,
@@ -103,7 +105,8 @@ impl Look {
             cascades: Vec::new(),
             styles: Styles::default(),
             changes: Vec::new(),
-            seen: Seen::default(),
+            lines: Default::default(),
+            sayers: Vec::new(),
             memory: Memory::default(),
             families: HashSet::new(),
             asked: HashSet::new(),
@@ -191,7 +194,7 @@ impl Look {
                 Change::All | Change::Sheets(_) => true,
                 Change::Attr { node, .. } | Change::Text(node) => doc.alive(*node).is_some_and(|n| is_sheet(doc, n)),
                 Change::Inserted { node, .. } => doc.alive(*node).is_some_and(|n| is_sheet(doc, n) || doc.first(n).is_some() && doc.all(n).any(|n| is_sheet(doc, n))),
-                Change::Removed { .. } => !self.inline.is_empty() || !self.list.is_empty(),
+                Change::Removed { .. } => self.sayers.iter().any(|n| doc.alive(*n).is_none() || !doc.is_shown(*n)),
                 Change::State(_) => false,
             };
         }
@@ -212,8 +215,12 @@ impl Look {
         let mut title = None;
         let mut base = None;
         let changed = w.sheets.borrow();
+        self.sayers.clear();
         for n in doc.all(doc.root()) {
             let Kind::Element(e) = doc.kind(n) else { continue };
+            if matches!(e.name, a::STYLE | a::LINK | a::BASE | a::TITLE) {
+                self.sayers.push(n);
+            }
             match e.name {
                 a::BASE if base.is_none() && e.is(a::BASE) => base = e.attr(a::HREF).and_then(|h| w.url().join(h)),
                 a::TITLE if title.is_none() && e.is(a::TITLE) => title = Some(doc.text(n).split_whitespace().collect::<Vec<_>>().join(" ")),
@@ -249,7 +256,7 @@ impl Look {
                 Err(n) => {
                     let text: Rc<str> = match changed.get(&n) {
                         Some(t) => t.clone(),
-                        None => doc.text(n).into(),
+                        None => doc.own_text(n).into(),
                     };
                     let media = doc.el(n).and_then(|e| e.attr(a::MEDIA));
                     out.push(self.own_sheet(n, text, media, &base));
@@ -266,8 +273,9 @@ impl Look {
             for n in doc.all(root).filter(|n| doc.is(*n, a::STYLE)).collect::<Vec<_>>() {
                 let text: Rc<str> = match changed.get(&n) {
                     Some(t) => t.clone(),
-                    None => doc.text(n).into(),
+                    None => doc.own_text(n).into(),
                 };
+                self.sayers.push(n);
                 out.push(match doc.el(n).and_then(|e| e.attr(a::MEDIA)) {
                     Some(m) => self.own_sheet(n, text, Some(m), &base),
                     None => self.shared_sheet(&text, &base),
@@ -275,6 +283,7 @@ impl Look {
             }
             for n in doc.all(root).filter(|n| doc.is(*n, a::LINK)).collect::<Vec<_>>() {
                 let Some(e) = doc.el(n).filter(|e| e.attr(a::REL).is_some_and(|r| r.eq_ignore_ascii_case("stylesheet"))) else { continue };
+                self.sayers.push(n);
                 if let Some(u) = e.attr(a::HREF).and_then(|h| base.join(h)) {
                     out.extend(self.sheet(&u.bare().to_string().into(), 0));
                 }
@@ -393,14 +402,15 @@ impl Look {
         let env = self.env();
         let Some((_, _, _, rules)) = &self.rules else { return };
         let changes = std::mem::take(&mut self.changes);
-        let alive = |n: Option<NodeId>| n.filter(|n| doc.alive(*n).is_some());
+        let alive = |n: Option<NodeId>| n.filter(|n| doc.alive(*n).is_some() && doc.is_shown(*n));
         let seen = Seen { target: alive(self.target), hover: alive(w.hover.get()), active: alive(w.active.get()), focus: alive(w.focus.get()) };
         let anew = std::mem::take(&mut self.anew) || self.laid.is_none();
         if others.as_ref().is_none_or(|o| !o.is_empty()) {
             self.faces = rules.page.fonts.iter().chain(rules.shadows.values().flat_map(|c| &c.fonts)).cloned().collect();
         }
         let refont = std::mem::take(&mut self.refont);
-        let mut found = restyle::find(doc, rules, &changes, &self.seen, &seen);
+        let lines = restyle::lines(doc, &seen);
+        let mut found = restyle::find(doc, rules, &changes, &self.lines, &lines);
         for root in others.iter().flatten() {
             if let Some(s) = doc.shadow(*root).filter(|_| doc.alive(*root).is_some()) {
                 found.add(doc, s.host, restyle::TREE);
@@ -408,7 +418,7 @@ impl Look {
         }
         let all = anew || refont || others.is_none() || found.all;
         let mut marks = if all { Marks::everything() } else { found };
-        self.seen = seen;
+        self.lines = lines;
         for c in &changes {
             if let Change::Removed { node, .. } = c {
                 if doc.alive(*node).is_some() {

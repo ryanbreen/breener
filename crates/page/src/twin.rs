@@ -93,7 +93,7 @@ impl Twin {
         for n in doc.every_shown() {
             let (x, y) = (a.style(n), b.style(n));
             if x != y {
-                return Err(format!("the style of {} is {}", name(&doc, n), difference(x.map(|s| &**s), y.map(|s| &**s))));
+                return Err(format!("the style of {} is {}\n{}", name(&doc, n), difference(x.map(|s| &**s), y.map(|s| &**s)), tree(&doc, doc.root(), 0)));
             }
         }
         let (x, y) = match (&a.laid, &b.laid) {
@@ -101,7 +101,7 @@ impl Twin {
             (None, None) => return Ok(()),
             (x, _) => return Err(format!("there is a page before: {}", x.is_some())),
         };
-        places(&doc, (&x.0, &x.1), (&y.0, &y.1), &mut HashMap::new())?;
+        places(&doc, (&x.0, &x.1), (&y.0, &y.1), &mut HashMap::new()).map_err(|e| format!("{e}\n{}before:\n{}anew:\n{}", tree(&doc, doc.root(), 0), written(&doc, &x.0, &x.1, 0), written(&doc, &y.0, &y.1, 0)))?;
         let resolve = |u: &str| u.to_owned();
         a.pictures.start();
         b.pictures.start();
@@ -142,9 +142,35 @@ fn difference(a: Option<&Style>, b: Option<&Style>) -> String {
     out
 }
 
+/// The nodes as lines.
+fn tree(doc: &Document, n: NodeId, depth: usize) -> String {
+    let what = match doc.kind(n) {
+        breener_dom::Kind::Text(t) => format!("{} {:?}", n.index(), t.chars().take(if depth > 1 && doc.parent(n).is_some_and(|p| doc.is(p, breener_dom::a::STYLE)) { 900 } else { 12 }).collect::<String>()),
+        _ => name(doc, n),
+    };
+    let mut out = format!("{}{what}\n", "  ".repeat(depth));
+    if let Some(s) = doc.shadow_of(n) {
+        out.push_str(&tree(doc, s, depth + 2));
+    }
+    doc.children(n).for_each(|c| out.push_str(&tree(doc, c, depth + 1)));
+    out
+}
+/// A page as lines: what each part is, and where.
+fn written(doc: &Document, t: &Tree, f: &Frag, depth: usize) -> String {
+    let b = &t[f.id];
+    let what = match &f.piece {
+        breener_layout::Piece::Text(t) => format!("{:?}", t.shown),
+        breener_layout::Piece::Line => "line".into(),
+        breener_layout::Piece::Shape { what, .. } => format!("{what:?}"),
+        breener_layout::Piece::Box => format!("{} {:?}", b.node.and_then(|n| doc.el(n)).map_or("-".into(), |e| e.name.to_string()), b.style.display),
+    };
+    let mut out = format!("{}{} {} {} {} {} {what}\n", "  ".repeat(depth), f.id, f.x, f.y, f.w, f.h);
+    f.children.iter().for_each(|c| out.push_str(&written(doc, t, c, depth + 1)));
+    out
+}
 fn places(doc: &Document, (ta, a): (&Tree, &Frag), (tb, b): (&Tree, &Frag), ids: &mut HashMap<u32, u32>) -> Result<(), String> {
     let (x, y) = (&ta[a.id], &tb[b.id]);
-    let say = |what: &str| Err(format!("{what} of {}: {a:?}\nanew: {b:?}", x.node.map_or_else(|| "a box without an element".into(), |n| name(doc, n))).replace("children: Parts", "\n  children: Parts"));
+    let say = |what: &str| Err(format!("{what} of {}: {a:?}\nanew: {b:?}", x.node.map_or_else(|| "a box without an element".into(), |n| name(doc, n))).chars().take(300).collect());
     if *ids.entry(a.id).or_insert(b.id) != b.id || x.node != y.node {
         return say("the box");
     }
@@ -185,7 +211,7 @@ fn same_item(a: &Item, b: &Item, numbers: &mut HashMap<u32, u32>) -> bool {
     }
 }
 fn near(a: &[f32], b: &[f32]) -> bool {
-    a.iter().zip(b).all(|(p, q)| p == q || (p - q).abs() <= (p.abs() * 1e-5).max(0.01))
+    a.iter().zip(b).all(|(p, q)| p == q || p.is_nan() && q.is_nan() || (p - q).abs() <= (p.abs() * 1e-5).max(0.01))
 }
 /// What an item says, with numbers of a hundredth of a pixel.
 fn digits(i: &Item) -> String {

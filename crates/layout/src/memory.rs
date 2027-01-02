@@ -33,8 +33,7 @@ pub(crate) struct About {
 }
 impl About {
     pub fn forget(&mut self) {
-        let borders = self.borders.filter(|_| self.table.is_none());
-        *self = Self { borders, ..Self::default() };
+        *self = Self::default();
     }
 }
 

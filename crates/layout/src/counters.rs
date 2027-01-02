@@ -8,6 +8,8 @@ struct Counter {
     /// How deep the element that made it is, and the number of that element in the order of the text.
     depth: usize,
     made: u32,
+    /// Nobody made it, and an element before this one could have.
+    alone: bool,
 }
 /// A counter that somebody read: its name, whether all of that name were read, and the values.
 #[derive(Clone, PartialEq, Debug)]
@@ -39,21 +41,21 @@ impl Counters {
     pub fn reset(&mut self, name: &Rc<str>, value: i32, depth: usize) {
         match self.all.iter_mut().rev().find(|c| c.name == *name) {
             Some(c) if c.depth == depth => {
-                c.value = value;
+                (c.value, c.alone) = (value, false);
                 // The element that did this last is the one that the counter begins at.
                 if c.made != self.now {
                     self.wrote = self.wrote.min(c.made);
                     c.made = self.now;
                 }
             }
-            _ => self.all.push(Counter { name: name.clone(), value, depth, made: self.now }),
+            _ => self.all.push(Counter { name: name.clone(), value, depth, made: self.now, alone: false }),
         }
     }
     fn own(&mut self, name: &Rc<str>, depth: usize) -> &mut i32 {
         let at = self.all.iter().rposition(|c| c.name == *name).unwrap_or_else(|| {
             // That there was none before is something that was read.
             self.wrote = 0;
-            self.all.push(Counter { name: name.clone(), value: 0, depth, made: self.now });
+            self.all.push(Counter { name: name.clone(), value: 0, depth, made: self.now, alone: true });
             self.all.len() - 1
         });
         self.wrote = self.wrote.min(self.all[at].made);
@@ -63,7 +65,7 @@ impl Counters {
         let mut read = Read { name: name.into(), all, values: vec![], made: 0 };
         for c in self.all.iter().rev().filter(|c| &*c.name == name) {
             read.values.push(c.value);
-            read.made = c.made;
+            read.made = if c.alone { 0 } else { c.made };
             if !all {
                 break;
             }

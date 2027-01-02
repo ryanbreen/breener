@@ -271,7 +271,10 @@ impl<'a> Layout<'a> {
         let padding = [p(0), p(1), p(2), p(3)];
         match (s.display, s.border_collapse) {
             (Display::Table | Display::InlineTable, BorderCollapse::Collapse) => {
-                self.table_of(id);
+                // They are known before the widths of the columns are, for which cells ask about the table around them.
+                if self.memory.of(id, |a| a.borders.is_none()) {
+                    self.table_of(id);
+                }
                 (self.memory.of(id, |a| a.borders).unwrap_or([0.0; 4]), [0.0; 4])
             }
             (Display::Cell, BorderCollapse::Collapse) => (self.memory.of(id, |a| a.borders).unwrap_or(s.border_width), padding),

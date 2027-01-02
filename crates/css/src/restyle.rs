@@ -38,9 +38,12 @@ impl Marks {
             self.bits.resize(doc.places(), 0);
         }
         self.any = true;
+        // The root of a shadow tree has no box and no style.
+        let n = doc.shadow(n).map_or(n, |s| s.host);
         self.bits[n.index()] |= bit;
         let mut at = n;
-        while let Some(up) = doc.shown_parent(at) {
+        // What a slot does not show is still read by some that are around it, such as a list with options.
+        while let Some(up) = doc.shown_parent(at).or_else(|| doc.parent(at)) {
             let own = &mut self.bits[up.index()];
             if *own & PATH != 0 {
                 return;
@@ -375,10 +378,10 @@ impl<'a> Finder<'a> {
         }
         if name == a::CLASS {
             let (was, is): (HashSet<String>, HashSet<String>) = {
-                let words = |t: Option<&str>| t.unwrap_or("").split(breener_dom::is_space).filter(|w| !w.is_empty()).map(str::to_ascii_lowercase).collect();
+                let words = |t: Option<&str>| t.unwrap_or("").split(breener_dom::is_space).filter(|w| !w.is_empty()).map(str::to_owned).collect();
                 (words(old), words(new))
             };
-            let hits: Vec<&Hit> = was.symmetric_difference(&is).filter_map(|c| index.classes.get(c)).flatten().collect();
+            let hits: Vec<&Hit> = was.symmetric_difference(&is).filter_map(|c| index.classes.get(&c.to_ascii_lowercase())).flatten().collect();
             self.hit(n, hits.into_iter());
         }
         if name == a::ID {
@@ -414,7 +417,16 @@ impl<'a> Finder<'a> {
         self.mark(parent, OWN);
         let index = &self.scope(parent).index;
         if doc.el(parent).is_some() {
-            self.hit(parent, index.empty.iter().chain(&index.has));
+            self.hit(parent, index.empty.iter());
+        }
+        if !index.has.is_empty() {
+            // Those before the place can ask for what follows them.
+            let before = match at {
+                Some(Some(next)) => doc.prev(next),
+                _ => doc.last(parent),
+            };
+            let first = std::iter::successors(before, |n| doc.prev(*n)).find(|n| doc.el(*n).is_some()).unwrap_or(parent);
+            self.hit(first, index.has.iter());
         }
         if index.nth.is_empty() && index.next.is_empty() && index.later.is_empty() {
             return;
@@ -493,8 +505,18 @@ impl<'a> Finder<'a> {
     }
 }
 
+/// The elements that the pointer is over, those that are pressed, those around the focus, and those around the target:
+/// from the inner one on.
+pub type Lines = [Vec<NodeId>; 4];
+pub fn lines(doc: &Document, seen: &Seen) -> Lines {
+    [seen.hover, seen.active, seen.focus, seen.target].map(|n| {
+        let first = n.filter(|n| doc.alive(*n).is_some() && doc.is_shown(*n));
+        std::iter::successors(first, |n| doc.parent(*n).map(|p| doc.shadow(p).map_or(p, |s| s.host))).filter(|n| doc.el(*n).is_some()).collect()
+    })
+}
+
 /// What has to be asked again after these changes, and because the page looks at other elements than before.
-pub fn find(doc: &Document, rules: &Rules, changes: &[Change], was: &Seen, seen: &Seen) -> Marks {
+pub fn find(doc: &Document, rules: &Rules, changes: &[Change], was: &Lines, is: &Lines) -> Marks {
     let mut f = Finder { doc, rules, marks: Marks::default(), were: HashMap::new() };
     for c in changes {
         if let Change::Attr { node, name, old: Some(old) } = c {
@@ -568,19 +590,13 @@ pub fn find(doc: &Document, rules: &Rules, changes: &[Change], was: &Seen, seen:
         }
         f.direction(parent);
     }
-    let pairs: [(Option<NodeId>, Option<NodeId>, fn(&Index) -> &Vec<Hit>); 4] = [
-        (was.hover, seen.hover, |i| &i.hover), (was.active, seen.active, |i| &i.active), (was.focus, seen.focus, |i| &i.focus), (was.target, seen.target, |i| &i.target),
-    ];
-    for (was, is, hits) in pairs {
+    let all: [fn(&Index) -> &Vec<Hit>; 4] = [|i| &i.hover, |i| &i.active, |i| &i.focus, |i| &i.target];
+    for ((was, is), hits) in was.iter().zip(is).zip(all) {
         if was == is || rules.all().all(|c| hits(&c.index).is_empty()) {
             continue;
         }
-        let line = |n: Option<NodeId>| -> Vec<NodeId> {
-            std::iter::successors(n.filter(|n| shown(*n)), |n| doc.parent(*n).map(|p| doc.shadow(p).map_or(p, |s| s.host))).filter(|n| doc.el(*n).is_some()).collect()
-        };
-        let (was, is) = (line(was), line(is));
         // The elements themselves are asked too: one can be what it was only inside before.
-        for n in was.iter().filter(|n| !is.contains(n) || was.first() == Some(n)).chain(is.iter().filter(|n| !was.contains(n) || is.first() == Some(n))) {
+        for n in was.iter().filter(|n| shown(**n) && (!is.contains(n) || was.first() == Some(n))).chain(is.iter().filter(|n| !was.contains(n) || is.first() == Some(n))) {
             let index = &f.scope(*n).index;
             f.hit(*n, hits(index).iter());
             if doc.shadow_of(*n).is_some_and(|s| !hits(&rules.of(Some(s)).index).is_empty()) {
@@ -651,7 +667,7 @@ impl Rules {
         let mut list: Vec<NodeId> = vec![html];
         let mut stack: Vec<Level> = vec![Level {
             node: doc.root(), computed: Computed { style: first, pseudos: Rc::new([]) }, filter: Filter::default(), light: Filter::default(), container: Display::Block,
-            tree: marks.all, changed: false, scope: None, start: 0, next: 0, end: 1,
+            tree: marks.of(doc.root()) & TREE != 0, changed: false, scope: None, start: 0, next: 0, end: 1,
         }];
         let shadows = doc.has_shadows();
         while let Some(level) = stack.last_mut() {
@@ -670,6 +686,7 @@ impl Rules {
             let Some(e) = doc.el(id) else { continue };
             let above = level.computed.style.clone();
             let (container, mut tree) = (level.container, level.tree || bits & TREE != 0);
+            let level_changed = level.changed;
             let scope = level.scope;
             // What a slot shows belongs to the tree of the host, and is matched there.
             let (mut filter, mut scope_of_it, mut slotted) = (level.filter, scope, None);
@@ -776,7 +793,7 @@ impl Rules {
                     // Nothing came of it, and whoever holds the old one still holds the right one.
                     Some(old) if old == computed => {
                         styles.all[id.index()] = Some(old.clone());
-                        (old, false)
+                        (old, root && styles.open != styles.was_open)
                     }
                     old => {
                         let changed = match &old {
@@ -798,6 +815,8 @@ impl Rules {
                 (styles.was_open, styles.was_rem) = (styles.open, styles.rem);
             }
             let display = computed.style.display;
+            // What is in one that is not there itself is in the one around it.
+            let changed = changed || display == Display::Contents && level_changed;
             if display == Display::None {
                 if bits != 0 || old_display.is_some_and(|d| d != Display::None) {
                     styles.forget_below(doc, id);

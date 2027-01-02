@@ -599,6 +599,10 @@ impl<'a> Matcher<'a> {
     }
 
     fn up(&self, id: NodeId) -> Option<NodeId> {
+        // Nothing around the host is seen from inside its tree.
+        if self.host.get() == Some(id) {
+            return None;
+        }
         let p = self.doc.parent(id)?;
         if self.doc.el(p).is_some() {
             return Some(p);
@@ -615,7 +619,8 @@ impl<'a> Matcher<'a> {
     /// Whether the selector from its part N on ends at ID. ANCHOR is what the first part hangs on, for `:has`.
     fn from(&self, s: &Selector, n: usize, id: NodeId, anchor: Option<(NodeId, Comb)>) -> Found {
         let (parts, _) = &s.parts[n];
-        if !self.all(parts, id) {
+        // From inside its tree a host is seen only by who asks for it as one.
+        if self.host.get() == Some(id) && !parts.iter().any(|p| matches!(p, Part::Host(..))) || !self.all(parts, id) {
             return Found::No;
         }
         let comb = s.parts[n].1;
