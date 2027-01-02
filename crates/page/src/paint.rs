@@ -425,9 +425,9 @@ impl<'a> Painter<'a> {
         }
         if s.decoration.contains(&true) {
             let rise = self.fonts.first(&Spec::of(s)).map(|face| self.fonts.metrics(face, s.font_size));
-            let width = s.decoration_width.of(Some(s.font_size)).unwrap_or(s.font_size / 16.0).max(1.0 / self.scale);
+            let width = s.decoration_width.exact(Some(s.font_size)).unwrap_or(s.font_size / 16.0).max(1.0 / self.scale);
             let down = match &s.underline_offset {
-                Some(l) => l.of(Some(s.font_size)).unwrap_or(s.font_size / 10.0),
+                Some(l) => l.exact(Some(s.font_size)).unwrap_or(s.font_size / 10.0),
                 None => (s.font_size / 10.0).max(1.0),
             };
             let mut lines = (*env.lines).clone();

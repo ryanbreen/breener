@@ -380,7 +380,7 @@ fn gradient(g: &Gradient, text: Rgba, (w, h): (u32, u32), scale: f32) -> Image {
     };
     let straight = ((fw * dx).abs() + (fh * dy).abs()).max(1e-3);
     // A length is so many pixels of the page.
-    let len = |l: &Len, whole: f32| l.of(Some(whole / scale)).map_or(0.0, |n| n * scale);
+    let len = |l: &Len, whole: f32| l.exact(Some(whole / scale)).map_or(0.0, |n| n * scale);
     let place = |at: &(Len, Len)| (len(&at.0, fw), len(&at.1, fh));
     // Where the middle is, and how far it goes to the right and down.
     let (long, middle, (rx, ry)) = match &g.shape {
@@ -392,7 +392,7 @@ fn gradient(g: &Gradient, text: Rgba, (w, h): (u32, u32), scale: f32) -> Image {
             (r.0, (x, y), r)
         }
     };
-    let mut stops: Vec<(Option<f32>, Rgba)> = g.stops.iter().map(|(c, at)| (at.as_ref().and_then(|l: &Len| l.of(Some(long / scale))).map(|n| n * scale / long), c.with(text))).collect();
+    let mut stops: Vec<(Option<f32>, Rgba)> = g.stops.iter().map(|(c, at)| (at.as_ref().and_then(|l: &Len| l.exact(Some(long / scale))).map(|n| n * scale / long), c.with(text))).collect();
     let count = stops.len();
     if count == 0 {
         return Image { w, h, pixels: vec![[0; 4]; (w * h) as usize], opaque: false };

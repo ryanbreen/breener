@@ -488,7 +488,7 @@ impl Layout<'_> {
         let mut stays = 0.0f32;
         for b in &shaped.bits {
             if b.ends != Break::No {
-                min = min.max(word);
+                min = min.max(word + self.hyphen_before(&shaped, b));
                 word = 0.0;
             }
             match b.what {
@@ -607,9 +607,9 @@ impl Layout<'_> {
             let (end, forced, band) = loop {
                 let (mut l, mut r) = floats.band(at.0, at.0 + w, at.1 + y, guess);
                 let mut room = r - l - less;
-                // A float is a little wider than its text, and takes that from what stands beside it.
-                // Places are kept to a 64th of a pixel, and some of those can add up.
-                let slack = 0.05;
+                // Places are kept to a 64th of a pixel, and one of those is nothing. A float is a little wider than its text,
+                // and takes that from what stands beside it.
+                let slack = if room < w - less - 0.005 { 0.04 } else { 1.0 / 64.0 };
                 let (mut x, mut blank) = (indent, 0.0f32);
                 let mut cut: Option<usize> = None;
                 let mut any = false;

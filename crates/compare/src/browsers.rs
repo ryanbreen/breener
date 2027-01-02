@@ -248,7 +248,11 @@ impl Browser for Safari {
         if self.pid != 0 {
             let _ = Command::new("/bin/kill").arg(self.pid.to_string()).stderr(Stdio::null()).status();
         }
-        let _ = wait_for("Safari's end", 10, || Ok(Some(()).filter(|()| self.pid == 0 || procs::all().is_ok_and(|a| a.iter().all(|p| p.pid != self.pid)))));
+        let gone = wait_for("Safari's end", 20, || Ok(Some(()).filter(|()| self.pid == 0 || procs::all().is_ok_and(|a| a.iter().all(|p| p.pid != self.pid)))));
+        if gone.is_err() {
+            let _ = Command::new("/bin/kill").args(["-9", &self.pid.to_string()]).stderr(Stdio::null()).status();
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 }
 
