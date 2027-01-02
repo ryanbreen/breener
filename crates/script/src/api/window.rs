@@ -350,14 +350,15 @@ impl Cx<'_> {
         self.fire(Target::Window, i::HASH_CHANGE_EVENT, "hashchange", Mark::default(), &own);
     }
     /// The page moves to a place in itself.
-    pub fn to_fragment(&mut self, url: Url) {
+    pub fn to_fragment(&mut self, url: Url, replace: bool) {
         let old = self.w.url();
         if old == url {
             return;
         }
-        self.add_step(&url, None, false);
+        self.add_step(&url, None, replace);
         self.w.set_url(url.clone());
         self.find_base();
+        self.fire(Target::Window, i::POP_STATE_EVENT, "popstate", Mark::default(), &[("state", Value::Null)]);
         let (old, new) = (old.to_string(), url.to_string());
         let f = self.vm.host_function("", 0, move |vm, _| {
             Cx::new(vm).tell_hash(&old, &new);

@@ -499,7 +499,7 @@ impl Page {
             ToPage::Anchor { name } => {
                 let to = Url { fragment: Some(name.clone()), ..self.w.url() };
                 match self.running() {
-                    Some(e) => e.task(|cx| cx.to_fragment(to)),
+                    Some(e) => e.task(|cx| cx.to_fragment(to, false)),
                     None => self.set_url(&to),
                 }
                 // The window knows that already.
@@ -977,7 +977,7 @@ impl Page {
                 if let Some(to) = to.filter(|t| !aside && post.is_none() && t.fragment.is_some() && t.bare() == here.bare()) {
                     self.anchor = to.fragment.clone();
                     if let Some(e) = &mut self.engine {
-                        e.task(|cx| cx.to_fragment(to));
+                        e.task(|cx| cx.to_fragment(to, replace));
                     }
                     return self.go_to_anchor();
                 }

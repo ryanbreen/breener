@@ -424,7 +424,7 @@ host!(go, cx, c, {
     let (base, here) = (cx.w.base.borrow().clone(), cx.w.url());
     let Some(u) = base.join(&t) else { return Ok(false.into()) };
     if u.fragment.is_some() && u.bare() == here.bare() && u != here {
-        cx.to_fragment(u.clone());
+        cx.to_fragment(u.clone(), replace);
     }
     cx.navigate(&u.to_string(), replace);
     Ok(true.into())

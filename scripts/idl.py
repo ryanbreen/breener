@@ -70,6 +70,8 @@ WORDS = {
 }
 # What the text says of some attributes, and the description does not.
 OTHERS = {'HTMLInputElement.size': {'ReflectPositive': None, 'ReflectDefault': '20'}}
+# Where nobody can touch a screen these are not there. Pages ask for them to find out, and leave out what the pointer does if they are.
+ABSENT = {'ontouchstart', 'ontouchend', 'ontouchmove', 'ontouchcancel'}
 FIELDS = {f'HTML{n}Element' for n in 'Button FieldSet Input Object Output Select TextArea Progress Meter Label Legend Option'.split()}
 # Attributes whose names in the markup are others, where the description does not say so.
 WHOLE = {'long': 'i32', 'unsigned long': 'u32', 'short': 'i32', 'unsigned short': 'u16', 'octet': 'u8', 'byte': 'i32',
@@ -244,7 +246,7 @@ class Idl:
                     self.types[name] = 'callback'
                     del table[name]
                 else:
-                    own['members'] += members
+                    own['members'] += [m for m in members if m.name not in ABSENT]
             elif r.peek() == 'includes':
                 r.take()
                 self.includes.append((t, r.take()))
