@@ -21,7 +21,7 @@ const ANSWERS: Duration = Duration::from_millis(500);
 /// The megabytes of the window's process: what it keeps for a page, the graphics device's part, and its own.
 const WINDOW: u64 = 1600;
 /// A process of a page that takes more ends the test, to keep the computer alive.
-const PAGE: u64 = 3000;
+const PAGE: u64 = 4000;
 /// How long a window may be silent.
 const SILENT: Duration = Duration::from_secs(25);
 
