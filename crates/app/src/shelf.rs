@@ -33,6 +33,8 @@ pub enum Tile {
     Round { size: (i32, i32), radius: [i32; 4], width: Option<[i32; 4]>, blur: i32, color: Color },
     /// The corners in eighths of a pixel, and the size.
     Shape(Vec<(i32, i32)>, (i32, i32), Color),
+    /// A letter: its lines in parts of 64 of a pixel, from where each begins to where it ends, and the size.
+    Letter(Vec<[i32; 4]>, (i32, i32), Color),
 }
 pub const SIDE: i32 = 128;
 impl Tile {
@@ -43,6 +45,7 @@ impl Tile {
             Self::Flat(_) => 1,
             Self::Round { blur, .. } => 2 + 4 * (*blur).max(0) as usize,
             Self::Shape(points, ..) => 2 + points.len() / 8,
+            Self::Letter(lines, ..) => 2 + lines.len() / 8,
         };
         w.saturating_mul(h).saturating_mul(each)
     }
@@ -50,7 +53,7 @@ impl Tile {
         let (w, h) = match self {
             Self::Flat(_) => (SIDE, SIDE),
             Self::Round { size, blur, .. } => (size.0 + 2 * blur, size.1 + 2 * blur),
-            Self::Shape(_, size, _) => *size,
+            Self::Shape(_, size, _) | Self::Letter(_, size, _) => *size,
         };
         (w.max(0) as usize, h.max(0) as usize)
     }
@@ -86,6 +89,20 @@ impl Tile {
                     if n == 0 { path.go(p) } else { path.to(p) }
                 }
                 path.close();
+                c.fill(&path, Rule::Winding, &Ink::Flat(Rgba(*color)));
+                Some(c.image())
+            }
+            Self::Letter(lines, _, color) => {
+                let mut c = Canvas::new(w, h);
+                let mut path = Path::default();
+                let mut at = None;
+                for [x0, y0, x1, y1] in lines.iter().map(|l| l.map(|v| v as f32 / 64.0)) {
+                    if at != Some((x0, y0)) {
+                        path.go((x0, y0));
+                    }
+                    path.to((x1, y1));
+                    at = Some((x1, y1));
+                }
                 c.fill(&path, Rule::Winding, &Ink::Flat(Rgba(*color)));
                 Some(c.image())
             }
