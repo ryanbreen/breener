@@ -145,7 +145,7 @@ impl Screen {
     fn show(&mut self, r: &Rendered) -> Vec<u8> {
         let mut brush = Brush::default();
         for (id, w, h, pixels) in &r.pictures {
-            brush.picture(*id, *w, *h, pixels);
+            brush.picture(*id, *w, *h, pixels.to_vec(), true);
         }
         for (number, bytes) in &r.fonts {
             brush.own_font(*number, bytes.clone());
