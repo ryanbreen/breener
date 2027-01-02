@@ -53,6 +53,10 @@ pub fn entries(doc: &Document, index: &Index, form: NodeId, by: Option<NodeId>, 
                 files => out.extend(files.iter().map(|f| Entry { name: name.into(), value: Given::File(f.clone()) })),
             },
             Kind::Hidden if name.eq_ignore_ascii_case("_charset_") => out.push(Entry::text(name, charset)),
+            Kind::Area if e.attr(Atom::new("wrap")).is_some_and(|w| w.eq_ignore_ascii_case("hard")) => {
+                let cols = e.attr(a::COLS).and_then(crate::number::whole).filter(|c| *c > 0).unwrap_or(20);
+                out.push(Entry::text(name, &wrapped(&value(doc, n), cols as usize)));
+            }
             _ => out.push(Entry::text(name, &value(doc, n))),
         }
         if let Some(dir) = e.attr(names::dirname()).filter(|d| !d.is_empty() && (kind.is_typed() && kind != Kind::Number || kind == Kind::Hidden || kind.is_button())) {
@@ -62,6 +66,29 @@ pub fn entries(doc: &Document, index: &Index, form: NodeId, by: Option<NodeId>, 
     out
 }
 
+/// A text in lines of no more than so many characters, broken after a blank where there is one.
+fn wrapped(text: &str, most: usize) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        // Where this piece begins, how many characters it has, and those after its last blank.
+        let (mut from, mut count, mut blank) = (0, 0, None);
+        for (at, c) in line.char_indices() {
+            if count == most {
+                let (end, rest) = blank.unwrap_or((at, 0));
+                out.push_str(&line[from..end]);
+                out.push('\n');
+                (from, count, blank) = (end, rest, None);
+            }
+            count += 1;
+            blank = if c == ' ' { Some((at + 1, 0)) } else { blank.map(|(b, n)| (b, n + 1)) };
+        }
+        out.push_str(&line[from..]);
+    }
+    out
+}
 /// Each end of a line as the two characters that the network has for it.
 fn ends(text: &str) -> String {
     if !text.contains(['\n', '\r']) {
@@ -269,6 +296,12 @@ mod tests {
         send(text, by).unwrap().url.to_string()
     }
 
+    #[test]
+    fn hard_lines() {
+        for (text, most, want) in [("aaaa bbbb cccc", 10, "aaaa bbbb \ncccc"), ("abcdefg", 3, "abc\ndef\ng"), ("ab\n\nabcd", 3, "ab\n\nabc\nd"), ("abc", 3, "abc"), ("", 3, "")] {
+            assert_eq!(wrapped(text, most), want);
+        }
+    }
     #[test]
     fn what_goes_into_an_address() {
         let all = [

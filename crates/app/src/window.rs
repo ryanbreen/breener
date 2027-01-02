@@ -121,6 +121,8 @@ enum Talk {
 struct Files {
     picker: FilePicker,
     reader: breengel::folders::Reader,
+    /// When it was opened: letters that follow each other quickly are one name.
+    since: std::time::Instant,
     tab: u64,
     what: u32,
     many: bool,
@@ -320,6 +322,23 @@ impl Window {
             },
             _ => self.scene().map(|s| { let w = Words::of(&s); w.text(0..w.len()) }).unwrap_or_default(),
         }
+    }
+
+    /// The middle of a text on the page, for scripts.
+    pub fn spot(&self, text: &str) -> Option<(i32, i32)> {
+        let scene = self.scene()?;
+        let words = Words::of(&scene);
+        let mut marks = Vec::new();
+        words.marks(words.find(text).first()?, [0; 4], &mut marks);
+        let (m, mut spot) = (marks.first()?, None);
+        self.walk(&scene, |n, item, place| {
+            if let (Item::Text { text: t }, true) = (item, n == m.item) {
+                let many = t.shown.chars().count().max(1) as f32;
+                let middle = t.x + t.w * (m.from + m.to) as f32 / 2.0 / many;
+                spot = Some((place.x(middle) / self.scale, place.y(t.y - t.size * 0.35) / self.scale));
+            }
+        });
+        spot
     }
 
     // ---- Places ----
@@ -1295,7 +1314,7 @@ impl Window {
                 Wish::Pick { what, many, accept } if self.talk.is_none() => {
                     let ends = browser::endings(&accept);
                     let kinds = if ends.is_empty() { Vec::new() } else { vec![FileKind::new("Files of this kind", &ends.iter().map(String::as_str).collect::<Vec<_>>())] };
-                    self.talk = Some(Talk::Files(Box::new(Files { picker: self.picker(&kinds), reader: breengel::folders::Reader::new(), tab, what, many, kinds, chosen: Vec::new(), more: None })));
+                    self.talk = Some(Talk::Files(Box::new(Files { picker: self.picker(&kinds), reader: breengel::folders::Reader::new(), since: std::time::Instant::now(), tab, what, many, kinds, chosen: Vec::new(), more: None })));
                     self.look_at_folders(ui);
                 }
                 Wish::Again(_) | Wish::Pick { .. } => {}
@@ -1395,7 +1414,7 @@ impl Window {
                 self.more_said(said, ui);
             }
             Some(Talk::Files(f)) => {
-                f.picker.set_time(ui.now_ms());
+                f.picker.set_time(f.since.elapsed().as_millis() as u64);
                 let e = f.picker.key(k);
                 self.picked(e, ui);
             }

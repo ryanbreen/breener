@@ -106,6 +106,12 @@ impl Play {
                 self.run(30_000, |w| w.b.tab().is_none_or(|t| !t.loading));
                 self.run(100, |_| false);
             }
+            ("theme", _) => {
+                if !Theme::select(rest) {
+                    return Err(format!("there is no theme {rest:?}").into());
+                }
+                self.send(&UiEvent::Layout);
+            }
             ("rest", [n]) => self.run(*n as u64, |_| false),
             ("move", [x, y]) => self.pointer(*x, *y, false),
             ("click", [x, y]) => {
@@ -115,6 +121,11 @@ impl Play {
                 self.pointer(*x, *y, false);
                 // Nobody does the next thing before they see something of this one.
                 self.run(60, |_| false);
+            }
+            // The middle of a text on the page.
+            ("press", _) => {
+                let (x, y) = self.window.spot(rest).ok_or_else(|| format!("the page does not say {rest:?}"))?;
+                self.line(&format!("click {x} {y}"))?;
             }
             ("double", [x, y]) => {
                 self.time += 1000;

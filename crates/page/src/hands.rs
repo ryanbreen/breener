@@ -52,6 +52,8 @@ pub struct Hands {
     at: (i32, i32),
     /// Whether the caret, or what has the keyboard, has to be seen after the next drawing.
     follow: bool,
+    /// Whether a field says something else than when its lines were measured.
+    pub stale: bool,
     pub was_target: Option<NodeId>,
     /// Whether the page was asked for its first field already.
     started: bool,
@@ -666,6 +668,7 @@ impl Page {
         }
         self.hands.fields.back = false;
         self.hands.goal = None;
+        self.hands.stale = true;
         if matches!(self.hands.popup, Some(Popup { what: What::Said { .. }, .. })) {
             self.close();
         }

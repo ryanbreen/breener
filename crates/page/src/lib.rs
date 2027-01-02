@@ -246,6 +246,15 @@ impl Page {
     }
 
     fn hear(&mut self, m: ToPage) {
+        // Where a line begins, and what is below the mouse, is known for the letters that were drawn.
+        let by_place = match &m {
+            ToPage::Key { down: true, key, .. } => key.starts_with("Arrow") || key.starts_with("Page") || key == "Home" || key == "End",
+            ToPage::Touch { on, .. } => *on == scene::Move::Down,
+            _ => false,
+        };
+        if by_place && self.hands.stale {
+            self.work();
+        }
         match m {
             ToPage::Open { url, view } => {
                 let Some(url) = Url::parse(&url) else { return };
@@ -662,6 +671,7 @@ impl Page {
     }
 
     fn lay_out(&mut self, doc: &Document, sheets: &[Rc<SheetTree>], complete: bool) {
+        self.hands.stale = false;
         let base = self.base.clone();
         let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
         let start = Instant::now();
