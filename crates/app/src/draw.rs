@@ -21,10 +21,28 @@ fn cached(font: &Font, slant: bool) -> CachedFont {
     CachedFont::new(if slant { font.slanted() } else { font.clone() }, 8192)
 }
 
+/// How many pictures and shapes of a page may be on the graphics device at once, and how many bytes of pictures. Breenix
+/// gives a program 256 things there and 192 MB, and letters need their part of it.
+const PICTURES: usize = 80;
+const SHAPES: usize = 80;
+const BYTES: usize = 80 << 20;
+
+struct Picture {
+    w: u32,
+    h: u32,
+    pixels: Vec<u8>,
+    texture: Option<Texture>,
+    /// The device would not take it.
+    refused: bool,
+    /// When it was last drawn.
+    used: u64,
+}
+
 /// What one page brought with it.
 #[derive(Default)]
 pub struct Brush {
-    pictures: HashMap<u32, (Texture, (i32, i32))>,
+    pictures: HashMap<u32, Picture>,
+    clock: u64,
     fonts: HashMap<u16, Font>,
     cached: HashMap<Key, CachedFont>,
 }
@@ -35,16 +53,43 @@ impl Brush {
             self.fonts.insert(number, f);
         }
     }
-    pub fn picture(&mut self, id: u32, w: u32, h: u32, pixels: &[u8]) {
+    /// Keep a picture, and give it to the graphics device at once if the page is SHOWN and there is room.
+    pub fn picture(&mut self, id: u32, w: u32, h: u32, pixels: Vec<u8>, shown: bool) {
         if u64::from(w) * u64::from(h) * 4 != pixels.len() as u64 {
             return;
         }
-        if let Some(t) = texture(w, h, pixels) {
-            self.pictures.insert(id, (t, (w as i32, h as i32)));
+        self.pictures.insert(id, Picture { w, h, pixels, texture: None, refused: false, used: 0 });
+        let (count, bytes) = self.held();
+        if shown && count <= PICTURES / 2 && bytes <= BYTES / 2 {
+            self.ready(id);
         }
     }
     pub fn has(&self, id: u32) -> bool {
         self.pictures.contains_key(&id)
+    }
+    /// How many pictures are on the device, and their bytes.
+    fn held(&self) -> (usize, usize) {
+        self.pictures.values().filter(|p| p.texture.is_some()).fold((0, 0), |a, p| (a.0 + 1, a.1 + p.pixels.len()))
+    }
+    /// A picture on the device. Those that were not drawn for the longest time go when there is no room for it.
+    fn ready(&mut self, id: u32) -> Option<(&Texture, (i32, i32))> {
+        self.clock += 1;
+        let p = self.pictures.get_mut(&id)?;
+        p.used = self.clock;
+        if p.texture.is_none() && !p.refused {
+            let more = p.pixels.len();
+            let (mut count, mut bytes) = self.held();
+            while count >= PICTURES || count > 0 && bytes + more > BYTES {
+                let Some(old) = self.pictures.values_mut().filter(|p| p.texture.is_some()).min_by_key(|p| p.used) else { break };
+                old.texture = None;
+                (count, bytes) = (count - 1, bytes - old.pixels.len());
+            }
+            let p = self.pictures.get_mut(&id)?;
+            p.texture = texture(p.w, p.h, &p.pixels);
+            p.refused = p.texture.is_none();
+        }
+        let p = self.pictures.get(&id)?;
+        p.texture.as_ref().map(|t| (t, (p.w as i32, p.h as i32)))
     }
     pub fn forget(&mut self, id: u32) {
         self.pictures.remove(&id);
@@ -52,9 +97,12 @@ impl Brush {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
-    /// What the graphics device had is gone. The page sends its pictures again, and the fonts are still here.
-    pub fn lost(&mut self) {
-        self.pictures.clear();
+    /// Leave the graphics device, or start anew after it was lost: nothing of this page is there until it is drawn again.
+    pub fn rest(&mut self) {
+        for p in self.pictures.values_mut() {
+            p.texture = None;
+            p.refused = false;
+        }
         self.cached.clear();
     }
 }
@@ -117,7 +165,9 @@ enum Tile {
 pub struct Tools {
     fonts: HashMap<u16, Option<Font>>,
     cached: HashMap<Key, CachedFont>,
-    tiles: HashMap<Tile, Option<Texture>>,
+    /// The shapes, and in which frame each was last drawn.
+    tiles: HashMap<Tile, (Option<Texture>, u64)>,
+    frame: u64,
     losses: u64,
 }
 impl Tools {
@@ -175,10 +225,16 @@ impl Tools {
         out
     }
     fn tile(&mut self, key: Tile, make: impl FnOnce() -> Option<Image>) -> Option<&Texture> {
-        if self.tiles.len() > 600 {
-            self.tiles.clear();
+        if self.tiles.len() >= SHAPES && !self.tiles.contains_key(&key) {
+            let now = self.frame;
+            self.tiles.retain(|_, t| t.1 == now);
+            if self.tiles.len() >= SHAPES {
+                self.tiles.clear();
+            }
         }
-        self.tiles.entry(key).or_insert_with(|| make().and_then(|i| texture(i.w, i.h, i.pixels.as_flattened()))).as_ref()
+        let tile = self.tiles.entry(key).or_insert_with(|| (make().and_then(|i| texture(i.w, i.h, i.pixels.as_flattened())), 0));
+        tile.1 = self.frame;
+        tile.0.as_ref()
     }
 }
 
@@ -313,6 +369,7 @@ fn ink(c: Color) -> Ink4 {
 
 /// Draw a page into its place on the screen.
 pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scene, port: Area, scale: f32, scroll: (f32, f32), scrollers: &HashMap<u32, (f32, f32)>, marks: &[Mark]) {
+    tools.frame += 1;
     fb.push_clip(port);
     fb.clear(ink(scene.canvas));
     let mut texts = Texts::default();
@@ -441,7 +498,7 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
                 }
             }
             Item::Picture { id, first, step, .. } => {
-                if let Some((t, size)) = brush.pictures.get(id) {
+                if let Some((t, size)) = brush.ready(*id) {
                     let origin = (place.x(first[0]), place.y(first[1]));
                     fb.push_clip(room);
                     let one = step.0 <= 0.0 && step.1 <= 0.0;

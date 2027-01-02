@@ -277,10 +277,6 @@ impl Page {
                 }
             }
             ToPage::Font { .. } => {}
-            ToPage::Again => {
-                self.pictures.again();
-                self.repaint = true;
-            }
             ToPage::Press { what } => {
                 if let Body::Done(doc) = &mut self.body {
                     self.dirty |= doc.with_index(what).is_some_and(|n| press::press(doc, n));

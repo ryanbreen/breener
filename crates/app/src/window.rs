@@ -1362,6 +1362,7 @@ impl App for Window {
         if self.tools.check() {
             self.b.again();
         }
+        self.b.rest_others();
         let (port, scale) = (self.port(), self.page_scale());
         let stops = self.stop_areas();
         let Self { b, tools, marks, .. } = self;
