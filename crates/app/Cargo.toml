@@ -14,6 +14,7 @@ breener-net = { path = "../net" }
 breener-text = { path = "../text" }
 breener-picture = { path = "../picture" }
 breener-page = { path = "../page" }
+breener-store = { path = "../store" }
 breener-url = { path = "../url" }
 breener-wire = { path = "../wire" }
 breengel = { path = "../../deps/libs/breengel" }

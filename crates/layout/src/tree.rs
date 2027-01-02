@@ -7,6 +7,7 @@ use crate::math::{Math, Part, ATTRS};
 use breener_css::style::*;
 use breener_css::{Computed, Pseudo, Style, Styles};
 use breener_dom::{a, Atom, Document, Element, Kind as NodeKind, NodeId, Ns};
+use breener_form::Kind as Control;
 use std::rc::Rc;
 
 pub type BoxId = u32;
@@ -35,9 +36,8 @@ pub enum What {
     Svg(NodeId),
     /// Something that this browser does not show yet, as an empty frame.
     Frame { keeps: bool },
-    Check { round: bool, on: bool },
-    /// A bar and how much of it is full, from 0 to 1.
-    Bar(f32),
+    /// A control that is drawn as it stands in the document: a box to tick, a slider, or a bar.
+    Control,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +76,8 @@ pub struct LBox {
     pub children: Vec<Child>,
     /// The sign of a list's item, when it stands beside the text.
     pub marker: Option<Marker>,
+    /// How the words look that stand in an empty field.
+    pub hint: Option<Rc<Style>>,
     /// The box around it in the tree. For the box at the top, itself.
     pub parent: BoxId,
     /// How many columns and rows a cell spans, or a column.
@@ -172,7 +174,7 @@ fn blank(c: char) -> bool {
 
 impl<'a> Builder<'a> {
     fn add(&mut self, node: Option<NodeId>, style: Rc<Style>, kind: Kind, parent: BoxId) -> BoxId {
-        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, parent, span: (1, 1) });
+        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, hint: None, parent, span: (1, 1) });
         (self.boxes.len() - 1) as BoxId
     }
     fn style(&self, id: BoxId) -> &Rc<Style> {
@@ -636,21 +638,7 @@ impl<'a> Builder<'a> {
             self.marker(&mut inside, n, c);
         }
         self.pseudo(&mut inside, n, c, Pseudo::Before);
-        if let Some(text) = self.control(n, e) {
-            let style = match (text.1, c.pseudo(Pseudo::Placeholder)) {
-                (true, Some(s)) => s.clone(),
-                _ => c.style.clone(),
-            };
-            if text.1 {
-                let p = self.add(None, Rc::new(Style { display: Display::Inline, ..style.anonymous(Display::Inline) }), Kind::Inline, own);
-                inside.run.items.push(Item::Open(p, true));
-                inside.open.push(p);
-                self.text(&mut inside, &text.0, p);
-                inside.open.pop();
-                inside.run.items.push(Item::Close(p, true));
-            } else {
-                self.text(&mut inside, &text.0, own);
-            }
+        if self.control(&mut inside, n, e, c) {
         } else if e.ns == Ns::MathMl && e.name.as_str() == "mtd" {
             self.cell_of_formula(&mut inside, n, c);
         } else {
@@ -989,37 +977,72 @@ impl<'a> Builder<'a> {
         self.counters.leave(self.depth + 1);
     }
 
-    /// The text that a control shows, and whether it is only a hint of what belongs there.
-    fn control(&self, n: NodeId, e: &Element) -> Option<(String, bool)> {
-        if e.ns != Ns::Html {
-            return None;
-        }
+    /// What is in a control. What somebody writes is not in the boxes: the line there only keeps its room. Given back is
+    /// whether this is one with something of its own.
+    fn control(&mut self, f: &mut Filling, n: NodeId, e: &Element, c: &Computed) -> bool {
         let doc = self.src.doc;
-        let hint = || e.attr(Atom::new("placeholder")).map(|p| (p.to_owned(), true));
-        match e.name {
-            a::INPUT => {
-                let kind = e.attr(a::TYPE).unwrap_or("text").to_ascii_lowercase();
-                let value = e.attr(a::VALUE).filter(|v| !v.is_empty());
-                Some(match (&*kind, value) {
-                    ("submit", None) => ("Submit".into(), false),
-                    ("reset", None) => ("Reset".into(), false),
-                    ("file", _) => ("Choose File".into(), false),
-                    ("password", Some(v)) => ("\u{2022}".repeat(v.chars().count()), false),
-                    (_, Some(v)) => (v.into(), false),
-                    (_, None) => hint().unwrap_or(("\u{200b}".into(), false)),
-                })
+        let own = f.id;
+        if e.is(a::OPTION) && doc.parent(n).is_some() {
+            self.text(f, &breener_form::option_label(doc, n), own);
+            return true;
+        }
+        let Some(kind) = Control::of(e) else { return false };
+        match kind {
+            Control::Button => return e.name == a::INPUT && { self.text(f, e.attr(a::VALUE).unwrap_or(""), own); true },
+            Control::Submit | Control::Reset if e.name == a::INPUT => {
+                let usual = if kind == Control::Submit { "Submit" } else { "Reset" };
+                self.text(f, e.attr(a::VALUE).unwrap_or(usual), own);
             }
-            a::TEXTAREA => {
-                let text = doc.text(n);
-                Some(if text.is_empty() { hint().unwrap_or((text, false)) } else { (text, false) })
+            Control::File => {
+                if let Some(s) = c.pseudo(Pseudo::FileButton).filter(|s| s.display != Display::None) {
+                    let button = self.add(None, Rc::new(Style { display: Display::InlineBlock, ..(**s).clone() }), Kind::Box, own);
+                    let mut inside = Filling::new(button);
+                    self.text(&mut inside, if e.attr(Atom::new("multiple")).is_some() { "Choose Files" } else { "Choose File" }, button);
+                    self.boxes[button as usize].children = self.finish(inside);
+                    self.place(f, button);
+                }
+                let files = e.state.as_ref().map_or(&[][..], |s| &s.files);
+                let text = match files {
+                    [] => "No file chosen".to_owned(),
+                    [one] => one.name.to_string(),
+                    all => format!("{} files", all.len()),
+                };
+                self.text(f, &text, own);
             }
-            a::SELECT => {
-                let options: Vec<NodeId> = doc.all(n).filter(|&o| doc.is(o, a::OPTION)).collect();
-                let chosen = options.iter().find(|&&o| doc.el(o).is_some_and(|e| e.attr(a::SELECTED).is_some())).or(options.first());
-                let text = chosen.map(|&o| doc.text(o).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
-                Some((text + " \u{25be}", false))
+            Control::Select if breener_form::rows(doc, n) > 1 || breener_form::is_multiple(doc, n) => return false,
+            Control::Select => self.choice(f, n, c),
+            Control::Checkbox | Control::Radio | Control::Range | Control::Color => {}
+            k if k.is_typed() || k.is_dated() => {
+                self.boxes[own as usize].hint = c.pseudo(Pseudo::Placeholder).cloned();
+                self.text(f, "\u{200b}", own);
             }
-            _ => None,
+            _ => return false,
+        }
+        true
+    }
+    /// What is chosen in a list that opens. It is as wide as the longest of its options, which stand here without any
+    /// height, and the sign at its end has room too.
+    fn choice(&mut self, f: &mut Filling, n: NodeId, c: &Computed) {
+        const LONGEST: usize = 6;
+        let doc = self.src.doc;
+        let own = f.id;
+        let clean = |o: NodeId| breener_form::option_label(doc, o);
+        let chosen = breener_form::chosen(doc, n).first().map(|o| clean(*o)).filter(|t| !t.is_empty()).unwrap_or("\u{200b}".into());
+        let mut all: Vec<String> = breener_form::options(doc, n).into_iter().map(clean).collect();
+        all.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
+        all.truncate(LONGEST);
+        let room = breener_css::Len::Px(if c.style.appearance == Appearance::Auto { 16.0 } else { 0.0 });
+        let mut plain = c.style.anonymous(Display::Block);
+        plain.margin[if plain.is_rtl() { 3 } else { 1 }] = room;
+        (plain.overflow, plain.ellipsis, plain.wrap) = ([Overflow::Clip; 2], true, Wrap::NoWrap);
+        let hidden = Rc::new(Style { height: breener_css::Len::ZERO, visibility: Visibility::Hidden, ..plain.clone() });
+        let plain = Rc::new(plain);
+        for (text, style) in all.iter().map(|t| (t, &hidden)).chain([(&chosen, &plain)]) {
+            let line = self.add(None, style.clone(), Kind::Box, own);
+            let mut inside = Filling::new(line);
+            self.text(&mut inside, text, line);
+            self.boxes[line as usize].children = self.finish(inside);
+            f.children.push(Child::Block(line));
         }
     }
 
@@ -1047,6 +1070,7 @@ impl<'a> Builder<'a> {
         // Only a canvas and a film keep the relation of their sides.
         let keeps = matches!(e.name, a::CANVAS | a::VIDEO);
         let frame = |w: f32, h: f32| Some(Replaced { what: What::Frame { keeps }, natural: Natural { width: Some(w), height: Some(h), ratio: None } });
+        let control = |w: f32, h: f32| Some(Replaced { what: What::Control, natural: Natural { width: Some(w), height: Some(h), ratio: None } });
         let attr = |name: &str| e.attr(Atom::new(name)).and_then(|v| v.trim().parse::<f32>().ok()).filter(|n| n.is_finite());
         match e.name {
             a::IMG => {
@@ -1069,13 +1093,10 @@ impl<'a> Builder<'a> {
                 }
                 found.or(Some(Replaced { what: What::Image("".into()), natural: Natural::default() }))
             }
-            a::INPUT => match &*e.attr(a::TYPE).unwrap_or("").to_ascii_lowercase() {
-                "image" => image(e.attr(a::SRC).map(str::to_owned)),
-                kind @ ("checkbox" | "radio") => {
-                    let size = Natural { width: Some(13.0), height: Some(13.0), ratio: None };
-                    Some(Replaced { what: What::Check { round: kind == "radio", on: e.attr(a::CHECKED).is_some() }, natural: size })
-                }
-                "range" => Some(Replaced { what: What::Bar(0.5), natural: Natural { width: Some(129.0), height: Some(16.0), ratio: None } }),
+            a::INPUT => match Control::of(e) {
+                Some(Control::Image) => image(e.attr(a::SRC).map(str::to_owned)),
+                Some(Control::Checkbox | Control::Radio) if s.appearance == Appearance::Auto => control(13.0, 13.0),
+                Some(Control::Range) => control(129.0, 16.0),
                 _ => None,
             },
             a::VIDEO => {
@@ -1092,11 +1113,8 @@ impl<'a> Builder<'a> {
                 let data = e.attr(a::DATA).filter(|d| !d.is_empty() && (kind.starts_with("image/") || kind.is_empty()));
                 image(data.map(str::to_owned)).filter(|r| r.natural != Natural::default())
             }
-            a::PROGRESS | a::METER => {
-                let (most, least) = (attr("max").unwrap_or(1.0), attr("min").unwrap_or(0.0));
-                let value = attr("value").map_or(0.0, |v| ((v - least) / (most - least).max(0.0001)).clamp(0.0, 1.0));
-                Some(Replaced { what: What::Bar(value), natural: Natural { width: Some(s.font_size * if e.name == a::METER { 5.0 } else { 10.0 }), height: Some(s.font_size), ratio: None } })
-            }
+            a::PROGRESS => control(s.font_size * 10.0, s.font_size),
+            a::METER => control(s.font_size * 5.0, s.font_size),
             _ => None,
         }
     }

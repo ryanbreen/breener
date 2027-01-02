@@ -2,6 +2,7 @@
 //! while it grows.
 
 mod builder;
+mod encode;
 pub mod encoding;
 mod entities;
 pub mod xml;
@@ -33,6 +34,10 @@ impl Parser {
     /// The document as far as it is there.
     pub fn document(&self) -> &Document {
         &self.builder.doc
+    }
+    /// For what a person changes in it while the rest is still on its way.
+    pub fn document_mut(&mut self) -> &mut Document {
+        &mut self.builder.doc
     }
     /// No more text comes.
     pub fn end(mut self) -> Document {

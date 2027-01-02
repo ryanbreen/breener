@@ -18,6 +18,7 @@ dependencies = [
  "breener-net",
  "breener-page",
  "breener-picture",
+ "breener-store",
  "breener-text",
  "breener-url",
  "breener-wire",
@@ -64,6 +65,7 @@ version = "0.1.0"
 dependencies = [
  "breener-css",
  "breener-dom",
+ "breener-form",
  "breener-html",
  "breener-text",
 ]
@@ -72,6 +74,7 @@ dependencies = [
 name = "breener-net"
 version = "0.1.0"
 dependencies = [
+ "breener-store",
  "breener-url",
  "breener-wire",
  "bu-cipher",
@@ -89,6 +92,7 @@ version = "0.1.0"
 dependencies = [
  "breener-css",
  "breener-dom",
+ "breener-form",
  "breener-html",
  "breener-layout",
  "breener-picture",
@@ -108,6 +112,14 @@ dependencies = [
  "bu-crc",
  "bu-flate",
  "bu-sys",
+]
+
+[[package]]
+name = "breener-store"
+version = "0.1.0"
+dependencies = [
+ "breener-url",
+ "breener-wire",
 ]
 
 [[package]]

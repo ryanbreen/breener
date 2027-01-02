@@ -10,8 +10,9 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 struct All {
-    /// Until when, and whether for the names below it too.
-    secure: HashMap<String, (i64, bool)>,
+    /// Until when, whether for the names below it too, and when it was said. That is 0 if a private tab heard it, and
+    /// then it is not written down.
+    secure: HashMap<String, (i64, bool, i64)>,
     /// The port of UDP for a name and a port, and until when.
     third: HashMap<String, (i64, u16)>,
 }
@@ -31,7 +32,7 @@ impl Known {
                 continue;
             }
             match kind {
-                "tls" => drop(all.secure.insert(host.into(), (end, more == "1"))),
+                "tls" => drop(all.secure.insert(host.into(), (end, more == "1", w.next().and_then(|t| t.parse().ok()).unwrap_or(1)))),
                 "h3" => drop(more.parse().map(|p| all.third.insert(host.into(), (end, p)))),
                 _ => {}
             }
@@ -41,8 +42,8 @@ impl Known {
     fn write(&self, all: &All) {
         let Some(path) = &self.path else { return };
         let mut text = String::new();
-        for (host, (end, below)) in &all.secure {
-            text += &format!("tls {host} {end} {}\n", u8::from(*below));
+        for (host, (end, below, since)) in all.secure.iter().filter(|s| s.1 .2 != 0) {
+            text += &format!("tls {host} {end} {} {since}\n", u8::from(*below));
         }
         for (host, (end, port)) in &all.third {
             text += &format!("h3 {host} {end} {port}\n");
@@ -54,7 +55,7 @@ impl Known {
         let all = lock(&self.all);
         let mut name = host;
         loop {
-            if all.secure.get(name).is_some_and(|(end, below)| *end > now() && (*below || name == host)) {
+            if all.secure.get(name).is_some_and(|(end, below, _)| *end > now() && (*below || name == host)) {
                 return true;
             }
             match name.split_once('.') {
@@ -71,7 +72,15 @@ impl Known {
         lock(&self.all).third.insert(format!("{}:{}", url.host, url.port()), (0, 0));
     }
 
-    pub fn hear(&self, url: &Url, answer: &Answer) {
+    /// Forget what was said at this time or later, and all ways that are only faster.
+    pub fn clear(&self, since: i64) {
+        let mut all = lock(&self.all);
+        all.secure.retain(|_, s| s.2 < since);
+        all.third.clear();
+        self.write(&all);
+    }
+
+    pub fn hear(&self, url: &Url, answer: &Answer, private: bool) {
         if url.scheme != "https" {
             return;
         }
@@ -86,15 +95,17 @@ impl Known {
             match age {
                 Some(0) => changed |= all.secure.remove(&url.host).is_some(),
                 Some(age) => {
-                    let new = (now() + age.clamp(0, 63_072_000), below);
+                    let before = all.secure.get(&url.host).map(|o| o.2);
+                    let said = if private { before.unwrap_or(0) } else { before.filter(|b| *b != 0).unwrap_or_else(now) };
+                    let new = (now() + age.clamp(0, 63_072_000), below, said);
                     let old = all.secure.insert(url.host.clone(), new);
                     // Each answer says it once more, and a day more or less is not worth a file.
-                    changed |= old.is_none_or(|o| o.1 != below || new.0 - o.0 > 86400);
+                    changed |= said != 0 && old.is_none_or(|o| o.1 != below || o.2 != said || new.0 - o.0 > 86400);
                 }
                 None => {}
             }
         }
-        if let Some(field) = header(answer, "alt-svc") {
+        if let Some(field) = header(answer, "alt-svc").filter(|_| !private) {
             let key = format!("{}:{}", url.host, url.port());
             if let Some((port, age)) = third(field) {
                 let old = all.third.get(&key).copied();

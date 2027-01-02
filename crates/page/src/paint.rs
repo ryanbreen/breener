@@ -1,11 +1,11 @@
 //! From boxes with their places to a list of things to draw, in the order of CSS 2.1, appendix E.
 
 use crate::after;
-use crate::scene::{Color, Item, Layer, Rect, Text};
+use crate::scene::{Color, Item, Layer, Look, Rect, Text};
 use breener_css::style::*;
 use breener_css::{Len, Rgba, Style};
 use breener_dom::{a, Document, NodeId};
-use crate::press::target;
+use crate::fields::Fields;
 use breener_layout::{BoxId, Edge, Frag, Kind, Natural, Piece, Replaced, Tree, What};
 use breener_text::{Face, Fonts, Spec, COLOR};
 use std::collections::HashMap;
@@ -71,10 +71,10 @@ struct Line {
     down: f32,
 }
 #[derive(Clone)]
-struct Env {
-    fade: f32,
+pub(crate) struct Env {
+    pub fade: f32,
     /// The nearest color behind this that nothing shines through.
-    behind: Rgba,
+    pub behind: Rgba,
     lines: Rc<Vec<Line>>,
     /// What is behind letters that let it shine through, as one color.
     shine: Option<Rgba>,
@@ -103,20 +103,23 @@ pub struct Painter<'a> {
     pub fonts: &'a Fonts,
     pub art: &'a mut dyn Gallery,
     pub scale: f32,
+    pub dark: bool,
+    pub fields: &'a mut Fields,
     pub items: Vec<Item>,
     pub links: Vec<Arc<str>>,
+    pub apart: Vec<(u32, u8)>,
     /// A whole address from one in the page.
     pub resolve: &'a dyn Fn(&str) -> String,
     numbers: HashMap<NodeId, u32>,
-    /// What a click on these elements changes.
-    presses: HashMap<NodeId, Option<NodeId>>,
     /// The element whose background is that of the whole page.
     root_look: Option<BoxId>,
     scrollers: u32,
     /// The boxes with round corners that cut off what is drawn now.
     round: Vec<(Rect, [f32; 4])>,
     /// In how many parts that do not scroll away with the page this is.
-    staying: u32,
+    pub staying: u32,
+    /// The parts that scroll by themselves, or not at all, and that are open now.
+    pub around: Vec<Layer>,
     /// What the pictures of a background are drawn in, if they are a mask.
     tint: Option<Rgba>,
 }
@@ -126,8 +129,9 @@ fn rgba(c: Rgba, fade: f32) -> Color {
 }
 
 /// Everything there is to draw, and the color behind all of it.
-pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a mut dyn Gallery, scale: f32, dark: bool, root: &Frag, resolve: &'a dyn Fn(&str) -> String) -> (Vec<Item>, Vec<Arc<str>>, Color) {
-    let mut p = Painter { tree, doc, fonts, art, scale, items: Vec::new(), links: Vec::new(), resolve, numbers: HashMap::new(), presses: HashMap::new(), root_look: None, scrollers: 0, round: Vec::new(), staying: 0, tint: None };
+pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a mut dyn Gallery, scale: f32, dark: bool, root: &Frag, resolve: &'a dyn Fn(&str) -> String, fields: &'a mut Fields, over: &mut dyn FnMut(&mut Painter)) -> (Vec<Item>, (Vec<Arc<str>>, Vec<(u32, u8)>), Color) {
+    fields.rooms.clear();
+    let mut p = Painter { tree, doc, fonts, art, scale, dark, fields, items: Vec::new(), links: Vec::new(), apart: Vec::new(), resolve, numbers: HashMap::new(), root_look: None, scrollers: 0, round: Vec::new(), staying: 0, around: Vec::new(), tint: None };
     let first = |f: &Frag, name| f.children.iter().find(|c| tree[c.id].node.is_some_and(|n| doc.is(n, name))).cloned();
     let seen = |id: BoxId| {
         let s = &tree[id].style;
@@ -155,7 +159,8 @@ pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a m
     }
     let env = Env { fade: 1.0, behind: canvas, lines: Rc::default(), shine: None };
     p.one(root, 0.0, 0.0, &env, true);
-    (p.items, p.links, canvas.0)
+    over(&mut p);
+    (p.items, (p.links, p.apart), canvas.0)
 }
 
 /// Whether a shadow that is this soft reaches a place.
@@ -220,14 +225,14 @@ impl<'a> Painter<'a> {
         &tree[id].style
     }
     /// The nearest edge of a pixel of the screen.
-    fn snap(&self, v: f32) -> f32 {
+    pub fn snap(&self, v: f32) -> f32 {
         (v * self.scale).round() / self.scale
     }
-    fn snapped(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
+    pub fn snapped(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
         let (x0, y0) = (self.snap(x), self.snap(y));
         [x0, y0, self.snap(x + w) - x0, self.snap(y + h) - y0]
     }
-    fn rect(&mut self, at: Rect, color: Rgba, fade: f32) {
+    pub fn rect(&mut self, at: Rect, color: Rgba, fade: f32) {
         let color = rgba(color, fade);
         if at[2] > 0.0 && at[3] > 0.0 && color[3] > 0 {
             // What fills a box with round corners has them too.
@@ -246,8 +251,14 @@ impl<'a> Painter<'a> {
         }
     }
     /// Draw what EACH draws inside some layers, and leave them out if that was nothing.
-    fn inside(&mut self, layers: &[Layer], each: impl FnOnce(&mut Self)) {
-        let (first, round) = (self.items.len(), self.round.len());
+    pub fn inside(&mut self, layers: &[Layer], each: impl FnOnce(&mut Self)) {
+        let (first, round, around) = (self.items.len(), self.round.len(), self.around.len());
+        for l in layers.iter().filter(|l| !matches!(l, Layer::Clip { .. })) {
+            if let Layer::Scroll { id, at, size } = l {
+                self.fields.rooms.insert(*id, (*at, size.1));
+            }
+            self.around.push(l.clone());
+        }
         self.round.extend(layers.iter().filter_map(|l| match l {
             Layer::Clip { at, radius } if *radius != [0.0; 4] => Some((*at, *radius)),
             _ => None,
@@ -255,6 +266,7 @@ impl<'a> Painter<'a> {
         self.items.extend(layers.iter().cloned().map(|layer| Item::Begin { layer }));
         each(self);
         self.round.truncate(round);
+        self.around.truncate(around);
         if self.items.len() == first + layers.len() {
             self.items.truncate(first);
         } else {
@@ -325,8 +337,10 @@ impl<'a> Painter<'a> {
         let s = self.style(f.id);
         let (x, y) = self.corner(f, x, y);
         // Pages lay a box that cannot be seen over what opens and closes.
-        if real && s.opacity <= 0.0 && matches!(self.tree[f.id].kind, Kind::Replaced(Replaced { what: What::Check { .. }, .. })) && s.visibility == Visibility::Visible {
-            self.link(f.id, [x, y, f.w, f.h]);
+        if real && s.opacity <= 0.0 && matches!(self.tree[f.id].kind, Kind::Replaced(Replaced { what: What::Control, .. })) && s.visibility == Visibility::Visible {
+            if let Some(n) = self.tree[f.id].node {
+                self.press(n, [x, y, f.w, f.h], s, true);
+            }
         }
         if real && (s.opacity <= 0.0 || s.transform.iter().any(|t| matches!(t, Transform::Scale(a, b) if *a == 0.0 || *b == 0.0)) || s.scale.0 == 0.0 || s.scale.1 == 0.0) {
             return;
@@ -574,12 +588,21 @@ impl<'a> Painter<'a> {
                 // From here on the elements are enough.
                 let own = std::iter::once(n).chain(doc.ancestors(n)).find(|n| doc.el(*n).is_some_and(|e| match e.name {
                     a::A | a::AREA => e.attr(a::HREF).is_some(),
-                    a::SUMMARY | a::LABEL | a::INPUT => self.presses.entry(*n).or_insert_with(|| target(doc, *n)).is_some(),
+                    a::SUMMARY => breener_form::details_of(doc, *n).is_some(),
+                    a::LABEL | a::INPUT | a::BUTTON | a::SELECT | a::TEXTAREA | a::OPTION | a::OPTGROUP => e.is(e.name),
                     _ => false,
                 }));
                 let Some(link) = own else { return };
-                if let Some(Some(n)) = self.presses.get(&link) {
-                    return self.items.push(Item::Press { at, what: n.index() as u32 });
+                let name = doc.el(link).map_or(a::A, |e| e.name);
+                if !matches!(name, a::A | a::AREA) {
+                    let s: &'a Style = &tree[id].style;
+                    return match name {
+                        a::SUMMARY => self.items.push(Item::Press { at, what: link.index() as u32, own: false, look: Look::Hand }),
+                        // The words of a label can be chosen like others.
+                        a::LABEL => self.press(link, at, s, false),
+                        a::INPUT | a::TEXTAREA => {}
+                        _ => self.press(link, at, s, true),
+                    };
                 }
                 let to = match self.numbers.get(&link) {
                     Some(n) => *n,
@@ -587,6 +610,10 @@ impl<'a> Painter<'a> {
                         let href = doc.el(link).and_then(|e| e.attr(a::HREF)).unwrap_or("");
                         let n = self.links.len() as u32;
                         self.links.push((self.resolve)(href).into());
+                        let how = doc.el(link).map_or(0, crate::hands::apart);
+                        if how != 0 {
+                            self.apart.push((n, how));
+                        }
                         self.numbers.insert(link, n);
                         n
                     }
@@ -651,14 +678,23 @@ impl<'a> Painter<'a> {
         for l in env.lines.iter().filter(|l| l.which < 2) {
             self.rule(l, x, base, f.w, env);
         }
+        self.letters(t, x, base, f.w, color, env.fade, env.behind);
+        for l in env.lines.iter().filter(|l| l.which == 2) {
+            self.rule(l, x, base, f.w, env);
+        }
+        self.link(f.id, [x, y, f.w, f.h]);
+    }
+    /// Letters on a line whose base is at BASE, over this color.
+    #[allow(clippy::too_many_arguments)]
+    pub fn letters(&mut self, t: &breener_layout::Text, x: f32, base: f32, wide: f32, color: Rgba, fade: f32, behind: Rgba) {
         let empty = t.shown.chars().all(|c| c == ' ');
         if color.alpha() > 0 || t.blank || !empty {
             // Letters through which something shines are mixed here with what is behind them.
-            let color = if color.alpha() == 255 || color.alpha() == 0 { color } else { color.over(env.behind) };
+            let color = if color.alpha() == 255 || color.alpha() == 0 { color } else { color.over(behind) };
             let whole = Text {
                 x,
                 y: base,
-                w: f.w,
+                w: wide,
                 size: t.size,
                 font: t.face.number,
                 bold: t.face.bold,
@@ -676,7 +712,7 @@ impl<'a> Painter<'a> {
                 self.items.push(Item::Text { text: whole });
             }
         }
-        if t.face.number == COLOR && env.fade > 0.0 {
+        if t.face.number == COLOR && fade > 0.0 {
             let shown: Vec<char> = t.shown.chars().collect();
             let mut pen = x;
             let mut wide = Vec::new();
@@ -686,17 +722,13 @@ impl<'a> Painter<'a> {
                     let side = self.snap(t.size * 1.25).max(1.0);
                     let at = [self.snap(pen + (w - side) / 2.0), self.snap(base - t.size * 1.02), side, side];
                     let px = (side * self.scale).round() as u32;
-                    if let Some(id) = self.art.number(&Art::Letter(c), (px, px), self.height(y)) {
+                    if let Some(id) = self.art.number(&Art::Letter(c), (px, px), self.height(base)) {
                         self.items.push(Item::Picture { id, area: at, first: at, step: (side, side) });
                     }
                 }
                 pen += w + t.spacing;
             }
         }
-        for l in env.lines.iter().filter(|l| l.which == 2) {
-            self.rule(l, x, base, f.w, env);
-        }
-        self.link(f.id, [x, y, f.w, f.h]);
     }
     /// A very long line, in parts that the window can leave out.
     fn long(&mut self, whole: Text, face: Face) {
@@ -914,7 +946,7 @@ impl<'a> Painter<'a> {
                 self.border(&own, around, [s.outline_width; 4], r.map(|n| if n > 0.0 { n + d } else { 0.0 }), env.fade);
             }
         }
-        if self.tree[f.id].node.is_some_and(|n| matches!(self.doc.el(n), Some(e) if matches!(e.name, a::A | a::SUMMARY | a::LABEL))) {
+        if self.tree[f.id].node.is_some_and(|n| matches!(self.doc.el(n), Some(e) if matches!(e.name, a::A | a::SUMMARY | a::LABEL | a::OPTION | a::OPTGROUP))) {
             self.link(f.id, [x, y, f.w, f.h]);
         }
     }
@@ -1153,7 +1185,7 @@ impl<'a> Painter<'a> {
     /// A picture, or what stands for something that is not shown yet.
     fn replaced(&mut self, f: &Frag, x: f32, y: f32, env: &Env) {
         let tree: &'a Tree = self.tree;
-        let Kind::Replaced(r) = &tree[f.id].kind else { return };
+        let Kind::Replaced(r) = &tree[f.id].kind else { return self.control(f, x, y, env) };
         let s = self.style(f.id);
         if s.visibility != Visibility::Visible || !matches!(f.piece, Piece::Box) {
             return;
@@ -1176,29 +1208,7 @@ impl<'a> Painter<'a> {
                 }
                 return;
             }
-            What::Check { round, on } => {
-                let side = room[2].min(room[3]);
-                let radius = [if *round { side / 2.0 } else { side / 5.0 }; 4];
-                let at = [room[0], room[1], side, side];
-                if *on {
-                    self.items.push(Item::Round { at, radius, color: [0, 110, 230, 255] });
-                    let d = side * 0.3;
-                    self.items.push(Item::Round { at: [at[0] + d, at[1] + d, side - 2.0 * d, side - 2.0 * d], radius: radius.map(|r| r * 0.4), color: [255; 4] });
-                } else {
-                    self.items.push(Item::Round { at, radius, color: [255; 4] });
-                    self.items.push(Item::Ring { at, radius, width: [1.0; 4], color: [128, 128, 128, 255] });
-                }
-                return self.link(f.id, at);
-            }
-            What::Bar(part) => {
-                let high = room[3].min(8.0);
-                let at = [room[0], room[1] + (room[3] - high) / 2.0, room[2], high];
-                self.items.push(Item::Round { at, radius: [high / 2.0; 4], color: [128, 128, 128, 90] });
-                if *part > 0.0 {
-                    self.items.push(Item::Round { at: [at[0], at[1], at[2] * part, high], radius: [high / 2.0; 4], color: [0, 110, 230, 255] });
-                }
-                return;
-            }
+            What::Control => return self.control(f, x, y, env),
         };
         let (w, h) = (r.natural.width, r.natural.height);
         let fits = |way: fn(f32, f32) -> f32| match (w, h) {

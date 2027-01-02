@@ -66,3 +66,6 @@ pub fn reload(fb: &mut Surface, at: Rect, color: Color) {
     let tip = arc[0];
     draw(fb, at, color, 7, &[&arc, &[[tip[0] + 0.4, tip[1] - 3.6], tip, [tip[0] - 3.7, tip[1] + 0.1]]]);
 }
+pub fn menu(fb: &mut Surface, at: Rect, color: Color) {
+    draw(fb, at, color, 8, &[&[[3.0, 4.5], [13.0, 4.5]], &[[3.0, 8.0], [13.0, 8.0]], &[[3.0, 11.5], [13.0, 11.5]]]);
+}

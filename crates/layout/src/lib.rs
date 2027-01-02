@@ -12,10 +12,12 @@ mod math;
 mod operators;
 mod table;
 mod tree;
+mod write;
 
 pub use flow::Floats;
 pub use math::{LINE, ROOT};
 pub use images::{choose, svg_size, Natural};
+pub use write::{write, Row, Written};
 pub use tree::{build, BoxId, Child, Item, Kind, LBox, Marker, Replaced, Run, Source, Tree, What};
 
 use breener_css::style::*;

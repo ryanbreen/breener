@@ -49,6 +49,13 @@ pub fn registered(host: &str) -> &str {
     starts.len().checked_sub(shared + 1).map_or(host, |n| &host[starts[n]..])
 }
 
+/// Whether unrelated people have names below this one, so that none of them may speak for all. Also so for an address,
+/// which has nothing below it.
+pub fn is_ending(host: &str) -> bool {
+    let below = format!("x.{host}");
+    registered(&below) == below
+}
+
 impl Url {
     /// The host and its port in as much room as FITS says, without what is at the left. The registered domain is the
     /// last to go, and the end of it always stays.

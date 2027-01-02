@@ -1,10 +1,14 @@
 //! The window: the address line, the tabs, and the page between them and the pointer.
 
-use crate::browser::{Browser, Options};
+use crate::ask::{Ask, Said, What};
+use crate::browser::{self, Browser, Options, Pressed, Wish};
 use crate::draw::{self, Mark, Place, Tools};
 use crate::icons;
+use crate::lists::{Do, Lists, Of};
+use crate::own::State;
+use crate::vault::{self, Vault};
 use crate::words::Words;
-use breener_page::scene::{Item, Layer, Scene};
+use breener_page::scene::{Edit, Held, Item, Layer, Look, Move, Scene, ToPage};
 use breener_url::Url;
 use breengel::app::{self, App, Ui, UiEvent};
 use breengel::tree::{Flag, Node, Role, Tree};
@@ -15,6 +19,7 @@ use libbui::text::{self, Align};
 use libbui::widget::button::{Button, Kind};
 use libbui::widget::context_menu::ContextMenu;
 use libbui::widget::group::draw_floating;
+use libbui::widget::file_picker::{FileKind, FilePicker, PickerEvent};
 use libbui::widget::icon_button::IconButton;
 use libbui::widget::menu_panel::{MenuEvent, MenuItem};
 use libbui::widget::tab_bar::{TabBar, TabEvent};
@@ -23,8 +28,11 @@ use libbui::widget::tooltip::{Hint, Tooltip};
 use libbui::widget::Widget;
 use libbui::{drawing, Key, KeyInput, WidgetEvent};
 use libgfx::surface::Rect as Area;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// The window's size at first, in logical units.
@@ -34,6 +42,11 @@ const GAP: i32 = 6;
 const TOOLTIP: u64 = 1;
 const TOAST: u64 = 2;
 const PROGRESS: u64 = 3;
+const BLINK: u64 = 4;
+const KEEP: u64 = 5;
+const FOLDERS: u64 = 6;
+/// Nobody pastes more than this into a field.
+const PASTED: usize = 4 << 20;
 const CHOSEN: [u8; 4] = [180, 213, 254, 255];
 const CHOSEN_DARK: [u8; 4] = [58, 92, 142, 255];
 const FOUND: [u8; 4] = [255, 236, 150, 255];
@@ -70,33 +83,51 @@ struct Press {
     moved: bool,
 }
 
-/// Where the keyboard can stop: a link by its number, or what can be pressed by its own.
-fn stop_of(item: &Item) -> Option<(&[f32; 4], Result<u32, u32>)> {
-    match item {
-        Item::Link { at, to } => Some((at, Ok(*to))),
-        Item::Press { at, what } => Some((at, Err(*what))),
-        _ => None,
-    }
-}
-
 /// What is under the pointer in the page.
 #[derive(Default)]
 struct Hit {
     link: Option<usize>,
-    /// What the page changes when it is clicked.
-    press: Option<u32>,
+    /// What the page does something with, whether it wants all of the mouse, and how that looks.
+    press: Option<(u32, bool, Look)>,
     text: bool,
     /// The innermost part that scrolls by itself, and how far it can.
     scroller: Option<(u32, (f32, f32))>,
 }
 
 enum Action {
-    OpenLink(String),
-    OpenBehind(String),
+    OpenLink(String, bool),
+    OpenBehind(String, bool),
+    Save(String),
+    Edit(Edit),
+    Paste,
+    Fill,
+    Private,
+    Mark,
+    Show(Of),
+    Clear,
     Copy(String),
     Travel(isize),
     Reload,
     All,
+}
+
+/// What stands over the whole window and has the keyboard.
+enum Talk {
+    Ask(Ask),
+    List(Lists),
+    Files(Box<Files>),
+}
+/// Somebody chooses files for the field WHAT of a page.
+struct Files {
+    picker: FilePicker,
+    reader: breengel::folders::Reader,
+    tab: u64,
+    what: u32,
+    many: bool,
+    kinds: Vec<FileKind>,
+    chosen: Vec<PathBuf>,
+    /// Whether there are more, for a field that takes several.
+    more: Option<Ask>,
 }
 
 pub struct Window {
@@ -108,6 +139,7 @@ pub struct Window {
     forward: IconButton,
     reload: IconButton,
     add: IconButton,
+    more: IconButton,
     address: TextField,
     /// What the address line shows while nobody types in it.
     shown: String,
@@ -129,10 +161,20 @@ pub struct Window {
     at: (i32, i32),
     chosen: Option<(usize, usize)>,
     words: Option<Rc<Words>>,
-    /// The link that the keyboard is at, by its place in the scene.
-    stop: Option<usize>,
-    /// What Enter pressed there, to find it again in the next list.
-    pressed: Option<u32>,
+    /// What the page has the mouse for until the button comes up, and where the page heard of it last.
+    grab: Option<u32>,
+    over: (Option<u32>, (i32, i32)),
+    /// Whether the caret of the page is seen in this half of a second, and whether its clock runs.
+    blink: (bool, bool),
+    talk: Option<Talk>,
+    vault: Option<Box<dyn Vault>>,
+    /// A login that went out, to ask about when the next page is there.
+    keep: Option<(String, String, String)>,
+    never: HashSet<String>,
+    /// Where files were chosen the last time.
+    folder: Vec<u8>,
+    /// Whether the page knows that it has the keyboard.
+    told: bool,
     marks: Vec<Mark>,
     /// Where the page is scrolling to.
     goal: Option<f32>,
@@ -204,12 +246,13 @@ impl Window {
         let dark = is_dark(theme);
         let mut b = Browser::new(options, (SIZE.0 as f32, (SIZE.1 - BAR) as f32), 1.0, dark)?;
         for a in addresses {
-            b.open(breener_url::typed(a), false);
+            b.open(breener_url::typed(a), true, false);
         }
-        if b.tabs.is_empty() {
-            b.open(None, true);
+        if !b.tabs.is_empty() {
+            b.show(0);
+        } else if !b.open_again() {
+            b.open(None, true, false);
         }
-        b.shown = 0;
         let focus = if b.tab().is_some_and(|t| t.url().is_none()) { Focus::Address } else { Focus::Page };
         Ok(Self {
             b,
@@ -220,6 +263,7 @@ impl Window {
             forward: IconButton::new(none, "Forward", icons::forward).shortcut(Shortcut::cmd(b']')),
             reload: IconButton::new(none, "Reload", icons::reload).shortcut(Shortcut::cmd(b'r')),
             add: IconButton::new(none, "New Tab", icons::add).shortcut(Shortcut::cmd(b't')),
+            more: IconButton::new(none, "More", icons::menu),
             address: TextField::new(none, 8000).name("Address").placeholder("Type an address"),
             shown: String::new(),
             fresh: false,
@@ -236,8 +280,15 @@ impl Window {
             clicks: (0, 0, (0, 0)),
             at: (-1, -1),
             chosen: None,
-            stop: None,
-            pressed: None,
+            grab: None,
+            over: (None, (-1, -1)),
+            blink: (true, false),
+            talk: None,
+            vault: vault::of_system(),
+            keep: None,
+            never: HashSet::new(),
+            folder: Vec::new(),
+            told: false,
             words: None,
             marks: Vec::new(),
             goal: None,
@@ -247,6 +298,28 @@ impl Window {
             dark,
             focused: true,
         })
+    }
+
+    /// Keep passwords there, and not with the system.
+    pub fn keep_passwords(&mut self, vault: Box<dyn Vault>) {
+        self.vault = Some(vault);
+    }
+    /// What a script wants to know: the address, the title, what the message says, or what of a field is on the page.
+    pub fn says(&self, what: &str) -> String {
+        let t = self.b.tab();
+        match what {
+            "address" => t.and_then(|t| t.url()).map(Url::to_string).unwrap_or_default(),
+            "title" => t.map(|t| t.title.clone()).unwrap_or_default(),
+            "toast" => self.toast.clone().unwrap_or_default(),
+            "clipboard" => libbui::clipboard::connected().and_then(|c| c.get()).unwrap_or_default(),
+            "question" => match &self.talk {
+                Some(Talk::Ask(a)) => a.dialog.title().to_owned(),
+                Some(Talk::List(_)) => "a list".into(),
+                Some(Talk::Files(_)) => "files".into(),
+                None => String::new(),
+            },
+            _ => self.scene().map(|s| { let w = Words::of(&s); w.text(0..w.len()) }).unwrap_or_default(),
+        }
     }
 
     // ---- Places ----
@@ -278,8 +351,10 @@ impl Window {
         self.back.set_rect(button(0));
         self.forward.set_rect(button(1));
         self.reload.set_rect(button(2));
-        self.add.set_rect(Rect::new(self.size.0 - 8 - high, y, high, high));
-        let (left, right) = (8 + 3 * (high + 2) + GAP, self.size.0 - 8 - high - GAP);
+        self.more.set_rect(Rect::new(self.size.0 - 8 - high, y, high, high));
+        self.add.set_rect(Rect::new(self.size.0 - 10 - 2 * high, y, high, high));
+        let sign = if self.is_private() { PRIVATE } else { 0 };
+        let (left, right) = (8 + 3 * (high + 2) + GAP + sign, self.size.0 - 10 - 2 * high - GAP);
         // In a wide window the line stands in the middle.
         let wide = (right - left).clamp(60, 760.max(self.size.0 / 2));
         let x = ((self.size.0 - wide) / 2).clamp(left, (right - wide).max(left));
@@ -301,6 +376,22 @@ impl Window {
             f.up.set_rect(Rect::new(inner.right() - 3 * high, inner.y, high, high));
         }
         self.b.resize((page.w as f32, page.h as f32), self.scale as f32, self.dark);
+        let whole = self.whole();
+        match &mut self.talk {
+            Some(Talk::Ask(a)) => a.lay_out(whole),
+            Some(Talk::List(l)) => l.lay_out(whole, theme),
+            Some(Talk::Files(f)) => {
+                f.picker.set_window(whole, theme);
+                f.more.iter_mut().for_each(|a| a.lay_out(whole));
+            }
+            None => {}
+        }
+    }
+    fn whole(&self) -> Rect {
+        Rect::new(0, 0, self.size.0, self.size.1)
+    }
+    fn is_private(&self) -> bool {
+        self.b.tab().is_some_and(|t| t.private)
     }
 
     /// Make everything around the page agree with the tab that is seen.
@@ -328,15 +419,15 @@ impl Window {
         if self.seen.0 != t.number {
             self.goal = None;
             (self.chosen, self.press, self.hover) = (None, None, None);
+            (self.grab, self.over.0) = (None, None);
             self.shown.push('\0');
+            self.lay_out(ui);
         }
+        let Some(t) = self.b.tab() else { return };
         if self.seen != (t.number, t.turn) {
             self.seen = (t.number, t.turn);
             self.words = None;
-            (self.chosen, self.stop) = (None, None);
-            if let (Some(what), Some(scene)) = (self.pressed, self.scene()) {
-                self.stop = scene.items.iter().position(|i| stop_of(i).is_some_and(|s| s.1 == Err(what)));
-            }
+            self.chosen = None;
             self.look();
         }
         let Some(t) = self.b.tab() else { return };
@@ -373,13 +464,45 @@ impl Window {
         if let Some(f) = &mut self.find {
             f.field.set_focused(self.focus == Focus::Find && self.focused);
         }
-        let caret = match (&self.find, self.focus) {
-            (Some(f), Focus::Find) => f.field.caret(),
-            (_, Focus::Address) => self.address.caret(),
-            _ => Rect::new(0, 0, 0, 0),
+        self.ask_next();
+        let has = self.has_page();
+        if has != self.told {
+            self.told = has;
+            self.b.seen(has);
+        }
+        let none = Rect::new(0, 0, 0, 0);
+        let caret = match (&self.talk, &self.find, self.focus) {
+            (Some(Talk::List(l)), ..) => l.caret().unwrap_or(none),
+            (Some(_), ..) => none,
+            (_, Some(f), Focus::Find) => f.field.caret(),
+            (_, _, Focus::Address) => self.address.caret(),
+            _ => self.page_caret().unwrap_or(none),
         };
         ui.set_caret(caret.x, caret.y, caret.w, caret.h);
+        if has && self.b.tab().is_some_and(|t| t.hears().writes) {
+            if !std::mem::replace(&mut self.blink.1, true) {
+                ui.timer(BLINK, 500, 0);
+            }
+        } else {
+            self.blink.0 = true;
+        }
+        if self.b.is_moved() {
+            ui.timer(KEEP, 1000, 0);
+        }
         self.animate(ui);
+    }
+    /// Whether the page has the keyboard.
+    fn has_page(&self) -> bool {
+        self.focused && self.focus == Focus::Page && self.talk.is_none()
+    }
+    /// Where the next letter comes in the page.
+    fn page_caret(&self) -> Option<Rect> {
+        let (scene, mut out) = (self.scene()?, None);
+        self.walk(&scene, |_, item, place| if let Item::Caret { at, .. } = item {
+            let a = place.area(at);
+            out = Some(Rect::new(a.x / self.scale, a.y / self.scale, 1, a.h / self.scale));
+        });
+        out
     }
     fn animate(&self, ui: &mut Ui) {
         ui.set_animating(self.goal.is_some() || self.press.as_ref().is_some_and(|p| p.moved) && !self.page().contains(self.at.0, self.at.1));
@@ -419,13 +542,37 @@ impl Window {
             }
             match item {
                 Item::Link { at, to } if inside(place.area(at)) => (hit.link, hit.press) = (Some(*to as usize), None),
-                Item::Press { at, what } if inside(place.area(at)) => (hit.link, hit.press) = (None, Some(*what)),
+                Item::Press { at, what, own, look } if inside(place.area(at)) => (hit.link, hit.press) = (None, Some((*what, *own, look.clone()))),
                 Item::Text { text: t } => hit.text |= inside(place.area(&[t.x, t.y - t.size, t.w, t.size * 1.3])),
                 Item::Begin { layer: Layer::Scroll { id, at, size } } => hit.scroller = Some((*id, (size.0 - at[2], size.1 - at[3]))),
                 _ => {}
             }
         });
         hit
+    }
+    /// Where a place of the window is for the page, as it lists the thing WHAT, or on the page itself.
+    fn local(&self, what: u32, x: i32, y: i32) -> (f32, f32) {
+        let (x, y) = (x * self.scale, y * self.scale);
+        let (port, scale) = (self.port(), self.page_scale());
+        let scroll = self.b.tab().map_or((0.0, 0.0), |t| t.scroll);
+        let mut out = ((x - port.x) as f32 / scale + scroll.0, (y - port.y) as f32 / scale + scroll.1);
+        if let Some(scene) = self.scene().filter(|_| what != 0) {
+            self.walk(&scene, |_, item, place| if matches!(item, Item::Press { what: w, .. } if *w == what) { out = place.back(x, y) });
+        }
+        out
+    }
+    /// Tell the page what the mouse does: over WHAT, at a place as it lists the thing FROM.
+    fn touch(&mut self, on: Move, what: u32, from: u32, at: (i32, i32), many: u8, ui: &Ui) {
+        let m = ui.modifiers();
+        let held = Held { shift: m.shift, ctrl: m.ctrl, alt: m.alt, logo: m.logo };
+        let at = self.local(from, at.0, at.1);
+        self.blink.0 = true;
+        self.b.touch(ToPage::Touch { what, on, at, many, held });
+    }
+    /// Whether the page lets nobody learn who followed this link.
+    fn is_quiet(&self, hit: &Hit) -> u8 {
+        let n = hit.link.map(|n| n as u32);
+        self.b.tab().and_then(|t| t.scene.apart.iter().find(|a| Some(a.0) == n)).map_or(0, |a| a.1)
     }
     fn link(&self, hit: &Hit) -> Option<String> {
         let t = self.b.tab()?;
@@ -571,44 +718,6 @@ impl Window {
         self.bring(y);
     }
 
-    // ---- Links by the keyboard ----
-
-    /// Go to the next link, or to the one before. From nowhere it is the first one that is seen.
-    fn next_link(&mut self, by: isize) {
-        let Some(scene) = self.scene() else { return };
-        let to = |n: usize| scene.items.get(n).and_then(stop_of).map(|s| s.1);
-        let now = self.stop.and_then(to);
-        let next = match self.stop {
-            None => {
-                let (port, mut first) = (self.port(), None);
-                self.walk(&scene, |n, item, place| {
-                    if let Some((at, _)) = stop_of(item) {
-                        let a = place.area(at);
-                        let seen = a.y >= port.y && a.y < port.y + port.h && draw::meet(a, place.clip).w > 0;
-                        if seen && (first.is_none() || by < 0) {
-                            first = Some(n);
-                        }
-                    }
-                });
-                first
-            }
-            Some(at) if by > 0 => (at + 1..scene.items.len()).find(|n| to(*n).is_some_and(|t| Some(t) != now)),
-            // The first piece of the one before, which can stand in two lines.
-            Some(at) => (0..at).rev().find(|n| to(*n).is_some_and(|t| Some(t) != now)).map(|end| {
-                let own = to(end);
-                (0..end).rev().filter(|n| to(*n).is_some()).take_while(|n| to(*n) == own).last().unwrap_or(end)
-            }),
-        };
-        (self.stop, self.pressed) = (next, None);
-        let Some(next) = next else {
-            self.hover = None;
-            return self.set_focus(Focus::Address);
-        };
-        let mut y = None;
-        self.walk(&scene, |n, item, place| if let (Some((at, _)), true) = (stop_of(item), n == next) { y = Some(place.y(at[1])) });
-        self.bring(y);
-        self.hover = self.link(&Hit { link: to(next).and_then(|t| t.ok()).map(|t| t as usize), ..Hit::default() });
-    }
     /// Scroll so that this height in the window is well inside of it.
     fn bring(&mut self, y: Option<i32>) {
         let (port, scale) = (self.port(), self.page_scale());
@@ -617,21 +726,6 @@ impl Window {
             self.goal = Some(now + (y - port.y - port.h / 3) as f32 / scale);
         }
     }
-    /// Where the pieces of the link are that the keyboard is at.
-    fn stop_areas(&self) -> Vec<Area> {
-        let (Some(stop), Some(scene)) = (self.stop, self.scene()) else { return Vec::new() };
-        let Some((_, own)) = scene.items.get(stop).and_then(stop_of) else { return Vec::new() };
-        let (mut out, mut ended) = (Vec::new(), false);
-        self.walk(&scene, |n, item, place| if let Some((at, to)) = stop_of(item) {
-            ended |= n > stop && to != own;
-            if n >= stop && !ended {
-                let a = place.area(at);
-                out.push(Area::new(a.x - 3, a.y - 2, a.w + 6, a.h + 4));
-            }
-        });
-        out
-    }
-
     // ---- Going places ----
 
     fn submit(&mut self) {
@@ -656,15 +750,19 @@ impl Window {
         }
     }
     /// Go where the page leads. It may not lead everywhere.
-    fn open(&mut self, url: &str, behind: bool, ui: &mut Ui) {
+    fn open(&mut self, url: &str, behind: bool, quiet: bool, ui: &mut Ui) {
         let Some(url) = Url::parse(url) else { return };
-        if let Err(why) = self.b.follow(url, behind) {
-            self.toast = Some(why.split('\n').collect::<Vec<_>>().join(". "));
-            ui.timer(TOAST, 6000, 0);
+        if let Err(why) = self.b.follow(url, behind, quiet) {
+            self.tell(why, ui);
         }
     }
-    fn new_tab(&mut self) {
-        self.b.open(None, true);
+    /// Say something that takes a while to read.
+    fn tell(&mut self, why: &str, ui: &mut Ui) {
+        self.toast = Some(why.split('\n').collect::<Vec<_>>().join(". "));
+        ui.timer(TOAST, 6000, 0);
+    }
+    fn new_tab(&mut self, private: bool) {
+        self.b.open(None, true, private);
         self.find = None;
         self.shown.push('\0');
         self.focus = Focus::Address;
@@ -677,7 +775,7 @@ impl Window {
     }
     fn show_tab(&mut self, at: usize) {
         if at < self.b.tabs.len() {
-            self.b.shown = at;
+            self.b.show(at);
             self.find = None;
             self.focus = if self.b.tabs[at].url().is_none() { Focus::Address } else { Focus::Page };
         }
@@ -692,14 +790,26 @@ impl Window {
     }
     fn act(&mut self, a: Action, ui: &mut Ui) {
         match a {
-            Action::OpenLink(url) => self.open(&url, false, ui),
-            Action::OpenBehind(url) => self.open(&url, true, ui),
+            Action::OpenLink(url, quiet) => self.open(&url, false, quiet, ui),
+            Action::OpenBehind(url, quiet) => self.open(&url, true, quiet, ui),
+            Action::Save(url) => {
+                if let Some(Err(why)) = Url::parse(&url).map(|u| self.b.save(&u)) {
+                    self.tell(why, ui);
+                }
+            }
+            Action::Edit(what) => self.b.touch(ToPage::Do { what }),
+            Action::Paste => self.paste(),
+            Action::Fill => self.offer(true),
+            Action::Private => self.new_tab(true),
+            Action::Mark => self.bookmark(ui),
+            Action::Show(of) => self.show_list(of),
+            Action::Clear => self.talk = Some(Talk::Ask(Ask::clear(self.whole(), Theme::active()))),
             Action::Copy(text) => {
                 let done = libbui::clipboard::connected().is_some_and(|c| c.set(&text));
                 self.say(if done { "Copied" } else { "The clipboard did not take it" }.into(), ui);
             }
-            Action::Travel(by) => self.b.travel(self.b.shown, by),
-            Action::Reload => self.b.reload(self.b.shown),
+            Action::Travel(by) => self.b.travel(self.b.shown, by, false),
+            Action::Reload => self.b.reload(self.b.shown, false),
             Action::All => self.choose_all(),
         }
     }
@@ -717,15 +827,21 @@ impl Window {
     }
     fn scroll(&mut self, dx: f32, dy: f32, phase: Phase) -> bool {
         let hit = self.hit(self.at.0, self.at.1);
+        // What is open over the page holds it where it is.
+        if hit.press.as_ref().is_some_and(|p| p.0 == u32::MAX) {
+            return false;
+        }
         let at = self.b.shown;
         let Some(t) = self.b.tab_mut() else { return false };
         let (dx, dy) = (dx / t.zoom, dy / t.zoom);
         // A part that scrolls by itself takes what it can.
         if let Some((id, most)) = hit.scroller {
-            let now = t.scrollers.entry(id).or_default();
+            let now = t.scrollers.get(&id).copied().unwrap_or_default();
+            // The list can have become shorter.
+            let now = (now.0.min(most.0.max(0.0)), now.1.min(most.1.max(0.0)));
             let next = ((now.0 - dx).clamp(0.0, most.0.max(0.0)), (now.1 - dy).clamp(0.0, most.1.max(0.0)));
             if (next.1 - now.1).abs() > 0.01 || dy == 0.0 && (next.0 - now.0).abs() > 0.01 {
-                *now = next;
+                self.b.scrolled(id, next);
                 return true;
             }
         }
@@ -767,6 +883,11 @@ impl Window {
     // ---- Events ----
 
     fn pointer(&mut self, i: &InputState, ui: &mut Ui) -> bool {
+        if self.talk.is_some() {
+            self.at = (i.mouse_x, i.mouse_y);
+            pointer::want(Shape::Arrow);
+            return self.talk_pointer(i, ui);
+        }
         if let Some((menu, _)) = &mut self.menu {
             let event = menu.update(i);
             let changed = menu.last_update_redraw();
@@ -776,24 +897,25 @@ impl Window {
         self.at = at;
         let mut changed = false;
         // Buttons first.
-        for n in 0..4 {
-            let b = [&mut self.back, &mut self.forward, &mut self.reload, &mut self.add].into_iter().nth(n);
+        for n in 0..5 {
+            let b = [&mut self.back, &mut self.forward, &mut self.reload, &mut self.add, &mut self.more].into_iter().nth(n);
             let Some(b) = b else { continue };
             let event = b.update(i);
             changed |= b.last_update_redraw();
             if event == WidgetEvent::Clicked {
                 let loading = self.b.tab().is_some_and(|t| t.loading);
                 match n {
-                    0 => self.b.travel(self.b.shown, -1),
-                    1 => self.b.travel(self.b.shown, 1),
+                    0 => self.b.travel(self.b.shown, -1, false),
+                    1 => self.b.travel(self.b.shown, 1, false),
                     2 if loading => self.b.stop(self.b.shown),
-                    2 => self.b.reload(self.b.shown),
-                    _ => self.new_tab(),
+                    2 => self.b.reload(self.b.shown, false),
+                    3 => self.new_tab(false),
+                    _ => self.open_more(),
                 }
                 return true;
             }
         }
-        self.tooltip.update(i, [&self.back, &self.forward, &self.reload, &self.add].into_iter().map(IconButton::hint).collect::<Vec<Hint<'_>>>());
+        self.tooltip.update(i, [&self.back, &self.forward, &self.reload, &self.add, &self.more].into_iter().map(IconButton::hint).collect::<Vec<Hint<'_>>>());
         changed |= self.tooltip.last_update_redraw();
         // The row of tabs.
         if self.b.tabs.len() > 1 {
@@ -814,7 +936,7 @@ impl Window {
                     self.b.shown = self.bar.selected();
                     return true;
                 }
-                TabEvent::Add => self.new_tab(),
+                TabEvent::Add => self.new_tab(false),
                 TabEvent::None => {}
             }
             changed |= self.bar.last_update_redraw();
@@ -863,7 +985,7 @@ impl Window {
         if self.b.tab().is_some_and(|t| t.gone) {
             let clicked = self.again.update(i) == WidgetEvent::Clicked;
             if clicked {
-                self.b.reload(self.b.shown);
+                self.b.reload(self.b.shown, false);
             }
             return changed | clicked | self.again.last_update_redraw();
         }
@@ -894,8 +1016,25 @@ impl Window {
         }
         let hit = self.hit(at.0, at.1);
         let link = self.link(&hit);
+        if self.grab.is_some() {
+            return self.pointer_held(i, at, &hit, ui);
+        }
+        let hears = self.b.tab().map(|t| t.hears()).unwrap_or_default();
+        let on = hit.press.as_ref().map(|p| p.0);
+        if hears.pointer && !i.mouse_down && on != self.over.0 {
+            self.over.0 = on;
+            self.touch(if on.is_some() { Move::Move } else { Move::Leave }, on.unwrap_or(0), on.unwrap_or(0), at, 1, ui);
+        }
         if inside && self.press.as_ref().is_none_or(|p| !p.moved) {
-            pointer::want(if link.is_some() || hit.press.is_some() { Shape::Hand } else if hit.text { Shape::Text } else { Shape::Arrow });
+            pointer::want(match &hit.press {
+                _ if link.is_some() => Shape::Hand,
+                Some((_, _, Look::Hand)) => Shape::Hand,
+                Some((_, _, Look::Text)) => Shape::Text,
+                Some(_) if !hit.text => Shape::Arrow,
+                Some((_, true, _)) => Shape::Arrow,
+                _ if hit.text => Shape::Text,
+                _ => Shape::Arrow,
+            });
         } else if self.press.is_some() {
             pointer::want(Shape::Text);
         }
@@ -907,6 +1046,20 @@ impl Window {
             let near = (at.0 - self.clicks.2.0).abs() < 4 && (at.1 - self.clicks.2.1).abs() < 4;
             let many = if near && i.time_ms.saturating_sub(self.clicks.1) < 450 { self.clicks.0 % 3 + 1 } else { 1 };
             self.clicks = (many, i.time_ms, at);
+            if let Some((what, true, _)) = hit.press {
+                // The page has the mouse now, and nothing else of it is chosen.
+                self.grab = Some(what);
+                self.over = (Some(what), at);
+                if self.chosen.take().is_some() {
+                    self.mark();
+                }
+                self.touch(Move::Down, what, what, at, many as u8, ui);
+                return true;
+            }
+            if hears.field && hit.press.is_none() {
+                self.touch(Move::Down, 0, 0, at, 1, ui);
+                self.touch(Move::Up, 0, 0, at, 1, ui);
+            }
             if let Some(n) = self.nearest(at.0, at.1) {
                 let words = self.words();
                 let held = ui.modifiers();
@@ -920,12 +1073,12 @@ impl Window {
                 let to = if many == 1 { n } else { from.end };
                 self.chosen = Some((from.start, to)).filter(|c| c.0 != c.1);
                 changed |= self.chosen != before;
-                self.press = Some(Press { at, link: link.clone(), what: hit.press, from, moved: false });
+                self.press = Some(Press { at, link: link.clone(), what: on, from, moved: false });
                 if changed {
                     self.mark();
                 }
             } else {
-                self.press = Some(Press { at, link: link.clone(), what: hit.press, from: 0..0, moved: false });
+                self.press = Some(Press { at, link: link.clone(), what: on, from: 0..0, moved: false });
             }
         } else if i.mouse_down {
             if let Some(p) = &mut self.press {
@@ -937,17 +1090,23 @@ impl Window {
         }
         if i.mouse_released {
             if let Some(p) = self.press.take() {
-                if let Some(what) = p.what.filter(|w| Some(*w) == hit.press && !p.moved && self.clicks.0 == 1) {
+                if let Some(what) = p.what.filter(|w| Some(*w) == on && !p.moved) {
                     self.chosen = None;
                     self.mark();
-                    self.b.press(what);
+                    self.touch(Move::Down, what, what, at, 1, ui);
+                    self.touch(Move::Up, what, what, at, 1, ui);
                     return true;
                 }
                 if let Some(to) = p.link.filter(|l| Some(l) == link.as_ref() && !p.moved && self.clicks.0 == 1) {
                     let held = ui.modifiers();
                     self.chosen = None;
                     self.mark();
-                    self.open(&to, held.logo || held.ctrl, ui);
+                    let how = self.is_quiet(&hit);
+                    let behind = held.logo || held.ctrl;
+                    self.open(&to, behind || how & 1 != 0, how & 2 != 0, ui);
+                    if how & 1 != 0 && !behind {
+                        self.show_tab(self.b.shown + 1);
+                    }
                     return true;
                 }
             }
@@ -958,6 +1117,22 @@ impl Window {
             changed = true;
         }
         changed
+    }
+    /// The mouse while the page has it.
+    fn pointer_held(&mut self, i: &InputState, at: (i32, i32), hit: &Hit, ui: &mut Ui) -> bool {
+        let Some(own) = self.grab else { return false };
+        let on = hit.press.as_ref().map_or(0, |p| p.0);
+        if i.mouse_down {
+            if at != self.over.1 {
+                self.over = (Some(on), at);
+                self.touch(Move::Move, on, own, at, self.clicks.0 as u8, ui);
+            }
+            return false;
+        }
+        self.grab = None;
+        // One that the system took away means nothing.
+        self.touch(Move::Up, if i.mouse_released { on } else { 0 }, own, at, self.clicks.0 as u8, ui);
+        true
     }
     /// Choose the text from where the press began to here.
     fn stretch(&mut self, at: (i32, i32)) -> bool {
@@ -997,8 +1172,15 @@ impl Window {
             }
         }
     }
-    fn open_menu(&mut self, x: i32, y: i32) -> bool {
+    fn open_menu(&mut self, x: i32, y: i32, ui: &mut Ui) -> bool {
+        if self.talk.is_some() {
+            return false;
+        }
         self.tooltip.hide();
+        let field = self.hit(x, y).press.filter(|p| p.1 && p.2 == Look::Text && p.0 >> 31 == 0).map(|p| p.0);
+        if self.page().contains(x, y) {
+            self.set_focus(Focus::Page);
+        }
         let mut items = Vec::new();
         let mut actions = Vec::new();
         let mut add = |label: &str, key: Shortcut, on: bool, a: Action| {
@@ -1016,11 +1198,28 @@ impl Window {
             (0..at).rev().take(15).for_each(|n| add(&short(named(n)), Shortcut::NONE, true, Action::Travel(n - at)));
         } else if near(self.forward.rect) {
             (at + 1..count).take(15).for_each(|n| add(&short(named(n)), Shortcut::NONE, true, Action::Travel(n - at)));
+        } else if let Some(what) = field {
+            if t.hears().what != what {
+                self.touch(Move::Down, what, what, (x, y), 1, ui);
+                self.touch(Move::Up, what, what, (x, y), 1, ui);
+            }
+            add("Undo", standard::UNDO, true, Action::Edit(Edit::Undo));
+            add("Redo", standard::REDO, true, Action::Edit(Edit::Redo));
+            add("Cut", standard::CUT, true, Action::Edit(Edit::Cut));
+            add("Copy", standard::COPY, true, Action::Edit(Edit::Copy));
+            add("Paste", standard::PASTE, true, Action::Paste);
+            add("Select All", standard::SELECT_ALL, true, Action::Edit(Edit::All));
+            if self.vault.is_some() {
+                add("Fill In Password", Shortcut::NONE, true, Action::Fill);
+            }
         } else if self.page().contains(x, y) {
             let (has_url, can_copy) = (t.url().is_some(), self.chosen.filter(|c| c.0 != c.1));
-            if let Some(url) = self.link(&self.hit(x, y)) {
-                add("Open Link", Shortcut::NONE, true, Action::OpenLink(url.clone()));
-                add("Open Link in New Tab", Shortcut::NONE, true, Action::OpenBehind(url.clone()));
+            let hit = self.hit(x, y);
+            let quiet = self.is_quiet(&hit) & 2 != 0;
+            if let Some(url) = self.link(&hit) {
+                add("Open Link", Shortcut::NONE, true, Action::OpenLink(url.clone(), quiet));
+                add("Open Link in New Tab", Shortcut::NONE, true, Action::OpenBehind(url.clone(), quiet));
+                add("Save What It Leads To", Shortcut::NONE, true, Action::Save(url.clone()));
                 add("Copy Link", Shortcut::NONE, true, Action::Copy(url));
             } else {
                 add("Back", Shortcut::cmd(b'['), at > 0, Action::Travel(-1));
@@ -1038,6 +1237,314 @@ impl Window {
         true
     }
 
+    /// The menu with what has no button of its own.
+    fn open_more(&mut self) {
+        self.tooltip.hide();
+        let url = self.b.tab().and_then(|t| t.url()).map(|u| u.bare().to_string());
+        let marked = url.as_ref().is_some_and(|u| self.b.own.marks.has(u));
+        let all = [
+            ("New Private Tab", Shortcut::cmd_shift(b'n'), true, Action::Private),
+            (if marked { "Remove This Bookmark" } else { "Bookmark This Page" }, Shortcut::cmd(b'd'), url.is_some(), Action::Mark),
+            ("Bookmarks", Shortcut::cmd_shift(b'b'), true, Action::Show(Of::Bookmarks)),
+            ("History", Shortcut::cmd(b'y'), true, Action::Show(Of::History)),
+            ("Downloads", Shortcut::cmd_shift(b'j'), true, Action::Show(Of::Downloads)),
+            ("Clear Browsing Data", Shortcut::NONE, true, Action::Clear),
+        ];
+        let (mut items, mut actions) = (Vec::new(), Vec::new());
+        for (label, key, on, a) in all {
+            actions.push(a);
+            items.push(if on { MenuItem::new } else { MenuItem::disabled }(label.as_bytes().to_vec(), actions.len() as _, key));
+        }
+        let r = self.more.rect;
+        self.menu = Some((ContextMenu::open(items, (r.right(), r.bottom() + 2), self.whole(), Theme::active()), actions));
+    }
+
+    // ---- What the page wants, and what is asked ----
+
+    /// Do what the pages asked for, if their tab is the one that is seen.
+    fn grant(&mut self, ui: &mut Ui) -> bool {
+        let mut any = false;
+        while let Some((tab, w)) = self.b.wishes.pop_front() {
+            if self.b.tab().is_none_or(|t| t.number != tab) {
+                continue;
+            }
+            any = true;
+            match w {
+                Wish::Go { url, aside, quiet } => {
+                    if let Err(why) = self.b.follow(url, aside, quiet) {
+                        self.tell(why, ui);
+                    }
+                }
+                Wish::Copy(text) => {
+                    let done = libbui::clipboard::connected().is_some_and(|c| c.set(&text));
+                    if !done {
+                        self.say("The clipboard did not take it".into(), ui);
+                    }
+                }
+                Wish::Leave(_) => self.set_focus(Focus::Address),
+                Wish::Key(k) => {
+                    let (h, text) = (&k.held, k.text.as_str());
+                    let mut again = if k.key == Key::Char { KeyInput::text(text) } else { KeyInput::new(k.key) }.with_modifiers(h.shift, h.ctrl, h.alt, h.logo);
+                    again.text = text;
+                    self.page_key(&again, ui);
+                }
+                Wish::Say(text) => self.tell(&text, ui),
+                Wish::Keep { origin, name, password } => self.keep = Some((origin, name, password)),
+                Wish::Asks => self.offer(false),
+                Wish::Again(by) if self.talk.is_none() => self.talk = Some(Talk::Ask(Ask::again(tab, by, self.whole(), Theme::active()))),
+                Wish::Pick { what, many, accept } if self.talk.is_none() => {
+                    let ends = browser::endings(&accept);
+                    let kinds = if ends.is_empty() { Vec::new() } else { vec![FileKind::new("Files of this kind", &ends.iter().map(String::as_str).collect::<Vec<_>>())] };
+                    self.talk = Some(Talk::Files(Box::new(Files { picker: self.picker(&kinds), reader: breengel::folders::Reader::new(), tab, what, many, kinds, chosen: Vec::new(), more: None })));
+                    self.look_at_folders(ui);
+                }
+                Wish::Again(_) | Wish::Pick { .. } => {}
+            }
+        }
+        any
+    }
+    fn picker(&self, kinds: &[FileKind]) -> FilePicker {
+        let home = breengel::folders::home();
+        FilePicker::open(self.whole(), breengel::folders::places(&home), &home, &self.folder, kinds.to_vec(), Theme::active())
+    }
+    /// Open the question that waits, or close one that nobody waits for any more.
+    fn ask_next(&mut self) {
+        let (whole, theme) = (self.whole(), Theme::active());
+        let Some(t) = self.b.tab() else { return };
+        let (tab, loading) = (t.number, t.loading);
+        let now = t.question.as_ref().map(|q| q.0);
+        if let Some(Talk::Ask(Ask { what: What::Net { tab: of, id, .. }, .. })) = &self.talk {
+            if (*of, Some(*id)) != (tab, now) {
+                self.talk = None;
+            }
+        }
+        if self.talk.is_some() {
+            return;
+        }
+        if let Some((id, q)) = &t.question {
+            self.menu = None;
+            self.talk = Some(Talk::Ask(Ask::net(tab, *id, q, whole, theme)));
+        } else if let Some((origin, name, password)) = self.keep.take_if(|_| !loading) {
+            let known = self.vault.as_ref().is_none_or(|v| v.get(&origin, &name).as_deref() == Some(&password));
+            if !known && !self.never.contains(&origin) {
+                self.talk = Some(Talk::Ask(Ask::keep(origin, name, password, whole, theme)));
+            }
+        }
+    }
+    /// Offer a password that is kept for the page. ASKED says that somebody wants to hear of it if there is none.
+    fn offer(&mut self, asked: bool) {
+        let Some((tab, origin)) = self.b.tab().and_then(|t| Some((t.number, t.origin()?))) else { return };
+        let names = self.vault.as_ref().map(|v| v.names(&origin)).unwrap_or_default();
+        if !names.is_empty() && self.talk.is_none() {
+            self.talk = Some(Talk::Ask(Ask::fill(tab, origin, names, self.whole(), Theme::active())));
+        } else if asked {
+            self.toast = Some("No password is kept for this site".into());
+        }
+    }
+    fn show_list(&mut self, of: Of) {
+        self.talk = Some(Talk::List(Lists::new(of, &self.b.own, self.whole(), Theme::active())));
+    }
+    fn bookmark(&mut self, ui: &mut Ui) {
+        let Some((url, title)) = self.b.tab().and_then(|t| Some((t.url()?.bare().to_string(), t.title.clone()))) else { return };
+        let text = match self.b.own.mark(&url, &title) {
+            Ok(true) => "Bookmarked".to_owned(),
+            Ok(false) => "The bookmark is gone".to_owned(),
+            Err(e) => format!("The bookmark is not written down: {e}"),
+        };
+        self.say(text, ui);
+    }
+
+    fn talk_pointer(&mut self, i: &InputState, ui: &mut Ui) -> bool {
+        match &mut self.talk {
+            Some(Talk::Ask(a)) => {
+                let said = a.pointer(i);
+                self.answer(said, ui);
+            }
+            Some(Talk::List(l)) => {
+                let what = l.pointer(i, &self.b.own);
+                self.list_said(what, ui);
+            }
+            Some(Talk::Files(f)) if f.more.is_some() => {
+                let said = f.more.as_mut().map_or(Said::Nothing, |a| a.pointer(i));
+                self.more_said(said, ui);
+            }
+            Some(Talk::Files(f)) => {
+                let m = ui.modifiers();
+                let e = f.picker.pointer(i, libbui::widget::file_browser::Held { shift: m.shift, primary: m.logo || m.ctrl });
+                self.picked(e, ui);
+            }
+            None => {}
+        }
+        true
+    }
+    fn talk_key(&mut self, k: &KeyInput<'_>, ui: &mut Ui) {
+        if standard::QUIT.matches(k) {
+            return ui.quit();
+        }
+        match &mut self.talk {
+            Some(Talk::Ask(a)) => {
+                let said = a.key(k);
+                self.answer(said, ui);
+            }
+            Some(Talk::List(l)) => {
+                let what = l.key(k, &self.b.own);
+                self.list_said(what, ui);
+            }
+            Some(Talk::Files(f)) if f.more.is_some() => {
+                let said = f.more.as_mut().map_or(Said::Nothing, |a| a.key(k));
+                self.more_said(said, ui);
+            }
+            Some(Talk::Files(f)) => {
+                f.picker.set_time(ui.now_ms());
+                let e = f.picker.key(k);
+                self.picked(e, ui);
+            }
+            None => {}
+        }
+    }
+    fn answer(&mut self, said: Said, ui: &mut Ui) {
+        let (yes, never) = match said {
+            Said::Nothing => return,
+            Said::No => (false, false),
+            Said::Yes => (true, false),
+            Said::Never => (false, true),
+        };
+        let Some(Talk::Ask(a)) = self.talk.take() else { return };
+        match &a.what {
+            What::Again { tab, by } => {
+                if let Some(at) = self.b.tabs.iter().position(|t| t.number == *tab).filter(|_| yes) {
+                    match by {
+                        Some(by) => self.b.travel(at, *by, true),
+                        None => self.b.reload(at, true),
+                    }
+                }
+            }
+            What::Net { tab, id, login } => {
+                let with = if *login { (a.text("name"), a.text("password")) } else { Default::default() };
+                self.b.answer(*tab, *id, yes.then_some(with));
+            }
+            What::Keep { origin, name, password } => {
+                if never {
+                    self.never.insert(origin.clone());
+                }
+                if let Some(Err(why)) = self.vault.as_mut().filter(|_| yes).map(|v| v.put(origin, name, password)) {
+                    self.tell(&why, ui);
+                }
+            }
+            What::Fill { tab, origin, names } => {
+                let n = a.dialog.form().map(|f| f.bytes("name").to_vec()).unwrap_or_default();
+                let name = names.iter().find(|m| m.as_bytes() == n).or(names.first());
+                // The page can be another one by now.
+                let same = self.b.tab().is_some_and(|t| t.number == *tab && t.origin().as_ref() == Some(origin));
+                if let (Some(name), Some(v), true) = (name, &self.vault, yes && same) {
+                    match v.get(origin, name) {
+                        Some(password) => self.b.touch(ToPage::Fill { name: name.clone(), password }),
+                        None => self.tell("The keychain did not give the password", ui),
+                    }
+                }
+            }
+            What::Clear if yes => {
+                let since = a.since().map_or(0, |s| breener_store::now() - s);
+                let on = |k: &str, bits: u8| if a.is_on(k) { bits } else { 0 };
+                let kinds = on("cookies", breener_net::COOKIES) | on("files", breener_net::FILES) | on("history", breener_net::SERVERS);
+                let text = match self.b.clear(kinds, a.is_on("history"), since) {
+                    Ok(()) => "Cleared".to_owned(),
+                    Err(e) => format!("Not all of it could be cleared: {e}"),
+                };
+                self.say(text, ui);
+            }
+            What::Clear | What::More => {}
+        }
+    }
+    fn list_said(&mut self, what: Do, ui: &mut Ui) {
+        let Some(Talk::List(l)) = &mut self.talk else { return };
+        let (of, row) = (l.of, |n: usize| l.rows.get(n).cloned().unwrap_or_default());
+        match what {
+            Do::Nothing => return,
+            Do::Close => self.talk = None,
+            Do::Clear => self.act(Action::Clear, ui),
+            Do::Open(n) if of == Of::Downloads => {
+                let path = row(n);
+                self.talk = None;
+                if !show_file(&path) {
+                    self.act(Action::Copy(path), ui);
+                }
+            }
+            Do::Open(n) => {
+                let url = row(n);
+                self.talk = None;
+                if let Some(url) = Url::parse(&url) {
+                    self.set_focus(Focus::Page);
+                    self.b.go(self.b.shown, url);
+                }
+            }
+            Do::Remove(n) if of == Of::Downloads => self.b.drop_download(n),
+            Do::Remove(n) => {
+                let url = row(n);
+                let _ = self.b.own.mark(&url, "");
+            }
+            Do::Turn(n) => match self.b.own.downloads.get(n).map(|d| d.state == State::Going) {
+                Some(true) => self.b.stop_download(n),
+                _ => self.b.go_on(n),
+            },
+        }
+        if let Some(Talk::List(l)) = &mut self.talk {
+            l.fill(&self.b.own);
+        }
+    }
+    fn look_at_folders(&mut self, ui: &mut Ui) -> bool {
+        let Some(Talk::Files(f)) = &mut self.talk else { return false };
+        let e = f.picker.exchange(&mut f.reader);
+        if f.picker.loading() {
+            ui.timer(FOLDERS, 20, 0);
+        }
+        self.picked(e, ui);
+        true
+    }
+    fn picked(&mut self, e: PickerEvent, ui: &mut Ui) {
+        let whole = self.whole();
+        let Some(Talk::Files(f)) = &mut self.talk else { return };
+        if f.picker.loading() {
+            ui.timer(FOLDERS, 20, 0);
+        }
+        match e {
+            PickerEvent::Cancel => {}
+            PickerEvent::Open(path) => {
+                self.folder = f.picker.folder().to_vec();
+                f.chosen.push(PathBuf::from(std::ffi::OsString::from_vec(path)));
+                if f.many && f.chosen.len() < 1000 {
+                    f.more = Some(Ask::more(&f.chosen, whole, Theme::active()));
+                    return;
+                }
+            }
+            _ => return,
+        }
+        self.choose_files();
+    }
+    fn more_said(&mut self, said: Said, ui: &mut Ui) {
+        let Some(Talk::Files(f)) = &mut self.talk else { return };
+        match said {
+            Said::Nothing => {}
+            Said::Yes => self.choose_files(),
+            Said::No | Said::Never => {
+                let kinds = f.kinds.clone();
+                let new = self.picker(&kinds);
+                if let Some(Talk::Files(f)) = &mut self.talk {
+                    (f.picker, f.more) = (new, None);
+                }
+                self.look_at_folders(ui);
+            }
+        }
+    }
+    fn choose_files(&mut self) {
+        if let Some(Talk::Files(f)) = self.talk.take() {
+            if !f.chosen.is_empty() {
+                let all = f.chosen.into_iter().map(|p| { let kind = browser::type_of(&p.to_string_lossy()).to_owned(); (p, kind) }).collect();
+                self.b.give(f.tab, f.what, all);
+            }
+        }
+    }
+
     /// The keys that mean the same wherever the keyboard is. None says that the key is another one.
     fn chord(&mut self, k: &KeyInput<'_>, ui: &mut Ui) -> Option<bool> {
         let is = |s: Shortcut| s.matches(k);
@@ -1051,7 +1558,17 @@ impl Window {
             self.set_focus(Focus::Address);
             self.address.select(self.address.len(), 0);
         } else if is(Shortcut::cmd(b't')) {
-            self.new_tab();
+            self.new_tab(false);
+        } else if is(Shortcut::cmd_shift(b'n')) {
+            self.new_tab(true);
+        } else if is(Shortcut::cmd(b'd')) {
+            self.bookmark(ui);
+        } else if is(Shortcut::cmd_shift(b'b')) {
+            self.show_list(Of::Bookmarks);
+        } else if is(Shortcut::cmd(b'y')) {
+            self.show_list(Of::History);
+        } else if is(Shortcut::cmd_shift(b'j')) {
+            self.show_list(Of::Downloads);
         } else if is(Shortcut::cmd_shift(b't')) {
             if let Some(e) = self.b.closed.pop() {
                 self.b.reopen(e);
@@ -1062,11 +1579,11 @@ impl Window {
         } else if is(standard::QUIT) {
             ui.quit();
         } else if is(Shortcut::cmd(b'r')) || k.key == Key::F(5) {
-            self.b.reload(at);
+            self.b.reload(at, false);
         } else if is(Shortcut::cmd(b'[')) {
-            self.b.travel(at, -1);
+            self.b.travel(at, -1, false);
         } else if is(Shortcut::cmd(b']')) {
-            self.b.travel(at, 1);
+            self.b.travel(at, 1, false);
         } else if is(Shortcut::cmd_shift(b'[')) || is(Shortcut::cmd_shift(b']')) {
             let n = self.b.tabs.len().max(1);
             self.show_tab((at + if is(Shortcut::cmd_shift(b'[')) { n - 1 } else { 1 }) % n);
@@ -1095,6 +1612,10 @@ impl Window {
     }
 
     fn key(&mut self, k: &KeyInput<'_>, ui: &mut Ui) -> bool {
+        if self.talk.is_some() {
+            self.talk_key(k, ui);
+            return true;
+        }
         if let Some((menu, _)) = &mut self.menu {
             let event = menu.key(k);
             self.menu_said(event, ui);
@@ -1113,13 +1634,20 @@ impl Window {
                         self.shown.push('\0');
                         self.set_focus(Focus::Page);
                     }
-                    Key::Tab => self.set_focus(Focus::Page),
+                    Key::Tab => {
+                        self.set_focus(Focus::Page);
+                        self.b.touch(ToPage::Enter { back: k.shift });
+                    }
                     _ => {
+                        let before = self.address.len();
                         let event = self.address.key(k);
                         if event == TextEvent::Submitted {
                             self.submit();
                         } else if event == TextEvent::Changed {
                             self.toast = None;
+                            if self.address.len() > before {
+                                self.complete();
+                            }
                         }
                     }
                 }
@@ -1142,6 +1670,55 @@ impl Window {
             }
             Focus::Page => {}
         }
+        let hears = self.b.tab().map(|t| t.hears()).unwrap_or_default();
+        let has = self.chosen.is_some_and(|c| c.0 != c.1);
+        if hears.field {
+            self.blink.0 = true;
+            let edit = [(standard::COPY, Edit::Copy), (standard::CUT, Edit::Cut), (standard::SELECT_ALL, Edit::All), (standard::UNDO, Edit::Undo), (standard::REDO, Edit::Redo)];
+            let own = edit.into_iter().find(|e| e.0.matches(k)).map(|e| e.1);
+            match own {
+                Some(Edit::Copy) if has => {}
+                Some(Edit::All) if !hears.writes => {}
+                Some(what) => {
+                    self.b.touch(ToPage::Do { what });
+                    return true;
+                }
+                None if standard::PASTE.matches(k) => {
+                    self.paste();
+                    return true;
+                }
+                None => {
+                    let Some(name) = key_name(k) else { return false };
+                    let held = Held { shift: k.shift, ctrl: k.ctrl, alt: k.alt, logo: k.logo };
+                    self.b.press(Pressed { key: k.key, text: k.text.to_owned(), held }, name);
+                    return true;
+                }
+            }
+        }
+        self.page_key(k, ui)
+    }
+    fn paste(&mut self) {
+        let Some(mut text) = libbui::clipboard::connected().and_then(|c| c.get()) else { return };
+        if text.len() > PASTED {
+            text.truncate((0..=PASTED).rev().find(|n| text.is_char_boundary(*n)).unwrap_or(0));
+        }
+        self.b.touch(ToPage::Insert { text });
+    }
+    /// Write the rest of an address that somebody began to type, chosen, so that the next letter takes its place.
+    fn complete(&mut self) {
+        let text = self.address.text().to_owned();
+        if self.address.selection().is_some() || self.address.cursor() != self.address.len() {
+            return;
+        }
+        let Some(place) = self.b.own.history.meant(&text) else { return };
+        let whole = if text.contains("//") { &*place.url } else { breener_store::past::bare(&place.url).unwrap_or("") };
+        let Some(rest) = whole.strip_prefix(&text).filter(|r| !r.is_empty() && r.len() < LONGEST).map(|r| r.strip_suffix('/').unwrap_or(r)) else { return };
+        let (rest, from) = (rest.to_owned(), self.address.len());
+        self.address.insert_str(&rest);
+        self.address.select(self.address.len(), from);
+    }
+    /// A key that the page has no use for.
+    fn page_key(&mut self, k: &KeyInput<'_>, ui: &mut Ui) -> bool {
         let room = self.b.room(self.b.shown).1;
         let line = k.logo || k.ctrl;
         match k.key {
@@ -1151,8 +1728,8 @@ impl Window {
                 }
             }
             _ if standard::SELECT_ALL.matches(k) => self.choose_all(),
-            Key::Left if line || k.alt => self.b.travel(self.b.shown, -1),
-            Key::Right if line || k.alt => self.b.travel(self.b.shown, 1),
+            Key::Left if line || k.alt => self.b.travel(self.b.shown, -1, false),
+            Key::Right if line || k.alt => self.b.travel(self.b.shown, 1, false),
             Key::Home => self.glide(f32::NEG_INFINITY),
             Key::End => self.glide(f32::INFINITY),
             Key::Up if line => self.glide(f32::NEG_INFINITY),
@@ -1164,27 +1741,14 @@ impl Window {
             Key::Space if types_text(k) => self.glide(room * if k.shift { -0.9 } else { 0.9 }),
             Key::Left => return self.b.tab().map(|t| t.scroll.0).is_some_and(|x| self.b.scroll_across(self.b.shown, x - 60.0)),
             Key::Right => return self.b.tab().map(|t| t.scroll.0).is_some_and(|x| self.b.scroll_across(self.b.shown, x + 60.0)),
-            Key::Tab => self.next_link(if k.shift { -1 } else { 1 }),
-            Key::Enter if self.stop.is_some() => {
-                let what = self.stop.and_then(|n| stop_of(self.scene()?.items.get(n)?)?.1.err());
-                self.pressed = what;
-                if let Some(what) = what {
-                    self.b.press(what);
-                    return true;
-                }
-                let link = self.hover.clone();
-                self.stop = None;
-                if let Some(link) = link {
-                    self.open(&link, line, ui);
-                }
-            }
+            Key::Tab => self.b.touch(ToPage::Enter { back: k.shift }),
             Key::Escape => {
                 if self.find.is_some() {
                     self.close_find();
                 } else if self.b.tab().is_some_and(|t| t.loading) {
                     self.b.stop(self.b.shown);
                 } else {
-                    (self.chosen, self.toast, self.stop, self.pressed) = (None, None, None, None);
+                    (self.chosen, self.toast) = (None, None);
                     self.mark();
                 }
             }
@@ -1228,12 +1792,19 @@ impl Window {
                 ui.poll_on(vec![breengel::system::io::PollFd::new(bell, breengel::system::io::poll_events::POLLIN)]);
                 true
             }
-            UiEvent::Poll => self.b.listen(),
+            UiEvent::Poll => {
+                let changed = self.b.listen();
+                if let Some(Talk::List(l)) = self.talk.as_mut().filter(|_| changed) {
+                    l.fill(&self.b.own);
+                }
+                changed
+            }
             UiEvent::Pointer(i) => self.pointer(&i, ui),
-            UiEvent::SecondaryPress { x, y } => self.open_menu(x, y),
-            UiEvent::OtherButton { button, pressed: false, x, y } if button == breengel::buttons::MIDDLE => {
-                if let Some(url) = self.link(&self.hit(x, y)) {
-                    self.open(&url, true, ui);
+            UiEvent::SecondaryPress { x, y } => self.open_menu(x, y, ui),
+            UiEvent::OtherButton { button, pressed: false, x, y } if button == breengel::buttons::MIDDLE && self.talk.is_none() => {
+                let hit = self.hit(x, y);
+                if let Some(url) = self.link(&hit) {
+                    self.open(&url, true, self.is_quiet(&hit) & 2 != 0, ui);
                     return true;
                 }
                 false
@@ -1244,10 +1815,42 @@ impl Window {
                 true
             }
             UiEvent::Marked { text, selected } => {
+                match &mut self.talk {
+                    Some(Talk::Ask(a)) => {
+                        if let Some(f) = a.dialog.focused_field_mut() {
+                            f.set_marked(text, selected);
+                        }
+                        return true;
+                    }
+                    Some(Talk::List(l)) => {
+                        l.set_marked(text, selected);
+                        return true;
+                    }
+                    Some(Talk::Files(_)) => return false,
+                    None => {}
+                }
                 match (self.focus, &mut self.find) {
+                    (Focus::Page, _) if self.b.tab().is_some_and(|t| t.hears().writes) => {
+                        self.blink.0 = true;
+                        let at = text.get(..selected.1).map_or(0, |t| t.chars().count()) as u32;
+                        self.b.touch(ToPage::Marked { text: text.to_owned(), at });
+                    }
                     (Focus::Address, _) => self.address.set_marked(text, selected),
                     (Focus::Find, Some(f)) => f.field.set_marked(text, selected),
                     _ => return false,
+                }
+                true
+            }
+            UiEvent::ScrollBy { dy, .. } if self.talk.is_some() => {
+                // Some of what fingers do is less than a row.
+                let steps = if dy.abs() >= 1.0 { dy.signum() as i32 } else { 0 };
+                match &mut self.talk {
+                    Some(Talk::List(l)) => l.wheel(steps),
+                    Some(Talk::Files(f)) => {
+                        let e = f.picker.wheel(steps);
+                        self.picked(e, ui);
+                    }
+                    _ => {}
                 }
                 true
             }
@@ -1264,12 +1867,21 @@ impl Window {
             UiEvent::Timer { id: TOOLTIP, .. } => self.tooltip.tick(ui.now_ms()),
             UiEvent::Timer { id: TOAST, .. } => self.toast.take().is_some(),
             UiEvent::Timer { id: PROGRESS, .. } => self.b.tab().is_some_and(|t| t.loading),
+            UiEvent::Timer { id: BLINK, .. } => {
+                self.blink = (!self.blink.0, false);
+                true
+            }
+            UiEvent::Timer { id: KEEP, .. } => {
+                self.b.keep_tabs();
+                false
+            }
+            UiEvent::Timer { id: FOLDERS, .. } => self.look_at_folders(ui),
             UiEvent::Open(path) => {
                 if let Some(url) = Url::parse(&format!("file://{}", path.to_string_lossy().replace('%', "%25").replace('#', "%23").replace('?', "%3F"))) {
                     if self.b.tab().is_some_and(|t| t.url().is_none()) {
                         self.b.go(self.b.shown, url);
                     } else {
-                        self.b.open(Some(url), true);
+                        self.b.open(Some(url), true, false);
                     }
                     self.focus = Focus::Page;
                 }
@@ -1284,8 +1896,14 @@ impl Window {
 
     fn draw_bar(&self, fb: &mut Surface, theme: &Theme) {
         drawing::fill_rect(fb, 0, 0, self.size.0, self.top(), theme.panel_bg);
-        for b in [&self.back, &self.forward, &self.reload, &self.add] {
+        for b in [&self.back, &self.forward, &self.reload, &self.add, &self.more] {
             b.draw(fb, theme);
+        }
+        if self.is_private() {
+            let r = self.reload.rect;
+            let r = Rect::new(r.right() + GAP, r.y + 3, PRIVATE - 4, r.h - 6);
+            drawing::rounded_rect(fb, r.x, r.y, r.w, r.h, r.h / 2, theme.text_secondary);
+            text::draw_in(fb, "Private", &r, Align::Center, theme.text.small, theme.panel_bg, theme);
         }
         self.address.draw(fb, theme);
         if self.b.tabs.len() > 1 {
@@ -1342,6 +1960,8 @@ impl Window {
         }
         if let Some(t) = &self.toast {
             bubble(fb, t, true);
+        } else if let Some(d) = self.b.own.downloads.iter().find(|d| d.state == State::Going) {
+            bubble(fb, &format!("Saving {}: {}", d.name(), d.says()), true);
         }
         if let Some(h) = &self.hover {
             // What does not fit is left out at the end, and never of the host.
@@ -1358,7 +1978,7 @@ impl Window {
 
 impl App for Window {
     fn event(&mut self, event: &UiEvent<'_>, ui: &mut Ui) -> Handled {
-        let changed = self.handle(event, ui);
+        let changed = self.handle(event, ui) | self.grant(ui);
         if changed {
             self.sync(ui);
         } else {
@@ -1376,17 +1996,11 @@ impl App for Window {
         }
         self.b.rest_others();
         let (port, scale) = (self.port(), self.page_scale());
-        let stops = self.stop_areas();
+        let caret = self.blink.0 && self.has_page();
         let Self { b, tools, marks, .. } = self;
         if let Some(t) = b.tab_mut() {
             let scene = t.scene.clone();
-            draw::draw(fb, tools, &mut t.brush, &scene, port, scale, t.scroll, &t.scrollers, marks);
-            let line = (2 * self.scale).max(2);
-            fb.push_clip(port);
-            for a in stops {
-                draw::round(fb, tools, a, [4 * self.scale; 4], Some([line; 4]), 0, [theme.accent.r, theme.accent.g, theme.accent.b, 255]);
-            }
-            fb.pop_clip();
+            draw::draw(fb, tools, &mut t.brush, &scene, port, scale, t.scroll, &t.scrollers, marks, caret);
         }
         self.draw_over(fb, theme);
         self.draw_bar(fb, theme);
@@ -1394,6 +2008,15 @@ impl App for Window {
             menu.draw(fb, theme);
         }
         self.tooltip.draw(fb, theme);
+        match &self.talk {
+            Some(Talk::Ask(a)) => a.draw(fb, theme),
+            Some(Talk::List(l)) => l.draw(fb, theme),
+            Some(Talk::Files(f)) => {
+                f.picker.draw(fb, theme);
+                f.more.iter().for_each(|a| a.draw(fb, theme));
+            }
+            None => {}
+        }
     }
 
     fn tree(&self) -> Tree {
@@ -1408,11 +2031,15 @@ impl App for Window {
             self.forward.tree_node("breener/forward", parent, clip),
             self.reload.tree_node("breener/reload", parent, clip),
             self.add.tree_node("breener/add", parent, clip),
+            self.more.tree_node("breener/more", parent, clip),
             self.address.tree_node("breener/address", parent, clip),
             node("breener/page", parent, Role::Canvas, &self.title, self.page()),
         ];
         if let Some(f) = &self.find {
             children.push(f.field.tree_node("breener/find", parent, clip));
+        }
+        if let Some(Talk::Ask(a)) = &self.talk {
+            children.extend(a.dialog.tree_nodes("breener/question", parent, clip));
         }
         Tree { root: node("breener", None, Role::Window, &self.title, clip), children }
     }
@@ -1423,6 +2050,41 @@ impl App for Window {
     fn fine_scroll(&self) -> bool {
         true
     }
+}
+
+/// How much room the word has that says that nothing of a tab is kept.
+const PRIVATE: i32 = 70;
+
+/// A key as pages know it, or None for one that means nothing to them.
+fn key_name(k: &KeyInput<'_>) -> Option<String> {
+    Some(match k.key {
+        Key::Left => "ArrowLeft",
+        Key::Right => "ArrowRight",
+        Key::Up => "ArrowUp",
+        Key::Down => "ArrowDown",
+        Key::Home => "Home",
+        Key::End => "End",
+        Key::Enter => "Enter",
+        Key::Escape => "Escape",
+        Key::Tab => "Tab",
+        Key::Space => " ",
+        Key::Backspace => "Backspace",
+        Key::Insert => "Insert",
+        Key::Delete => "Delete",
+        Key::PageUp => "PageUp",
+        Key::PageDown => "PageDown",
+        Key::Char if !k.text.is_empty() => k.text,
+        Key::F(n) => return Some(format!("F{n}")),
+        _ => return None,
+    }.to_owned())
+}
+/// Show a file where the system shows files. False if it has nothing for that.
+fn show_file(path: &str) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let child = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).stdin(std::process::Stdio::null()).spawn();
+    child.map(|mut c| drop(std::thread::spawn(move || c.wait()))).is_ok()
 }
 
 pub fn run(options: Options, addresses: &[String]) -> Result<(), Box<dyn std::error::Error>> {

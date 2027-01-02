@@ -92,7 +92,8 @@ pub fn is_begun(raw: &str) -> bool {
     raw.bytes().any(|b| b.is_ascii_digit())
 }
 
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+/// The months by their names.
+pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /// What the field shows. SECONDS says whether those are asked for too.
 pub fn shown(kind: Kind, raw: &str, seconds: bool) -> Vec<Shown> {

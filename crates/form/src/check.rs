@@ -71,6 +71,10 @@ impl Range {
     fn turns(&self) -> bool {
         self.kind == Kind::Time && matches!((self.min, self.max), (Some(a), Some(b)) if b < a)
     }
+    /// Whether a time has to say its seconds.
+    pub fn has_seconds(&self) -> bool {
+        self.step.is_some_and(|s| s % 60_000.0 != 0.0)
+    }
     pub fn is_under(&self, n: f64) -> bool {
         if self.turns() { self.min.is_some_and(|m| n < m) && self.max.is_some_and(|m| n > m) } else { self.min.is_some_and(|m| n < m) }
     }

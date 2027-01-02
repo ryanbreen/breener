@@ -81,7 +81,7 @@ fn render(root: &Path, path: &str) -> Result<Rendered, String> {
     let view = View { w: SIZE.0 as f32, h: SIZE.1 as f32, scale: 1.0, dark: false };
     let _ = to.send(ToPage::Open { url: format!("{HOST}/{path}"), view });
     let mut to = Some(to);
-    let mut out = Rendered { scene: Scene { w: 0.0, h: 0.0, canvas: [255; 4], items: Vec::new(), links: Vec::new(), done: false, boxes: 0, nodes: 0 }, pictures: Vec::new(), fonts: Vec::new() };
+    let mut out = Rendered { scene: Scene { w: 0.0, h: 0.0, canvas: [255; 4], items: Vec::new(), links: Vec::new(), apart: Vec::new(), done: false, boxes: 0, nodes: 0 }, pictures: Vec::new(), fonts: Vec::new() };
     let end = Instant::now() + PATIENCE;
     loop {
         let m = match hear.recv_timeout(end.saturating_duration_since(Instant::now())) {
@@ -123,7 +123,8 @@ fn render(root: &Path, path: &str) -> Result<Rendered, String> {
                 }
                 out.scene = scene;
             }
-            FromPage::Title { .. } | FromPage::ScrollTo { .. } | FromPage::Times { .. } => {}
+            // Nobody is there who would do something with the rest.
+            _ => {}
         }
     }
     match page.join() {
@@ -152,7 +153,7 @@ impl Screen {
         }
         let area = Area::new(0, 0, SIZE.0 as i32, SIZE.1 as i32);
         let tools = &mut self.tools;
-        self.surface.batch(|fb| draw(fb, tools, &mut brush, &r.scene, area, 1.0, (0.0, 0.0), &HashMap::new(), &[]));
+        self.surface.batch(|fb| draw(fb, tools, &mut brush, &r.scene, area, 1.0, (0.0, 0.0), &HashMap::new(), &[], false));
         let mut pixels = vec![0; SIZE.0 * SIZE.1 * 4];
         if let Err(e) = self.surface.read(&mut pixels, SIZE.0 * 4) {
             panic!("reading back: {e}");

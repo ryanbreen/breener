@@ -8,7 +8,21 @@ use breengel::{InputState, Phase, Theme};
 use libbui::{Key, KeyInput};
 use libgfx::surface::{Format, Surface};
 use libimg::png::Image;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// A clipboard of the script's own, so that the one of the system stays as it is.
+struct Board(Mutex<Option<String>>);
+impl libbui::clipboard::Clipboard for Board {
+    fn get(&self) -> Option<String> {
+        self.0.lock().ok()?.clone()
+    }
+    fn set(&self, text: &str) -> bool {
+        self.0.lock().map(|mut t| *t = Some(text.to_owned())).is_ok()
+    }
+}
+static OWN: Board = Board(Mutex::new(None));
+static BOARD: &dyn libbui::clipboard::Clipboard = &OWN;
 
 type Failed = Box<dyn std::error::Error>;
 
@@ -25,6 +39,8 @@ fn named(name: &str) -> Option<Key> {
         "tab" => Key::Tab,
         "space" => Key::Space,
         "backspace" => Key::Backspace,
+        "delete" => Key::Delete,
+        "insert" => Key::Insert,
         "pageup" => Key::PageUp,
         "pagedown" => Key::PageDown,
         _ => return None,
@@ -52,10 +68,13 @@ impl Play {
     /// Frames for this long, with the news of the pages between them.
     fn run(&mut self, most: u64, mut until: impl FnMut(&Window) -> bool) {
         let start = Instant::now();
+        // The timers that bring something: open tabs are written down, and folders are read.
+        self.send(&UiEvent::Timer { id: 5, missed: 0 });
         while start.elapsed() < Duration::from_millis(most) && !until(&self.window) {
             std::thread::sleep(Duration::from_millis(8));
             self.time += 8;
             self.send(&UiEvent::Poll);
+            self.send(&UiEvent::Timer { id: 6, missed: 0 });
             self.send(&UiEvent::Frame { elapsed_ms: 8 });
         }
     }
@@ -93,6 +112,13 @@ impl Play {
                     self.pointer(*x, *y, down);
                 }
             }
+            ("down" | "up", [x, y]) => {
+                self.time += 1000;
+                self.pointer(*x, *y, self.held);
+                self.pointer(*x, *y, word == "down");
+            }
+            ("marked", _) => self.send(&UiEvent::Marked { text: rest, selected: (rest.len(), rest.len()) }),
+            ("say", _) => println!("{}", self.window.says(rest)),
             ("menu", [x, y]) => self.send(&UiEvent::SecondaryPress { x: *x, y: *y }),
             ("drag", [x0, y0, x1, y1]) => {
                 self.time += 1000;
@@ -135,7 +161,10 @@ pub fn run(path: &str, options: Options, addresses: &[String]) -> Result<(), Fai
     let scale = make(1, 1)?.ui_scale();
     let size = (SIZE.0 as u32 * scale, SIZE.1 as u32 * scale);
     let surface = make(size.0, size.1)?;
-    let mut play = Play { window: Window::new(options, addresses)?, ui: Ui::new(size, scale, 0), surface, size, time: 1000, held: false };
+    libbui::clipboard::connect(&BOARD);
+    let mut window = Window::new(options, addresses)?;
+    window.keep_passwords(Box::new(crate::vault::InMemory::default()));
+    let mut play = Play { window, ui: Ui::new(size, scale, 0), surface, size, time: 1000, held: false };
     play.send(&UiEvent::Layout);
     for line in script.lines() {
         play.line(line.trim())?;

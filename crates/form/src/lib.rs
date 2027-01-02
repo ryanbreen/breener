@@ -396,6 +396,35 @@ pub fn set_value(doc: &mut Document, n: NodeId, text: &str) {
         _ => {}
     }
 }
+/// Whether a field has a `datalist`.
+pub fn has_offers(doc: &Document, n: NodeId) -> bool {
+    doc.el(n).is_some_and(|e| has(e, Atom::new("list"))) && !offers(doc, n).is_empty()
+}
+/// How full a `progress` or a `meter` is, from 0 to 1, and how good that is: 0 for good, 1 for not so good, and 2 for
+/// bad. None for a progress that nobody knows.
+pub fn gauge(e: &Element) -> Option<(f64, u8)> {
+    let get = |name: &str| e.attr(Atom::new(name)).and_then(number::loose);
+    if e.name == a::PROGRESS {
+        let most = get("max").filter(|m| *m > 0.0).unwrap_or(1.0);
+        return get("value").map(|v| ((v / most).clamp(0.0, 1.0), 0));
+    }
+    let min = get("min").unwrap_or(0.0);
+    let max = get("max").unwrap_or(1.0).max(min);
+    let value = get("value").unwrap_or(0.0).clamp(min, max);
+    let low = get("low").unwrap_or(min).clamp(min, max);
+    let high = get("high").unwrap_or(max).clamp(low, max);
+    let best = get("optimum").unwrap_or((min + max) / 2.0).clamp(min, max);
+    let part = if max > min { (value - min) / (max - min) } else { 0.0 };
+    let state = if best < low {
+        if value <= low { 0 } else if value <= high { 1 } else { 2 }
+    } else if best > high {
+        if value >= high { 0 } else if value >= low { 1 } else { 2 }
+    } else {
+        u8::from(value < low || value > high)
+    };
+    Some((part, state))
+}
+
 /// The words that a field offers while somebody writes: the value of each, and what is said of it.
 pub fn offers(doc: &Document, n: NodeId) -> Vec<(String, String)> {
     let Some(id) = doc.el(n).and_then(|e| e.attr(names::list())) else { return Vec::new() };

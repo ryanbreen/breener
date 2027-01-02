@@ -305,6 +305,10 @@ impl Place {
     pub fn y(&self, v: f32) -> i32 {
         (self.px(v) + self.off.1).get()
     }
+    /// Where a place on the screen is on the page.
+    pub fn back(&self, x: i32, y: i32) -> (f32, f32) {
+        ((x - self.off.0.get()) as f32 / self.scale, (y - self.off.1.get()) as f32 / self.scale)
+    }
     pub fn area(&self, r: &Rect) -> Area {
         between(self.x(r[0]).into(), self.y(r[1]).into(), self.x(r[0] + r[2]).into(), self.y(r[1] + r[3]).into())
     }
@@ -478,7 +482,7 @@ fn ink(c: Color) -> Ink4 {
 }
 
 /// Draw a page into its place on the screen.
-pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scene, port: Area, scale: f32, scroll: (f32, f32), scrollers: &HashMap<u32, (f32, f32)>, marks: &[Mark]) {
+pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scene, port: Area, scale: f32, scroll: (f32, f32), scrollers: &HashMap<u32, (f32, f32)>, marks: &[Mark], caret: bool) {
     let mut budget = Budget::new(tools.patient);
     brush.shelf.begin();
     let now = (scene.items.as_ptr() as usize, scroll);
@@ -580,6 +584,10 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
                 return;
             }
             Item::Rect { at, .. } | Item::Round { at, .. } | Item::Ring { at, .. } => place.area(at),
+            Item::Caret { at, .. } if caret => {
+                let a = place.area(at);
+                Area::new(a.x, a.y, (scale.round() as i32).max(1), a.h)
+            }
             Item::Picture { area, .. } => place.area(area),
             Item::Shadow { at, blur, .. } => {
                 let b = Px::from(soft(*blur, scale) + 1);
@@ -598,7 +606,7 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
                 }
                 place.area(&[x0, y0, x1 - x0, y1 - y0])
             }
-            Item::Link { .. } | Item::Press { .. } | Item::Begin { .. } | Item::End => return,
+            Item::Link { .. } | Item::Press { .. } | Item::Caret { .. } | Item::Begin { .. } | Item::End => return,
         };
         let over = meet(room, clip);
         if is_empty(over) {
@@ -615,7 +623,7 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
         let mut shapes = Shapes { shelf: &mut brush.shelf, budget: &mut budget };
         let corners = |radius: &[f32; 4]| radius.map(|r| whole(r * scale));
         match item {
-            Item::Rect { color, .. } => fill(fb, &mut shapes, room, *color),
+            Item::Rect { color, .. } | Item::Caret { color, .. } => fill(fb, &mut shapes, room, *color),
             Item::Round { radius, color, .. } => rounded(fb, &mut shapes, room, corners(radius), None, 0, *color),
             Item::Ring { radius, width, color, .. } => rounded(fb, &mut shapes, room, corners(radius), Some(corners(width)), 0, *color),
             Item::Shadow { at, radius, blur, color } => rounded(fb, &mut shapes, place.area(at), [whole(radius * scale); 4], None, soft(*blur, scale), *color),
