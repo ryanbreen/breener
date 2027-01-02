@@ -45,6 +45,9 @@ struct Wish {
     auto: f32,
     min: f32,
     max: f32,
+    /// What is left of it when its content has no size, if its least size is the automatic one. A box over more than one
+    /// track of which one is flexible asks for no more than that.
+    bare: Option<f32>,
 }
 
 fn is_fixed(t: &TrackSize, w: Option<f32>) -> Option<f32> {
@@ -257,6 +260,7 @@ impl Layout<'_> {
                 let want = open.iter().map(|n| match takes_min(*n) {
                     Takes::Max => w.max,
                     Takes::Min => w.min,
+                    _ if flexes && w.count > 1 && room.is_some() && w.bare.is_some() => w.bare.unwrap_or(0.0),
                     _ if fixed_max => w.auto.min(own.clone().map(|n| limit[n]).sum::<f32>() + gaps),
                     _ => w.auto,
                 }).fold(0.0, f32::max);
@@ -290,7 +294,10 @@ impl Layout<'_> {
                 for n in &open {
                     limit[*n] = now(&limit, *n);
                 }
-                while add > 0.01 && !open.is_empty() {
+                for _ in 0..open.len() + 4 {
+                    if add <= 0.01 || open.is_empty() {
+                        break;
+                    }
                     let each = add / open.len() as f32;
                     open.retain(|&n| {
                         let to = if capped { (limit[n] + each).min(cap(n).max(limit[n])) } else { limit[n] + each };
@@ -316,7 +323,10 @@ impl Layout<'_> {
             None => (0..count).filter(|n| limit[*n].is_finite()).for_each(|n| base[n] = base[n].max(limit[n])),
             Some(room) => {
                 let mut free = room - gaps - base.iter().sum::<f32>();
-                while free > 0.01 {
+                for _ in 0..count + 4 {
+                    if free <= 0.01 {
+                        break;
+                    }
                     let open: Vec<usize> = (0..count).filter(|n| flex[*n] == 0.0 && limit[*n] > base[*n] + 0.001).collect();
                     if open.is_empty() {
                         break;
@@ -370,8 +380,10 @@ impl Layout<'_> {
             let (min, max) = self.widths_with_margins(i.id);
             let clips = s.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
             let part = s.width.has_part() && room.is_some();
+            let (border, padding) = self.edges(i.id, room.unwrap_or(0.0));
+            let bare = border[1] + border[3] + padding[1] + padding[3] + s.margin[1].or_zero(0.0) + s.margin[3].or_zero(0.0);
             let auto = if clips && s.width.is_auto() && s.min_width.is_auto() { 0.0 } else { min };
-            Wish { first: i.col, count: i.cols, auto, min, max: if part { max.max(min) } else { max } }
+            Wish { first: i.col, count: i.cols, auto, min, max: if part { max.max(min) } else { max }, bare: (s.width.is_auto() && s.min_width.is_auto()).then_some(bare) }
         }).collect()
     }
 
@@ -416,16 +428,16 @@ impl Layout<'_> {
             let (border, padding) = self.edges(i.id, room);
             let ax = border[1] + border[3] + padding[1] + padding[3];
             let margins = own.margin[1].or_zero(room) + own.margin[3].or_zero(room);
-            let space = if place == Place::Stretch && own.width.is_auto() && !autos && !replaced && !(own.aspect_ratio.is_some() && !own.height.is_auto()) {
+            let fills = !replaced || Self::told_to_stretch(own, s, false);
+            let space = if place == Place::Stretch && own.width.is_auto() && !autos && fills && !(own.aspect_ratio.is_some() && !own.height.is_auto()) {
                 Space { fixed: (Some(self.clamp_width(i.id, room - margins, &space, ax)), None), ..space }
             } else {
                 space
             };
             let (f, o) = self.again(i.id, &space);
-            let clips = own.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
+            let ay = border[0] + border[2] + padding[0] + padding[2];
             let high = f.h + own.margin[0].or_zero(room) + own.margin[2].or_zero(room);
-            let _ = clips;
-            wishes.push(Wish { first: i.row, count: i.rows, auto: high, min: high, max: high });
+            wishes.push(Wish { first: i.row, count: i.rows, auto: high, min: high, max: high, bare: (own.height.is_auto() && own.min_height.is_auto()).then_some(ay + high - f.h) });
             frags.push((f, o, space));
         }
         let heights = Self::sizes(&rows, row_count, h, gap_y, &wishes, fills(s.align_content), false);
@@ -461,6 +473,9 @@ impl Layout<'_> {
             if place == Place::Stretch && own.height.is_auto() && !auto(0) && !auto(2) && !replaced && own.aspect_ratio.is_none() {
                 let want = self.clamp_height(i.id, room, &space, ay);
                 self.stretch(&mut f, &mut o, &space, want);
+            } else if replaced && own.height.is_auto() && !auto(0) && !auto(2) && Self::told_to_stretch(own, s, true) {
+                let want = self.clamp_height(i.id, room, &space, ay);
+                (f, o) = self.again(i.id, &Space { fixed: (space.fixed.0, Some(want)), ..space });
             } else if own.height.has_part() || own.max_height.has_part() {
                 (f, o) = self.again(i.id, &space);
             }

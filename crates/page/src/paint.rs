@@ -724,18 +724,18 @@ impl<'a> Painter<'a> {
 
     /// A shadow that falls into the box AT. A soft one is a few rings, one inside the other, of a part of the color each.
     fn inset(&mut self, sh: &Shadow, at: Rect, radius: [f32; 4], color: Rgba, fade: f32) {
-        const DEPTHS: [f32; 8] = [-0.77, -0.44, -0.24, -0.08, 0.08, 0.24, 0.44, 0.77];
+        const DEPTHS: [f32; 16] = [0.93, 0.66, 0.5, 0.39, 0.29, 0.2, 0.12, 0.04, -0.04, -0.12, -0.2, -0.29, -0.39, -0.5, -0.66, -0.93];
         let soft = sh.blur > 0.5;
         let depths = if soft { &DEPTHS[..] } else { &[0.0][..] };
         let mut color = rgba(color, fade);
-        if soft {
-            let part = 1.0 - (1.0 - f32::from(color[3]) / 255.0).max(0.0).powf(1.0 / DEPTHS.len() as f32);
-            color[3] = (part * 255.0).round() as u8;
-        }
+        let (all, step) = (f32::from(color[3]) / 255.0, 1.0 / depths.len() as f32);
         if color[3] == 0 || at[2] <= 0.0 || at[3] <= 0.0 {
             return;
         }
-        for depth in depths {
+        for (n, depth) in depths.iter().enumerate() {
+            // So much more of the color that all rings up to this one make an even step.
+            let (before, now) = (all * step * n as f32, all * step * (n + 1) as f32);
+            color[3] = ((1.0 - (1.0 - now) / (1.0 - before)) * 255.0).round().clamp(0.0, 255.0) as u8;
             let d = sh.spread + depth * sh.blur;
             let width = [d + sh.y, d - sh.x, d - sh.y, d + sh.x].map(|n| n.max(0.0));
             if width == [0.0; 4] {
@@ -1079,7 +1079,7 @@ impl<'a> Painter<'a> {
         let w = edges.map(|e| if e.width > 0.0 { self.snap(e.width).max(px) } else { 0.0 });
         let [x, y, bw, bh] = at;
         // The middle of each line is on the edge of the cell, and a corner belongs to both lines.
-        let start = |middle: f32, w: f32| ((self.snap(middle) - w / 2.0) * self.scale + 0.25).floor() / self.scale;
+        let start = |middle: f32, w: f32| ((middle - w / 2.0) * self.scale + 0.49).floor() / self.scale;
         let (x0, x1, y0, y1) = (start(x, w[3]), start(x + bw, w[1]), start(y, w[0]), start(y + bh, w[2]));
         let strips = [[x0, y0, x1 + w[1] - x0, w[0]], [x1, y0, w[1], y1 + w[2] - y0], [x0, y1, x1 + w[1] - x0, w[2]], [x0, y0, w[3], y1 + w[2] - y0]];
         for n in 0..4 {

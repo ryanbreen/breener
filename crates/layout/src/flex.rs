@@ -170,6 +170,12 @@ impl Layout<'_> {
         }
     }
 
+    /// Whether the page itself asks for a box to fill its place, which a picture does not do on its own in a grid.
+    pub(crate) fn told_to_stretch(own: &Style, parent: &Style, across: bool) -> bool {
+        let (own, all) = if across { (own.align_self, parent.align_items) } else { (own.justify_self, parent.justify_items) };
+        own == Place::Stretch || own == Place::Auto && all == Place::Stretch
+    }
+
     pub(crate) fn flex(&self, id: BoxId, w: f32, h: Option<f32>, outer: &Space, out: &mut Out) -> Inside {
         let s = self.style(id);
         let row = matches!(s.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
@@ -452,7 +458,8 @@ impl Layout<'_> {
 /// Section 9.7: grow or shrink the boxes of a line until they fill it, or until none of them can any more.
 fn resolve(items: &mut [Item], room: f32) {
     let grows = items.iter().map(Item::whole).sum::<f32>() < room;
-    let weight = |i: &Item| if grows { i.grow } else { i.shrink * i.base };
+    // A page can ask for the largest number there is, and a sum of these has to be a number too.
+    let weight = |i: &Item| if grows { i.grow } else { i.shrink * i.base }.min(1e30);
     for i in items.iter_mut() {
         i.done = weight(i) == 0.0 || if grows { i.base > i.size } else { i.base < i.size };
     }
@@ -477,8 +484,9 @@ fn resolve(items: &mut [Item], room: f32) {
             wrong.push(i.size - want);
             off += i.size - want;
         }
+        let stuck = !wrong.iter().any(|w| off > 0.0 && *w > 0.0 || off < 0.0 && *w < 0.0);
         for (i, wrong) in items.iter_mut().zip(wrong) {
-            i.done |= off.abs() < 0.001 || off > 0.0 && wrong > 0.0 || off < 0.0 && wrong < 0.0;
+            i.done |= stuck || off.abs() < 0.001 || off > 0.0 && wrong > 0.0 || off < 0.0 && wrong < 0.0;
         }
     }
 }

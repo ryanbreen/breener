@@ -753,11 +753,29 @@ impl<'a> Layout<'a> {
     }
 
     fn relative(&self, frag: &mut Frag, space: &Space) {
-        let s = self.style(frag.id);
+        // A block that stands in an inline box goes where that one goes.
+        let mut inline = frag.id;
+        let blocks = !self.style(frag.id).display.is_inline() && !self.style(frag.id).is_placed();
+        for deep in 0..64 {
+            if deep > 0 {
+                let over = self.tree[inline].parent;
+                if !blocks || over == inline || !matches!(self.tree[over].kind, Kind::Inline) {
+                    break;
+                }
+                inline = over;
+            }
+            let (x, y) = self.moved(inline, space);
+            frag.shift = (frag.shift.0 + x, frag.shift.1 + y);
+        }
+    }
+
+    /// How far a box is from the place where it would be without its relative position.
+    fn moved(&self, id: BoxId, space: &Space) -> (f32, f32) {
+        let s = self.style(id);
         if s.position == Position::Relative {
             let x = |n: usize| s.inset[n].of(Some(space.w));
             let y = |n: usize| s.inset[n].of(space.h);
-            let rtl = self.style(self.tree[frag.id].parent).is_rtl();
+            let rtl = self.style(self.tree[id].parent).is_rtl();
             let dx = match (x(3), x(1)) {
                 (Some(l), Some(r)) => if rtl { -r } else { l },
                 (Some(l), None) => l,
@@ -765,7 +783,8 @@ impl<'a> Layout<'a> {
                 _ => 0.0,
             };
             let dy = y(0).or(y(2).map(|b| -b)).unwrap_or(0.0);
-            frag.shift = (dx, dy);
+            return (dx, dy);
         }
+        (0.0, 0.0)
     }
 }

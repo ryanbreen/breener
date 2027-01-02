@@ -313,7 +313,8 @@ impl Layout<'_> {
             let (l, r) = floats.band(at.0, at.0 + w, at.1 + *y, 0.0);
             let free = l < 0.01 && r > w - 0.01 || at.1 + *y >= floats.bottom;
             let (x0, x1) = (l.max(ml), r.min(w - mr));
-            let room = x1 - x0;
+            // Its own border may touch a float: the margin on that side asks for no room of its own.
+            let room = if own.is_some() { r.max(x1) } else { x1 } - x0;
             let least = match own {
                 Some(own) => own,
                 None if table => self.widths(id).0,
@@ -334,7 +335,7 @@ impl Layout<'_> {
             let (nl, nr) = floats.band(at.0, at.0 + w, at.1 + *y, f.h);
             if (nl > l + 0.01 || nr < r - 0.01) && tries < 20 {
                 // A float further down is in its way.
-                let fits = nr.min(w - mr) - nl.max(ml) >= f.w - 0.01;
+                let fits = if own.is_some() { nr.max(nr.min(w - mr)) } else { nr.min(w - mr) } - nl.max(ml) >= f.w - 0.01;
                 if !fits {
                     out.truncate(from);
                     *y = floats.lower_from(at.1, *y);

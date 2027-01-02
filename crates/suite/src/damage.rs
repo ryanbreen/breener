@@ -49,7 +49,7 @@ const WORDS: &[&str] = &[
     "e\u{301}\u{302}\u{303}", "\u{ad}soft\u{ad}hyphen", "\u{200b}", "\u{200d}", "\u{202e}turned", "\u{2067}x\u{2069}", "&amp;", "&nbsp;", "&#0;", "&#x110000;", "&notanentity", "&lt;", "1,234.5", "-", "--", "(", ")", "\u{201c}quote\u{201d}", "\u{1f600}", "\u{3000}", "\u{feff}", "\u{0}", "\u{1}", "<", ">", "</", "<!", "<?", "]]>",
 ];
 const LENGTHS: &[&str] = &[
-    "0", "1px", "3px", "10px", "50px", "-5px", "200px", "1em", "2.5em", "-1em", "50%", "100%", "-20%", "300%", "auto", "1e9px", "-1e9px", "1e30px", "1e38em", "calc(100% - 20px)", "calc(1px / 0)", "calc(0px * infinity)", "min(10px, 5%)", "clamp(1px, 50%, 3em)", "10vw",
+    "0", "1px", "3px", "10px", "50px", "-5px", "200px", "1em", "2.5em", "-1em", "50%", "100%", "-20%", "300%", "auto", "1e9px", "3e38%", "-1e9px", "1e30px", "1e38em", "calc(100% - 20px)", "calc(1px / 0)", "calc(0px * infinity)", "min(10px, 5%)", "clamp(1px, 50%, 3em)", "10vw",
     "min-content", "max-content", "fit-content", "0.1px", "0.49px", "thin", "thick", "var(--a)", "var(--b, 7px)", "1rem", "7ex", "3ch", "NaN", "inherit", "none", "1fr", "fit-content(10px)", "stretch",
 ];
 const COLORS: &[&str] = &["red", "#123", "#12345678", "rgb(1,2,3)", "hsl(20deg 50% 50% / .5)", "transparent", "currentcolor", "oklch(50% .2 30)", "color-mix(in srgb, red, blue 30%)", "Canvas", "var(--c)", "light-dark(red, blue)"];
@@ -66,14 +66,14 @@ const OWN: &[(&str, &[&str])] = &[
     ("text-align", &["left", "right", "center", "justify", "start", "end"]),
     ("vertical-align", &["top", "bottom", "middle", "super", "sub", "text-top", "text-bottom", "5px", "-50%", "1e20px"]),
     ("box-sizing", &["border-box", "content-box"]),
-    ("flex", &["1", "1 1 0", "none", "0 1 auto", "1e30 1e30 1px", "auto"]),
+    ("flex", &["1", "1 1 0", "none", "0 1 auto", "1e30 1e30 1px", "calc(infinity) calc(infinity) 1px", "3e38", "auto"]),
     ("flex-direction", &["row", "column", "row-reverse", "column-reverse"]),
     ("flex-wrap", &["wrap", "nowrap", "wrap-reverse"]),
     ("align-items", &["center", "stretch", "baseline", "safe end", "flex-end", "last baseline", "start"]),
     ("justify-content", &["center", "space-between", "space-around", "space-evenly", "unsafe end", "flex-end", "stretch"]),
     ("align-content", &["center", "space-between", "stretch", "end"]),
     ("order", &["1", "-1", "99999999999"]),
-    ("grid-template-columns", &["1fr 2fr", "repeat(3, 1fr)", "repeat(auto-fill, 10px)", "repeat(auto-fit, minmax(20px, 1fr))", "[a] 10px [b] auto [a]", "repeat(100000, 1px)", "minmax(0, 0) 1e30fr", "repeat(auto-fill, 0px)", "fit-content(20px) max-content", "subgrid", "none"]),
+    ("grid-template-columns", &["1fr 2fr", "repeat(3, 1fr)", "repeat(auto-fill, 10px)", "repeat(auto-fit, minmax(20px, 1fr))", "[a] 10px [b] auto [a]", "repeat(100000, 1px)", "minmax(0, 0) 1e30fr", "3e38fr 3e38fr minmax(1px, 3e38fr)", "repeat(auto-fill, 0px)", "fit-content(20px) max-content", "subgrid", "none"]),
     ("grid-template-rows", &["10px 20px", "1fr 1fr", "repeat(2, auto)", "repeat(auto-fill, 5%)"]),
     ("grid-template-areas", &["'a b' 'c c'", "'a a' 'a b'", "'.'"]),
     ("grid-auto-flow", &["column", "dense", "row dense", "column dense"]),
@@ -106,7 +106,7 @@ const OWN: &[(&str, &[&str])] = &[
     ("z-index", &["1", "-1", "auto", "2147483648"]),
     ("clip-path", &["inset(50%)", "inset(0)", "inset(-10px 5px)"]),
     ("clip", &["rect(0, 0, 0, 0)", "rect(auto, 5px, 9px, auto)"]),
-    ("aspect-ratio", &["1", "16 / 9", "0 / 1", "1 / 0", "1e30 / 1e-30", "auto 2"]),
+    ("aspect-ratio", &["1", "16 / 9", "0 / 1", "1 / 0", "1e30 / 1e-30", "auto 2", "calc(infinity)"]),
     ("object-fit", &["cover", "contain", "none"]),
     ("visibility", &["hidden", "collapse", "visible"]),
     ("zoom", &["2", "0"]),
