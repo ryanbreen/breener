@@ -64,6 +64,15 @@ page from the network never leads to a file. It also reaches nothing that is nea
 internet no address of the house, and one from the house nothing on this computer. The network asks `may` for each connection, when the name has been looked
 up, so that a name which changes its address in between gains nothing. What one kind of page put into the cache is asked about in the same way.
 
+**No page hears from another site more than it asked for** (`is_own` in `crates/net/src/lib.rs`, and `judge.rs`). What a page has in it from another site is asked
+for without cookies, without a login, and without a question for one. The answer reaches the page's process only if it is what was asked for, a picture, a font, or a sheet, by its type and its
+first bytes. This is the Fetch standard's blocking of opaque answers, and a page of text never passes. Each redirect is judged anew, and once the way
+to such a part led through another site, it counts as another's from there on. What a form sends names in `Origin` the page that it comes from, never the server that gets it, and `null`
+once another site led on. `SameSite` is decided by the same page.
+
+**What a page says of itself counts for nothing.** Whether somebody touched it, which files somebody chose, whether a password was filled in, and which
+load a message belongs to is what the window knows by itself. A page that the window ended is not heard any more.
+
 **`scripts/deps.py` removes only what it made:** links, in a folder that has its mark.
 
 `breener-suite hostile` tries all of this; see [tests.md](tests.md). One thing is left: a page's own process is not held to its memory by the system, as
@@ -185,20 +194,31 @@ them and keeps what is new in memory, as only the first one writes.
 | `bookmarks` | The window | 10,000 bookmarks |
 | `tabs`, for the next start | The window | The tabs that are open |
 
-"Clear Browsing Data" has a switch for each kind, and removes the last hour, the last day, the last week, or all. **A private tab**
+"Clear Browsing Data" has a switch for each kind, and removes the last hour, the last day, the last week, or all. The list of servers goes with the history, as it
+says where somebody was, and so does the way back in the open tabs. A file is then written anew and takes the place of the old one, so that nothing stays in it. "Cleared" is said only when that is done for every file. What could not be written, as with a full
+disk or beside a second Breener that has the folder, is named instead. After a crash in the middle each list is either the old one or the new one.
+
+**A private tab**
 has its own cookies, cache, and logins in memory, shared with the other private tabs, which are gone with the last of them. It leaves nothing in the
-history. Files that somebody saves stay, and so does what HSTS said before.
+history. What servers say there about HTTPS (HSTS) is kept in a list of its own, so other tabs never notice where a private one was, while the private one keeps to the other
+list too. When the last private tab closes, its downloads that still run stop, their parts are removed, and the list of downloads forgets
+them all. Files that were saved as a whole stay.
 
 ## Logins and passwords
 
 - **HTTP's own logins** are asked for by a dialog that names the server. Digest goes before Basic. Basic over a connection that others can read
-  needs one more question, with "Do Not Send" as the one that Return chooses. They are forgotten when Breener ends.
+  needs one more question, with "Do Not Send" as the one that Return chooses, before a name or a password is asked for. What counts is the scheme that the request really
+uses. A password that somebody gave for Digest never goes out by Basic because the server changed its mind: the questions come again. Logins are forgotten when Breener ends.
 - **Passwords of forms** are kept in the keychain of macOS, as internet passwords whose security domain is `Breener`. `breener-keychain` is the only
   crate here with unsafe code, and offers texts alone. Breener asks after the login worked, as far as a page without an
   error and without a password field says that. There is no file of ours with a password, and where a system has no keychain that Breener can use, which is so on
   Breenix, it does not offer to keep any.
 - **A page gets one only after a hand agreed to it.** The question comes when somebody who already touched the page goes into a field for a password, and
   with "Fill In Password" in the menu of a field. It offers only what was kept for the same origin. Until then the page does not know that there is one.
+- **Only a field that somebody can see gets one,** of the size of a field, with nothing above it, and only in a form that sends to the page's own origin. The question names that origin. The
+  page looks at the field and the form once more when the answer comes, and the window holds the page to it, whatever the page says: from then on
+  what it sends goes nowhere else, also not by a redirect, and it gets nothing more of other sites.
+- **An address with a password in it** comes from a form that is sent by GET. What was written is then left out of the address in every file: history, tabs, bookmarks, cache, and downloads.
 - macOS asks before another program than the one that made an item can read it. `scripts/app.sh` signs for the Mac it runs on, so a newly built Breener
   is another program to it, and the system asks once for each password.
 
@@ -206,7 +226,8 @@ history. Files that somebody saves stay, and so does what HSTS said before.
 
 A question of Breener's hangs over the lower edge of its bar. A page has no way to draw on the bar, and everything below is dark while it is there. So
 what lies wholly inside of the page is the page's. A question takes no answer in its first 0.4 seconds, so a key that was meant for
-the page does not answer it.
+the page does not answer it. One function writes the name of a site for all of them (`shown_origin` in `breener-url`): the registered domain always stands there as a whole, and only what is before it
+is cut.
 
 Breener asks before the form of a page over HTTPS goes to an address without it, also when a redirect leads there, before a form is sent twice,
 before a login goes where others can read it, before it keeps a password, and before it clears what it kept. A server that says so (HSTS, RFC 6797) is asked
@@ -220,6 +241,11 @@ it. The name comes from a stranger: folders, signs that hide something, and name
 there never loses its place. Until all of it is there the name ends in `.part`. One that was stopped goes on from
 where it is, if the server still has the same file (`If-Range`). On macOS the file gets the mark of the quarantine, so the system asks before
 it opens a program. The network's process knows the place of each file, and the window its name and how far it is.
+
+- **A page starts one download without a click.** Each further one needs a click or a key of its own.
+- **A part of the disk stays free:** a twentieth of it, at least 200 MB and at most 2 GB. The system, other programs, and Breener's own files need room to go on, and a server can send without an
+  end. A download that comes to this stops with a message, and can go on when there is room.
+- **A file that could not get the mark** says so in the list and when it is done, and Breener does not offer to show it.
 
 ## What is measured
 
