@@ -14,6 +14,8 @@ pub enum Change {
     Removed { parent: NodeId, node: NodeId, next: Option<NodeId> },
     /// A tick, what a field says, or another thing that selectors ask for and that is no attribute.
     State(NodeId),
+    /// The rules of a sheet, or which sheets a document or a shadow tree has.
+    Sheets(NodeId),
     /// The list became longer than the page, so anything can be different.
     All,
 }
@@ -254,6 +256,20 @@ impl Document {
     }
     pub fn has_shadows(&self) -> bool {
         !self.shadows.is_empty()
+    }
+    /// The roots of all shadow trees that are in the page.
+    pub fn shadow_roots(&self) -> Vec<NodeId> {
+        let mut all: Vec<NodeId> = self.shadows.keys().copied().filter(|n| self.is_shown(*n)).collect();
+        all.sort_by_key(|n| n.number());
+        all
+    }
+    /// Every node of the page, those in shadow trees too.
+    pub fn every_shown(&self) -> Vec<NodeId> {
+        let mut out: Vec<NodeId> = self.all(self.root()).collect();
+        for root in self.shadow_roots() {
+            out.extend(self.all(root));
+        }
+        out
     }
     pub fn shadow_of(&self, host: NodeId) -> Option<NodeId> {
         self.el(host)?.shadow

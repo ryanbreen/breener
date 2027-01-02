@@ -1,17 +1,19 @@
 //! The boxes of a document: what is laid out, in the order of the text. A box of blocks has blocks in it, or runs
 //! of text and of what stands in lines with it. A block inside an inline box cuts the run in two there.
 
-use crate::counters::{marker_text, Counters};
+use crate::counters::{marker_text, Counters, Read};
 use crate::images::{self, Natural};
 use crate::math::{Math, Part, ATTRS};
+use breener_css::restyle::{Marks, TREE};
 use breener_css::style::*;
 use breener_css::{Computed, Pseudo, Style, Styles};
 use breener_dom::{a, Atom, Document, Element, Kind as NodeKind, NodeId, Ns};
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 pub type BoxId = u32;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Kind {
     /// A block, a cell, a flex box, or any other box that holds others. What it does with them is in its style.
     Box,
@@ -22,7 +24,7 @@ pub enum Kind {
     /// A part of a formula.
     Math(Math),
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Replaced {
     pub what: What,
     pub natural: Natural,
@@ -40,14 +42,14 @@ pub enum What {
     Bar(f32),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Child {
     Block(BoxId),
     Run(Rc<Run>),
 }
 
 /// Text and boxes that stand in lines together.
-#[derive(Default, Debug)]
+#[derive(Default, PartialEq, Debug)]
 pub struct Run {
     pub items: Vec<Item>,
     /// The characters of all text in it, with a U+FFFC for each box in a line.
@@ -80,8 +82,21 @@ pub struct LBox {
     pub parent: BoxId,
     /// How many columns and rows a cell spans, or a column.
     pub span: (u32, u32),
+    /// When it was built last, or taken over as it was.
+    turn: u32,
+    /// Whether it can be taken over, and on what that hangs.
+    again: bool,
+    keep: Option<Box<Keep>>,
 }
-#[derive(Clone, Debug)]
+/// What a box needs from around it to be the same again, and what it leaves there.
+#[derive(Default, Debug)]
+struct Keep {
+    reads: Vec<Read>,
+    ended: Vec<(Rc<str>, i32)>,
+    /// The boxes in it that no element has.
+    nameless: Vec<BoxId>,
+}
+#[derive(Clone, PartialEq, Debug)]
 pub struct Marker {
     pub text: Vec<char>,
     pub image: Option<Rc<str>>,
@@ -93,11 +108,42 @@ pub struct Tree {
     /// The first box of each node, by the node's place.
     nodes: Vec<BoxId>,
     fields: bool,
+    turn: u32,
+    /// Places of boxes that are gone.
+    free: Vec<BoxId>,
+    /// What the last turn made, or made different, and the boxes that went.
+    pub touched: Vec<(BoxId, Differs)>,
+    pub gone: Vec<BoxId>,
+    order: OnceCell<Rc<[u32]>>,
+    top: [BoxId; 2],
 }
 impl Tree {
+    /// How far each box is from the start of the text.
+    pub fn order(&self) -> Rc<[u32]> {
+        self.order.get_or_init(|| {
+            let mut out = vec![0; self.boxes.len()];
+            let (mut next, mut waiting) = (0, vec![0]);
+            while let Some(b) = waiting.pop() {
+                out[b as usize] = next;
+                next += 1;
+                let first = waiting.len();
+                self[b].each_inside(|c| waiting.push(c));
+                waiting[first..].reverse();
+            }
+            out.into()
+        }).clone()
+    }
     /// Whether anything in it is a field or a button.
     pub fn has_fields(&self) -> bool {
         self.fields
+    }
+    /// Whether the window does for a box what others do themselves with what is too large for them: the root and the body.
+    pub fn is_top(&self, id: BoxId) -> bool {
+        id == 0 || self.top.contains(&id)
+    }
+    /// The boxes of the root and the body.
+    pub fn tops(&self) -> impl Iterator<Item = &LBox> {
+        self.top.iter().filter_map(|b| self.boxes.get(*b as usize))
     }
     /// The box of an element, if it has one.
     pub fn box_of(&self, n: NodeId) -> Option<BoxId> {
@@ -135,6 +181,23 @@ struct Builder<'a> {
     letter: Option<Rc<Style>>,
     /// The size of the letters in the formula that is being built, and whether it has room.
     formula: (f32, bool),
+    marks: &'a Marks,
+    nodes: Vec<BoxId>,
+    free: Vec<BoxId>,
+    turn: u32,
+    fields: bool,
+    /// How many of the elements around here have to be built with all that is in them.
+    fresh: u32,
+    /// The elements that were built, and how often a quote was opened or closed.
+    number: u32,
+    quoted: u32,
+    /// The boxes without an element of the box that is being filled: those from the last turn, and those of this one.
+    pool: Vec<BoxId>,
+    made: Vec<BoxId>,
+    /// What was there before, for the boxes that were built again, and for those that were taken over.
+    olds: Vec<(BoxId, LBox)>,
+    kept: Vec<(BoxId, Rc<Style>, BoxId)>,
+    new: Vec<BoxId>,
 }
 
 /// A box that is being filled.
@@ -158,23 +221,121 @@ struct Filling {
 
 /// The box of a whole page, or None for a page without an element.
 pub fn build(src: &Source) -> Option<Tree> {
+    rebuild(src, None, &Marks::everything())
+}
+/// The same after a change, from the tree that was there before. A box keeps its number as long as its element has one.
+pub fn rebuild(src: &Source, old: Option<Tree>, marks: &Marks) -> Option<Tree> {
     let html = src.doc.html()?;
     let computed = src.styles.of(html)?;
-    let mut b = Builder { src, boxes: Vec::new(), counters: Counters::default(), quotes: 0, depth: 0, letter: None, formula: (1.0, false) };
+    let old = old.unwrap_or(Tree { boxes: vec![], nodes: vec![], fields: false, turn: 0, free: vec![], touched: vec![], gone: vec![], order: OnceCell::new(), top: [BoxId::MAX; 2] });
+    let mut b = Builder {
+        src, boxes: old.boxes, counters: Counters::default(), quotes: 0, depth: 0, letter: None, formula: (1.0, false),
+        marks, nodes: old.nodes, free: old.free, turn: old.turn.wrapping_add(1), fields: old.fields, fresh: u32::from(marks.all), number: 1, quoted: 0,
+        pool: vec![], made: vec![], olds: vec![], kept: vec![], new: vec![],
+    };
+    b.nodes.resize(src.doc.places(), BoxId::MAX);
     // The box around the root has the size of the window.
-    let outer = b.add(None, Rc::new(Style { display: Display::FlowRoot, border_width: [0.0; 4], ..Style::initial(false) }), Kind::Box, 0);
-    let mut f = Filling::new(outer);
+    let style = Style { display: Display::FlowRoot, border_width: [0.0; 4], ..Style::initial(false) };
+    if b.boxes.is_empty() {
+        b.add(None, Rc::new(style), Kind::Box, 0);
+        b.made.clear();
+    } else {
+        b.pool.push(0);
+        b.add(None, Rc::new(style), Kind::Box, 0);
+        b.made.clear();
+        b.pool = b.olds[0].1.keep.as_ref().map(|k| k.nameless.clone()).unwrap_or_default();
+        b.pool.reverse();
+    }
+    let mut f = Filling::new(0);
     b.element(&mut f, html, computed);
     let children = b.finish(f);
     b.boxes[0].children = children;
-    let mut nodes = vec![BoxId::MAX; src.doc.places()];
-    for (n, own) in b.boxes.iter().enumerate().rev() {
-        if let Some(node) = own.node {
-            nodes[node.index()] = n as BoxId;
+    b.boxes[0].keep = Some(Box::new(Keep { nameless: std::mem::take(&mut b.made), ..Keep::default() }));
+    Some(b.end())
+}
+
+impl LBox {
+    /// The boxes right inside this one, those in its lines too.
+    pub fn inside(&self) -> Vec<BoxId> {
+        let mut out = vec![];
+        self.each_inside(|b| out.push(b));
+        out
+    }
+    fn each_inside(&self, mut each: impl FnMut(BoxId)) {
+        for c in &self.children {
+            match c {
+                Child::Block(b) => each(*b),
+                Child::Run(r) => r.items.iter().for_each(|i| {
+                    if let Item::Open(b, true) | Item::Atom(b) | Item::Br(b) | Item::Float(b) | Item::Placed(b) = i {
+                        each(*b);
+                    }
+                }),
+            }
         }
     }
-    let fields = b.boxes.iter().any(|b| b.node.and_then(|n| src.doc.el(n)).is_some_and(|e| matches!(e.name, a::INPUT | a::SELECT | a::TEXTAREA | a::BUTTON)));
-    Some(Tree { boxes: b.boxes, nodes, fields })
+}
+
+impl Builder<'_> {
+    /// Say what is different from the turn before, and give back the places of boxes that are in no other one now.
+    fn end(mut self) -> Tree {
+        let mut touched: Vec<(BoxId, Differs)> = self.new.iter().map(|b| (*b, Differs::Inside)).collect();
+        let mut gone = vec![];
+        for (id, mut old) in std::mem::take(&mut self.olds) {
+            let mut waiting = old.inside();
+            waiting.extend(old.keep.iter().flat_map(|k| &k.nameless));
+            while let Some(b) = waiting.pop() {
+                let own = &mut self.boxes[b as usize];
+                if own.turn == self.turn {
+                    continue;
+                }
+                own.turn = self.turn;
+                waiting.extend(own.inside());
+                waiting.extend(own.keep.take().iter().flat_map(|k| &k.nameless));
+                if let Some(n) = own.node.take() {
+                    if self.nodes[n.index()] == b {
+                        self.nodes[n.index()] = BoxId::MAX;
+                    }
+                }
+                own.children.clear();
+                gone.push(b);
+            }
+            let new = &mut self.boxes[id as usize];
+            // Lines that say the same are the same lines.
+            for (n, o) in new.children.iter_mut().zip(&mut old.children) {
+                if n == o {
+                    std::mem::swap(n, o);
+                }
+            }
+            let style = if new.style == old.style { std::mem::swap(&mut new.style, &mut old.style); Differs::No } else { new.style.differs(&old.style) };
+            let same = new.kind == old.kind && new.span == old.span && new.children.len() == old.children.len()
+                && new.children.iter().zip(&old.children).all(|(n, o)| match (n, o) {
+                    (Child::Block(n), Child::Block(o)) => n == o,
+                    (Child::Run(n), Child::Run(o)) => n == o,
+                    _ => false,
+                });
+            let marker = match (&new.marker, &old.marker) {
+                (Some(n), Some(o)) if n.text == o.text && n.image == o.image => n.style.differs(&o.style),
+                (None, None) => Differs::No,
+                _ => Differs::Place,
+            };
+            let all = style.max(marker).max(if new.parent != old.parent { Differs::Inside } else if same { Differs::No } else { Differs::Place });
+            if all != Differs::No {
+                touched.push((id, all));
+            }
+        }
+        for (id, style, parent) in std::mem::take(&mut self.kept) {
+            let own = &mut self.boxes[id as usize];
+            let all = if own.parent != parent { Differs::Inside } else { own.style.differs(&style) };
+            if all == Differs::No {
+                own.style = style;
+            } else {
+                touched.push((id, all));
+            }
+        }
+        self.free.extend(&gone);
+        let top = [self.src.doc.html(), self.src.doc.body()].map(|n| n.map_or(BoxId::MAX, |n| self.nodes[n.index()]));
+        Tree { boxes: self.boxes, nodes: self.nodes, fields: self.fields, turn: self.turn, free: self.free, touched, gone, order: OnceCell::new(), top }
+    }
 }
 
 impl Filling {
@@ -183,6 +344,8 @@ impl Filling {
     }
 }
 
+/// How many elements can be inside each other.
+const DEEPEST: usize = 600;
 /// How much smaller the letters are that stand low or high.
 const SMALLER: f32 = 0.71;
 
@@ -191,9 +354,69 @@ fn blank(c: char) -> bool {
 }
 
 impl<'a> Builder<'a> {
+    /// The box that an element had in the turn before, if it was not used in this one yet.
+    fn known(&self, n: NodeId) -> Option<BoxId> {
+        self.nodes.get(n.index()).copied().filter(|b| self.boxes.get(*b as usize).is_some_and(|b| b.node == Some(n) && b.turn != self.turn))
+    }
     fn add(&mut self, node: Option<NodeId>, style: Rc<Style>, kind: Kind, parent: BoxId) -> BoxId {
-        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, parent, span: (1, 1) });
-        (self.boxes.len() - 1) as BoxId
+        let own = LBox { node, style, kind, children: Vec::new(), marker: None, parent, span: (1, 1), turn: self.turn, again: false, keep: None };
+        let known = match node {
+            Some(n) => self.known(n),
+            None => std::iter::from_fn(|| self.pool.pop()).find(|b| self.boxes.get(*b as usize).is_some_and(|b| b.node.is_none() && b.turn != self.turn)),
+        };
+        let id = match known {
+            Some(id) => {
+                self.olds.push((id, std::mem::replace(&mut self.boxes[id as usize], own)));
+                id
+            }
+            None => {
+                let id = match self.free.pop() {
+                    Some(id) => {
+                        self.boxes[id as usize] = own;
+                        id
+                    }
+                    None => {
+                        self.boxes.push(own);
+                        (self.boxes.len() - 1) as BoxId
+                    }
+                };
+                self.new.push(id);
+                id
+            }
+        };
+        match node {
+            None => self.made.push(id),
+            Some(n) => {
+                let at = self.nodes[n.index()];
+                if at == BoxId::MAX || self.boxes[at as usize].node != Some(n) || self.boxes[at as usize].turn != self.turn {
+                    self.nodes[n.index()] = id;
+                }
+                self.fields |= self.src.doc.el(n).is_some_and(|e| matches!(e.name, a::INPUT | a::SELECT | a::TEXTAREA | a::BUTTON));
+            }
+        }
+        id
+    }
+    /// Take over the box of an element with all that is in it, if nothing in it changed.
+    fn take_over(&mut self, n: NodeId, style: &Rc<Style>, parent: BoxId) -> Option<BoxId> {
+        if self.fresh > 0 || self.marks.of(n) != 0 || self.letter.is_some() || self.formula != (1.0, false) {
+            return None;
+        }
+        let id = self.known(n).filter(|b| self.boxes[*b as usize].again)?;
+        let keep = self.boxes[id as usize].keep.take();
+        let same = keep.as_ref().is_none_or(|k| self.counters.same(&k.reads));
+        if same {
+            if let Some(k) = &keep {
+                self.counters.ended(&k.ended);
+            }
+        }
+        let own = &mut self.boxes[id as usize];
+        own.keep = keep;
+        if !same {
+            return None;
+        }
+        own.turn = self.turn;
+        self.kept.push((id, std::mem::replace(&mut own.style, style.clone()), std::mem::replace(&mut own.parent, parent)));
+        Some(id)
     }
     fn style(&self, id: BoxId) -> &Rc<Style> {
         &self.boxes[id as usize].style
@@ -220,16 +443,12 @@ impl<'a> Builder<'a> {
     }
     fn finish(&mut self, mut f: Filling) -> Vec<Child> {
         self.cut(&mut f);
+        let id = f.id;
         for t in std::mem::take(&mut f.tables) {
             let children = self.table_parts(t.table, Display::InlineTable, t.parts);
-            for c in &children {
-                if let Child::Block(b) = c {
-                    self.boxes[*b as usize].parent = t.table;
-                }
-            }
+            self.hold(t.table, &children);
             self.boxes[t.table as usize].children = children;
         }
-        let id = f.id;
         let display = self.style(id).display;
         let mut children = f.children;
         // A flex or grid box has only boxes in it: text becomes one. What is floated stays what it is.
@@ -238,7 +457,9 @@ impl<'a> Builder<'a> {
                 Child::Run(r) => {
                     let style = Rc::new(self.style(id).anonymous(Display::Block));
                     let own = self.add(None, style, Kind::Box, id);
-                    self.boxes[own as usize].children = vec![Child::Run(r)];
+                    let children = vec![Child::Run(r)];
+                    self.hold(own, &children);
+                    self.boxes[own as usize].children = children;
                     Child::Block(own)
                 }
                 block => block,
@@ -284,15 +505,34 @@ impl<'a> Builder<'a> {
         }
         out
     }
+    /// What was in one box is in another one, which nobody wrote.
+    fn hold(&mut self, own: BoxId, children: &[Child]) {
+        for c in children {
+            match c {
+                Child::Block(b) => self.boxes[*b as usize].parent = own,
+                Child::Run(r) => {
+                    let mut depth = 0;
+                    for i in &r.items {
+                        if let Item::Open(b, _) | Item::Atom(b) | Item::Br(b) | Item::Float(b) | Item::Placed(b) = *i {
+                            if depth == 0 {
+                                self.boxes[b as usize].parent = own;
+                            }
+                        }
+                        match i {
+                            Item::Open(..) => depth += 1,
+                            Item::Close(..) => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
     fn box_of(&mut self, parent: BoxId, children: Vec<Child>, display: Display) -> Child {
         let style = Rc::new(self.style(parent).anonymous(display));
         let own = self.add(None, style, Kind::Box, parent);
         let children = if display == Display::Table || display == Display::Row { self.table_parts(own, display, children) } else { children };
-        for c in &children {
-            if let Child::Block(b) = c {
-                self.boxes[*b as usize].parent = own;
-            }
-        }
+        self.hold(own, &children);
         self.boxes[own as usize].children = children;
         Child::Block(own)
     }
@@ -385,6 +625,12 @@ impl<'a> Builder<'a> {
 
     fn nodes(&mut self, f: &mut Filling, parent: NodeId) {
         let doc = self.src.doc;
+        if doc.has_shadows() {
+            for n in doc.shown_children(parent) {
+                self.node(f, n);
+            }
+            return;
+        }
         let mut here = doc.first(parent);
         while let Some(n) = here {
             self.node(f, n);
@@ -410,10 +656,15 @@ impl<'a> Builder<'a> {
         let src = self.src;
         let Some(e) = src.doc.el(n) else { return };
         let s = &c.style;
-        if s.display == Display::None {
+        // No parser makes a page as deep as that, and no script should.
+        if s.display == Display::None || self.depth > DEEPEST {
             return;
         }
+        let fresh = self.marks.of(n) & TREE != 0;
+        self.fresh += u32::from(fresh);
         self.depth += 1;
+        self.number += 1;
+        let (number, around_number) = (self.number, std::mem::replace(&mut self.counters.now, self.number));
         self.count(n, e, s);
         if s.display == Display::Contents {
             self.pseudo(f, n, c, Pseudo::Before);
@@ -442,8 +693,17 @@ impl<'a> Builder<'a> {
                 }
                 None if s.display == Display::Ruby => self.ruby(f, n, c, parent),
                 None if s.display == Display::Inline || matches!(s.display, Display::Ruby | Display::RubyText) => self.inline(f, n, c, parent),
-                None => {
+                None => if let Some(own) = self.take_over(n, s, parent) {
+                    self.place(f, own);
+                } else {
+                    let again = self.letter.is_none() && self.formula == (1.0, false);
+                    let before = self.olds.len();
                     let own = self.add(Some(n), s.clone(), Kind::Box, parent);
+                    let old = self.olds.get_mut(before).and_then(|o| o.1.keep.as_mut()).map(|k| k.nameless.clone()).unwrap_or_default();
+                    let (pool, made) = (std::mem::replace(&mut self.pool, old), std::mem::take(&mut self.made));
+                    self.pool.reverse();
+                    let (wrote, reads) = (std::mem::replace(&mut self.counters.wrote, u32::MAX), std::mem::take(&mut self.counters.reads));
+                    let quoted = self.quoted;
                     // A first letter is looked for in the blocks in a block, and not in what stands apart.
                     let apart = !matches!(s.display, Display::Block | Display::ListItem) || s.float != Float::None || s.is_placed();
                     let around = if apart { self.letter.take() } else { None };
@@ -451,6 +711,14 @@ impl<'a> Builder<'a> {
                     let has = own_letter.is_some();
                     self.letter = own_letter.or(self.letter.take());
                     self.fill(own, n, e, c);
+                    let keep = Keep { reads: self.counters.outer_reads(number), ended: self.counters.made_by(number), nameless: std::mem::replace(&mut self.made, made) };
+                    self.pool = pool;
+                    let b = &mut self.boxes[own as usize];
+                    b.again = again && self.counters.wrote >= number && self.quoted == quoted;
+                    b.keep = (!keep.reads.is_empty() || !keep.ended.is_empty() || !keep.nameless.is_empty()).then(|| Box::new(keep));
+                    self.counters.wrote = self.counters.wrote.min(wrote);
+                    let inner = std::mem::replace(&mut self.counters.reads, reads);
+                    self.counters.reads.extend(inner.into_iter().filter(|r| r.is_from_before(number)));
                     if has || apart {
                         self.letter = None;
                     }
@@ -463,6 +731,8 @@ impl<'a> Builder<'a> {
         }
         self.depth -= 1;
         self.counters.leave(self.depth + 1);
+        self.counters.now = around_number;
+        self.fresh -= u32::from(fresh);
     }
 
     /// A part of a formula, with those in it (MathML Core, section 3).
@@ -943,6 +1213,7 @@ impl<'a> Builder<'a> {
                     out += &texts.join(between.as_deref().unwrap_or(""));
                 }
                 ContentPart::Image(u) => pictures.push((out.chars().count(), u.clone())),
+                ContentPart::OpenQuote | ContentPart::CloseQuote | ContentPart::NoOpenQuote | ContentPart::NoCloseQuote if { self.quoted += 1; false } => {}
                 ContentPart::OpenQuote => {
                     out += &pair(self.quotes).0;
                     self.quotes += 1;

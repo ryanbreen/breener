@@ -9,21 +9,22 @@ mod grid;
 mod images;
 mod inline;
 mod math;
+mod memory;
 mod operators;
 mod table;
 mod tree;
 
 pub use flow::Floats;
 pub use math::{LINE, ROOT};
+pub use memory::Memory;
 pub use images::{choose, svg_size, Natural};
-pub use tree::{build, BoxId, Child, Item, Kind, LBox, Marker, Replaced, Run, Source, Tree, What};
+pub use tree::{build, rebuild, BoxId, Child, Item, Kind, LBox, Marker, Replaced, Run, Source, Tree, What};
 
 use breener_css::style::*;
 use breener_css::{Len, Style};
 use breener_dom::Quirks;
 use breener_text::{Face, Fonts};
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// Characters that stand side by side in one font.
@@ -143,7 +144,7 @@ impl Frag {
 
 /// A box that is out of the flow, on its way up to the box that it is placed in.
 #[derive(Clone, Debug)]
-struct Placed {
+pub(crate) struct Placed {
     id: BoxId,
     /// Where it would stand in the flow.
     x: f32,
@@ -167,7 +168,7 @@ struct Alone {
     /// The lines of this grid that it is placed by: left, right, upper, and lower.
     lines: Option<(BoxId, [Option<f32>; 4])>,
 }
-type Out = Vec<Placed>;
+pub(crate) type Out = Vec<Placed>;
 fn shift(out: &mut Out, from: usize, x: f32, y: f32) {
     for p in &mut out[from..] {
         p.x += x;
@@ -176,8 +177,8 @@ fn shift(out: &mut Out, from: usize, x: f32, y: f32) {
 }
 
 /// The room that a box is given.
-#[derive(Clone, Copy, Debug)]
-struct Space {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Space {
     /// The width and the height of the box around it, without its padding. None for a height that hangs on this box.
     w: f32,
     h: Option<f32>,
@@ -217,14 +218,7 @@ pub struct Layout<'a> {
     pub fonts: &'a Fonts,
     pub window: (f32, f32),
     pub quirks: Quirks,
-    widths: RefCell<HashMap<BoxId, (f32, f32)>>,
-    tops: RefCell<HashMap<(BoxId, u32), flow::Top>>,
-    runs: RefCell<HashMap<*const Run, Rc<inline::Shaped>>>,
-    tables: RefCell<HashMap<BoxId, Rc<table::Table>>>,
-    /// The borders of tables and cells whose borders are drawn as one.
-    borders: RefCell<HashMap<BoxId, [f32; 4]>>,
-    /// Boxes inside flex and grid boxes, by the room that they were given.
-    known: RefCell<HashMap<(BoxId, u64), (Frag, Out)>>,
+    memory: &'a Memory,
     depth: Cell<u32>,
 }
 
@@ -232,20 +226,9 @@ pub struct Layout<'a> {
 const DEEPEST: u32 = 2000;
 
 impl<'a> Layout<'a> {
-    pub fn new(tree: &'a Tree, fonts: &'a Fonts, window: (f32, f32), quirks: Quirks) -> Self {
-        Self {
-            tree,
-            fonts,
-            window,
-            quirks,
-            widths: RefCell::default(),
-            tops: RefCell::default(),
-            runs: RefCell::default(),
-            tables: RefCell::default(),
-            borders: RefCell::default(),
-            known: RefCell::default(),
-            depth: Cell::new(0),
-        }
+    /// MEMORY has what was found out about these boxes before, and followed what changed since then.
+    pub fn new(tree: &'a Tree, fonts: &'a Fonts, window: (f32, f32), quirks: Quirks, memory: &'a Memory) -> Self {
+        Self { tree, fonts, window, quirks, memory, depth: Cell::new(0) }
     }
 
     /// The whole page. Its first fragment is as large as the window, and what is taller goes out of it.
@@ -288,12 +271,10 @@ impl<'a> Layout<'a> {
         let padding = [p(0), p(1), p(2), p(3)];
         match (s.display, s.border_collapse) {
             (Display::Table | Display::InlineTable, BorderCollapse::Collapse) => {
-                if !self.borders.borrow().contains_key(&id) {
-                    self.table_of(id);
-                }
-                (self.borders.borrow().get(&id).copied().unwrap_or([0.0; 4]), [0.0; 4])
+                self.table_of(id);
+                (self.memory.of(id, |a| a.borders).unwrap_or([0.0; 4]), [0.0; 4])
             }
-            (Display::Cell, BorderCollapse::Collapse) => (self.borders.borrow().get(&id).copied().unwrap_or(s.border_width), padding),
+            (Display::Cell, BorderCollapse::Collapse) => (self.memory.of(id, |a| a.borders).unwrap_or(s.border_width), padding),
             // These have no border and no padding of their own.
             (Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Column | Display::ColumnGroup, _) => ([0.0; 4], [0.0; 4]),
             _ => (s.border_width, padding),
@@ -443,7 +424,7 @@ impl<'a> Layout<'a> {
 
     /// The smallest and the largest width that a box asks for by what is in it, border and all.
     fn widths(&self, id: BoxId) -> (f32, f32) {
-        if let Some(&w) = self.widths.borrow().get(&id) {
+        if let Some(w) = self.memory.of(id, |a| a.widths) {
             return w;
         }
         let b = &self.tree[id];
@@ -496,7 +477,7 @@ impl<'a> Layout<'a> {
         if let Some(least) = word(&s.min_width) {
             (min, max) = (min.max(least), max.max(least));
         }
-        self.widths.borrow_mut().insert(id, (min, max));
+        self.memory.of(id, |a| a.widths = Some((min, max)));
         (min, max)
     }
     fn inner_widths(&self, id: BoxId) -> (f32, f32) {
@@ -541,6 +522,35 @@ impl<'a> Layout<'a> {
     /// Lay out a box. AROUND are the floats of the block around it and the place of this box among them, for one
     /// whose lines go around those floats. The margin that is left at its lower end comes with it.
     fn boxed(&self, id: BoxId, space: &Space, around: Option<(&mut Floats, (f32, f32))>, out: &mut Out) -> (Frag, flow::Strut) {
+        if matches!(self.tree[id].kind, Kind::Replaced(_)) {
+            return self.boxed_now(id, space, None, out);
+        }
+        let mut around = around.filter(|_| !self.apart(id));
+        let free = around.as_ref().map(|(f, at)| f.ends_below(at.1));
+        if let Some(k) = self.memory.find(id, space, free) {
+            if let (Some((f, at)), Some(low)) = (&around, k.among) {
+                f.asked(at.1 + low);
+            }
+            out.extend(k.out.iter().cloned());
+            return (k.frag.clone(), k.strut);
+        }
+        let first = out.len();
+        let before = around.as_ref().map(|(f, _)| (f.count(), f.ask_anew()));
+        let (frag, strut) = self.boxed_now(id, space, around.as_mut().map(|(f, at)| (&mut **f, *at)), out);
+        let mut among = None;
+        if let (Some((f, at)), Some((count, asked))) = (&around, before) {
+            let low = f.asked_at() - at.1;
+            f.asked(asked);
+            // A box that puts floats among the others, or goes around one, is another one in each place.
+            if f.count() != count || f.ends_below(at.1) > low {
+                return (frag, strut);
+            }
+            among = Some(low);
+        }
+        self.memory.keep(id, memory::Known { space: *space, among, frag: frag.clone(), strut, out: out[first..].to_vec() });
+        (frag, strut)
+    }
+    fn boxed_now(&self, id: BoxId, space: &Space, around: Option<(&mut Floats, (f32, f32))>, out: &mut Out) -> (Frag, flow::Strut) {
         let b = &self.tree[id];
         let s: &Style = &b.style;
         let (border, padding) = self.edges(id, space.w);
@@ -605,7 +615,7 @@ impl<'a> Layout<'a> {
             _ if s.column_count.is_some() || s.column_width.is_some() => self.columns(id, inner_w, inner_h, out),
             _ => {
                 let open_below = height.is_none() && border[2] == 0.0 && padding[2] == 0.0;
-                match around.filter(|_| !self.apart(id)) {
+                match around {
                     Some((floats, at)) => {
                         let open_above = border[0] == 0.0 && padding[0] == 0.0;
                         let (inside, strut) = self.flow(id, inner_w, inner_h, floats, (at.0 + corner.0, at.1 + corner.1), open_above, open_below, out);

@@ -2,7 +2,7 @@
 
 use crate::syntax::{commas, past_block, trim, Token};
 use breener_dom::{a, AttrNs, Atom, Document, Element, Kind, NodeId, Ns, Quirks};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -12,6 +12,8 @@ pub enum Comb {
     Child,
     Next,
     Later,
+    /// From what a slot shows to the slot.
+    Slot,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Pseudo {
@@ -80,6 +82,10 @@ pub enum Part {
     Focus,
     FocusWithin,
     Indeterminate,
+    /// What a shadow tree is in, if it is one of these; or is in one of these.
+    Host(Option<Rc<[Selector]>>, bool),
+    /// What a slot shows. It becomes a part of a selector of its own.
+    Slotted(Vec<Part>),
     Never,
 }
 /// The parts of a selector from the last one on, and how each is joined to the one before it.
@@ -163,8 +169,15 @@ impl Reader {
             if pseudo.is_some() {
                 return None;
             }
-            let (own, heavy, element, used) = self.compound(t, depth)?;
-            parts.push((own, joined));
+            let (mut own, heavy, element, used) = self.compound(t, depth)?;
+            match own.iter().position(|p| matches!(p, Part::Slotted(_))) {
+                Some(n) => {
+                    let Part::Slotted(inner) = own.remove(n) else { return None };
+                    parts.push((own, joined));
+                    parts.push((inner, Comb::Slot));
+                }
+                None => parts.push((own, joined)),
+            }
             (pseudo, weight) = (element, add(weight, heavy));
             t = &t[used..];
             let blank = t.first() == Some(&Token::Space);
@@ -251,6 +264,19 @@ impl Reader {
                 }
                 Token::Colon if t.get(n + 1) == Some(&Token::Colon) => {
                     let end = past_block(t, n + 2);
+                    if let Some(Token::Function(name)) = t.get(n + 2).filter(|_| pseudo.is_none() && depth < DEEPEST) {
+                        if name.eq_ignore_ascii_case("slotted") {
+                            let inside = trim(t.get(n + 3..end - 1)?);
+                            let (inner, heavy, element, used) = self.compound(inside, depth + 1)?;
+                            if element.is_some() || used != inside.len() {
+                                return None;
+                            }
+                            out.push(Part::Slotted(inner));
+                            weight = add(weight, add(heavy, TAG));
+                            n = end;
+                            continue;
+                        }
+                    }
                     let found = element(t.get(n + 2..end)?)?;
                     // A part of a part of an element is none that is here.
                     pseudo = Some(if pseudo.is_some() { Pseudo::Other } else { found });
@@ -376,7 +402,8 @@ impl Reader {
                     "visited" | "local-link" | "current" | "past" | "future" | "playing"
                     | "paused" | "seeking" | "buffering" | "stalled" | "muted" | "volume-locked" | "fullscreen" | "modal" | "picture-in-picture"
                     | "popover-open" | "autofill" | "-webkit-autofill" | "default" | "valid" | "invalid" | "in-range" | "out-of-range"
-                    | "user-valid" | "user-invalid" | "blank" | "host" | "-webkit-full-screen" | "state" | "has-slotted" => plain(Part::Never),
+                    | "user-valid" | "user-invalid" | "blank" | "-webkit-full-screen" | "state" | "has-slotted" => plain(Part::Never),
+                    "host" => plain(Part::Host(None, false)),
                     _ => None,
                 }
             }
@@ -426,7 +453,12 @@ impl Reader {
                         }),
                         _ => None,
                     },
-                    "host" | "host-context" | "state" | "active-view-transition-type" => plain(Part::Never),
+                    "host" | "host-context" => {
+                        let all = self.list_at(inside, depth + 1).filter(|l| l.iter().all(|s| s.pseudo.is_none() && s.parts.len() == 1))?;
+                        let weight = add(CLASS, heaviest(&all));
+                        Some((Part::Host(Some(all), name.len() > 4), weight))
+                    }
+                    "state" | "active-view-transition-type" => plain(Part::Never),
                     _ => None,
                 }
             }
@@ -449,7 +481,7 @@ fn element(t: &[Token]) -> Option<Pseudo> {
             other if other.starts_with("-webkit-") => Pseudo::Other,
             _ => return None,
         },
-        [Token::Function(name), ..] if matches!(&**name, "part" | "slotted" | "cue" | "highlight" | "picker" | "view-transition-group"
+        [Token::Function(name), ..] if matches!(&**name, "part" | "cue" | "highlight" | "picker" | "view-transition-group"
             | "view-transition-image-pair" | "view-transition-old" | "view-transition-new" | "scroll-button") => Pseudo::Other,
         _ => return None,
     })
@@ -520,6 +552,8 @@ pub struct Matcher<'a> {
     pub hover: Option<NodeId>,
     pub active: Option<NodeId>,
     pub focus: Option<NodeId>,
+    /// What the shadow tree is in whose sheet is asked.
+    host: Cell<Option<NodeId>>,
     places: [RefCell<HashMap<NodeId, i32>>; 4],
     directions: RefCell<HashMap<NodeId, bool>>,
 }
@@ -547,9 +581,16 @@ impl<'a> Matcher<'a> {
     }
     pub fn with(doc: &'a Document, seen: &Seen) -> Self {
         let Seen { target, hover, active, focus } = *seen;
-        Self { doc, target, scope: None, hover, active, focus, places: Default::default(), directions: RefCell::default() }
+        Self { doc, target, scope: None, hover, active, focus, host: Cell::new(None), places: Default::default(), directions: RefCell::default() }
     }
 
+    /// The same for a selector in a sheet of a shadow tree, with what that is in.
+    pub(crate) fn matches_in(&self, s: &Selector, id: NodeId, host: Option<NodeId>) -> bool {
+        self.host.set(host);
+        let out = self.matches(s, id);
+        self.host.set(None);
+        out
+    }
     pub fn matches(&self, s: &Selector, id: NodeId) -> bool {
         self.from(s, 0, id, None) == Found::Yes
     }
@@ -558,7 +599,11 @@ impl<'a> Matcher<'a> {
     }
 
     fn up(&self, id: NodeId) -> Option<NodeId> {
-        self.doc.parent(id).filter(|&p| self.doc.el(p).is_some())
+        let p = self.doc.parent(id)?;
+        if self.doc.el(p).is_some() {
+            return Some(p);
+        }
+        self.host.get().filter(|h| self.doc.shadow_of(*h) == Some(p))
     }
     fn before(&self, id: NodeId) -> Option<NodeId> {
         std::iter::successors(self.doc.prev(id), |&n| self.doc.prev(n)).find(|&n| self.doc.el(n).is_some())
@@ -578,7 +623,7 @@ impl<'a> Matcher<'a> {
             let Some((anchor, comb)) = anchor else { return Found::Yes };
             let holds = match comb {
                 Comb::Below => self.doc.ancestors(id).any(|n| n == anchor),
-                Comb::Child => self.up(id) == Some(anchor),
+                Comb::Child | Comb::Slot => self.up(id) == Some(anchor),
                 Comb::Next => self.before(id) == Some(anchor),
                 Comb::Later => std::iter::successors(self.before(id), |&n| self.before(n)).any(|n| n == anchor),
             };
@@ -587,7 +632,11 @@ impl<'a> Matcher<'a> {
         // `joined` of a part tells how it hangs on the part that stands before it in the text.
         let mut here = id;
         loop {
-            let next = if matches!(comb, Comb::Below | Comb::Child) { self.up(here) } else { self.before(here) };
+            let next = match comb {
+                Comb::Below | Comb::Child => self.up(here),
+                Comb::Next | Comb::Later => self.before(here),
+                Comb::Slot => self.doc.slot_of(here),
+            };
             let Some(next) = next else {
                 return if comb == Comb::Below { Found::NoneAbove } else { Found::No };
             };
@@ -595,7 +644,7 @@ impl<'a> Matcher<'a> {
             match self.from(s, n + 1, here, anchor) {
                 Found::Yes => return Found::Yes,
                 Found::NoneAbove => return Found::NoneAbove,
-                Found::No if matches!(comb, Comb::Child | Comb::Next) => return Found::No,
+                Found::No if matches!(comb, Comb::Child | Comb::Next | Comb::Slot) => return Found::No,
                 Found::No => {}
             }
         }
@@ -603,6 +652,10 @@ impl<'a> Matcher<'a> {
 
     fn all(&self, parts: &[Part], id: NodeId) -> bool {
         let Some(e) = self.doc.el(id) else { return false };
+        // From inside, nothing of the host is seen but what the sheet asks of it as the host.
+        if self.host.get() == Some(id) && !parts.iter().any(|p| matches!(p, Part::Host(..))) {
+            return false;
+        }
         parts.iter().all(|p| self.part(p, id, e))
     }
 
@@ -676,6 +729,21 @@ impl<'a> Matcher<'a> {
                 wanted.iter().any(|w| own.is_some_and(|own| in_range(own, w)))
             }
             Part::Dir(rtl) => self.is_rtl(id) == *rtl,
+            Part::Host(all, above) => {
+                let host = self.host.get();
+                if host != Some(id) {
+                    return false;
+                }
+                self.host.set(None);
+                let fits = match all {
+                    None => true,
+                    Some(all) if *above => std::iter::successors(Some(id), |n| self.doc.parent(*n).map(|p| self.doc.shadow(p).map_or(p, |s| s.host))).any(|n| self.any(all, n)),
+                    Some(all) => self.any(all, id),
+                };
+                self.host.set(host);
+                fits
+            }
+            Part::Slotted(_) => false,
             Part::Never => false,
         }
     }
@@ -698,7 +766,7 @@ impl<'a> Matcher<'a> {
     fn has(&self, comb: Comb, s: &Selector, id: NodeId) -> bool {
         let found = |n: NodeId| self.from(s, 0, n, Some((id, comb))) == Found::Yes;
         match comb {
-            Comb::Below | Comb::Child => self.doc.all(id).skip(1).any(found),
+            Comb::Below | Comb::Child | Comb::Slot => self.doc.all(id).skip(1).any(found),
             Comb::Next | Comb::Later => {
                 let single = s.parts.len() == 1;
                 std::iter::successors(self.after(id), |&n| self.after(n)).take(if single && comb == Comb::Next { 1 } else { usize::MAX })

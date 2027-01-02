@@ -4,7 +4,6 @@ use crate::tree::{BoxId, Kind};
 use crate::{Alone, Frag, Inside, Layout, Out, Placed, Space};
 use breener_css::style::*;
 use breener_css::{Len, Style};
-use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 struct Item {
@@ -115,20 +114,8 @@ impl Layout<'_> {
 
     /// Lay out a box that may be asked for again with the same room, as boxes inside boxes are here.
     pub(crate) fn again(&self, id: BoxId, space: &Space) -> (Frag, Out) {
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        let bits = |n: Option<f32>| n.map(f32::to_bits);
-        (space.w.to_bits(), bits(space.h), bits(space.fixed.0), bits(space.fixed.1), space.shrink, space.loose, space.vague, space.open).hash(&mut hash);
-        let key = (id, hash.finish());
-        if let Some(known) = self.known.borrow().get(&key) {
-            return known.clone();
-        }
         let mut out = Out::new();
-        let f = self.alone(id, space, &mut out);
-        let inner = matches!(self.style(id).display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::Table);
-        if inner || !self.tree[id].children.is_empty() && self.wants_height(id) {
-            self.known.borrow_mut().insert(key, (f.clone(), out.clone()));
-        }
-        (f, out)
+        (self.alone(id, space, &mut out), out)
     }
 
     /// Give a box that is laid out another height.

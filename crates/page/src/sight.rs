@@ -6,9 +6,10 @@ use crate::hit;
 use crate::paint::Gallery;
 use crate::scene::{View, Want};
 use breener_css::style::{Family, Overflow};
+use breener_css::restyle::{self, Asker, Marks, Restyled, Rules};
 use breener_css::{Cascade, Env, FontFace, Media, Seen, Sheet, Style, Styles, Tree as SheetTree};
 use breener_dom::{a, Atom, Change, Document, Kind, NodeId, Quirks};
-use breener_layout::{build, Frag, Layout, Source, Tree};
+use breener_layout::{rebuild, Frag, Layout, Memory, Source, Tree};
 use breener_script::show::{Box4, Show, Sizes};
 use breener_script::World;
 use breener_text::Fonts;
@@ -31,14 +32,32 @@ pub struct Look {
     pub sheets: HashMap<Rc<str>, Loaded<Rc<Sheet>>>,
     /// The sheets that stand in the page, by their element, with their texts.
     inline: HashMap<NodeId, (Rc<str>, Option<Box<str>>, Rc<Sheet>)>,
+    /// Those that scripts made, and those of shadow trees, by their texts. Many have the same one.
+    shared: HashMap<Rc<str>, Rc<Sheet>>,
     /// Those of the page in their order.
     list: Vec<Rc<SheetTree>>,
     pub own_fonts: HashMap<Rc<str>, Loaded<()>>,
     pub faces: Vec<FontFace>,
+    /// Those of each shadow tree.
+    shadows: Vec<(NodeId, Vec<Rc<SheetTree>>)>,
     /// The sheets as they were asked last, and for what.
-    cascade: Option<(Vec<Rc<SheetTree>>, Env, Quirks, Cascade)>,
+    rules: Option<(Vec<Rc<SheetTree>>, Env, Quirks, Rules)>,
+    /// The same of shadow trees, which often have the same sheets.
+    cascades: Vec<(Vec<Rc<SheetTree>>, Rc<Cascade>)>,
     styles: Styles,
+    /// What changed since the page was laid out, and what was looked at then.
+    changes: Vec<Change>,
+    seen: Seen,
+    memory: Memory,
+    /// The families that the boxes ask for, and the letters on the page.
+    families: HashSet<String>,
+    asked: HashSet<*const Family>,
+    held: Vec<Rc<[Family]>>,
+    letters: HashSet<u32>,
     pub pictures: Pictures,
+    /// Whether the size of a picture became known, or the fonts did.
+    pub resized: bool,
+    pub refont: bool,
     pub laid: Option<(Tree, Frag)>,
     pub title: String,
     pub has_title: bool,
@@ -67,19 +86,31 @@ pub struct Sight {
     pub waits: Cell<bool>,
 }
 
-impl Sight {
-    pub fn new(w: Rc<World>, fonts: Fonts) -> Self {
-        let look = Look {
+impl Look {
+    fn new(fonts: Fonts) -> Self {
+        Self {
             view: View { w: 800.0, h: 600.0, scale: 1.0, dark: false },
             scroll: (0.0, 0.0),
             fonts,
             sheets: HashMap::new(),
             inline: HashMap::new(),
+            shared: HashMap::new(),
             list: Vec::new(),
             own_fonts: HashMap::new(),
             faces: Vec::new(),
-            cascade: None,
+            shadows: Vec::new(),
+            rules: None,
+            cascades: Vec::new(),
             styles: Styles::default(),
+            changes: Vec::new(),
+            seen: Seen::default(),
+            memory: Memory::default(),
+            families: HashSet::new(),
+            asked: HashSet::new(),
+            held: Vec::new(),
+            letters: HashSet::new(),
+            resized: false,
+            refont: false,
             pictures: Pictures::default(),
             laid: None,
             title: String::new(),
@@ -93,8 +124,24 @@ impl Sight {
             scrolled: HashMap::new(),
             target: None,
             took: [Duration::ZERO; 2],
-        };
-        Self { look: RefCell::new(look), w, waits: Cell::new(false) }
+        }
+    }
+    /// The same page as if it were looked at for the first time, with the fonts, the pictures, and the sheets that came.
+    pub(crate) fn renewed(&mut self) -> Self {
+        let empty = Fonts::new(1.0, Box::new(|_, _| None));
+        let mut pictures = std::mem::take(&mut self.pictures);
+        pictures.styles.clear();
+        Self {
+            view: self.view.clone(), scroll: self.scroll, pictures, target: self.target,
+            sheets: std::mem::take(&mut self.sheets), texts: std::mem::take(&mut self.texts), own_fonts: std::mem::take(&mut self.own_fonts),
+            scrolled: std::mem::take(&mut self.scrolled),
+            ..Self::new(std::mem::replace(&mut self.fonts, empty))
+        }
+    }
+}
+impl Sight {
+    pub fn new(w: Rc<World>, fonts: Fonts) -> Self {
+        Self { look: RefCell::new(Look::new(fonts)), w, waits: Cell::new(false) }
     }
     /// Whether anything happened to the page since it was laid out.
     pub fn is_stale(&self) -> bool {
@@ -141,12 +188,17 @@ impl Look {
                 break;
             }
             self.scans = match c {
-                Change::All => true,
+                Change::All | Change::Sheets(_) => true,
                 Change::Attr { node, .. } | Change::Text(node) => doc.alive(*node).is_some_and(|n| is_sheet(doc, n)),
                 Change::Inserted { node, .. } => doc.alive(*node).is_some_and(|n| is_sheet(doc, n) || doc.first(n).is_some() && doc.all(n).any(|n| is_sheet(doc, n))),
                 Change::Removed { .. } => !self.inline.is_empty() || !self.list.is_empty(),
                 Change::State(_) => false,
             };
+        }
+        if self.changes.len() + all.len() > doc.places().max(1000) {
+            self.changes = vec![Change::All];
+        } else {
+            self.changes.extend(all);
         }
     }
     pub fn env(&self) -> Env {
@@ -204,11 +256,42 @@ impl Look {
                 }
             }
         }
-        for (n, text) in w.adopted.borrow().iter() {
-            out.push(self.own_sheet(*n, text.clone(), None, &base));
+        for (_, text) in w.adopted.borrow().iter().filter(|a| a.0 == doc.root()) {
+            out.push(self.shared_sheet(text, &base));
         }
         self.list = out;
+        self.shadows.clear();
+        for root in doc.shadow_roots() {
+            let mut out = Vec::new();
+            for n in doc.all(root).filter(|n| doc.is(*n, a::STYLE)).collect::<Vec<_>>() {
+                let text: Rc<str> = match changed.get(&n) {
+                    Some(t) => t.clone(),
+                    None => doc.text(n).into(),
+                };
+                out.push(match doc.el(n).and_then(|e| e.attr(a::MEDIA)) {
+                    Some(m) => self.own_sheet(n, text, Some(m), &base),
+                    None => self.shared_sheet(&text, &base),
+                });
+            }
+            for n in doc.all(root).filter(|n| doc.is(*n, a::LINK)).collect::<Vec<_>>() {
+                let Some(e) = doc.el(n).filter(|e| e.attr(a::REL).is_some_and(|r| r.eq_ignore_ascii_case("stylesheet"))) else { continue };
+                if let Some(u) = e.attr(a::HREF).and_then(|h| base.join(h)) {
+                    out.extend(self.sheet(&u.bare().to_string().into(), 0));
+                }
+            }
+            for (_, text) in w.adopted.borrow().iter().filter(|a| a.0 == root) {
+                out.push(self.shared_sheet(text, &base));
+            }
+            self.shadows.push((root, out));
+        }
         self.stale = true;
+    }
+    fn shared_sheet(&mut self, text: &Rc<str>, base: &Url) -> Rc<SheetTree> {
+        let sheet = self.shared.entry(text.clone()).or_insert_with(|| {
+            let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
+            Rc::new(breener_css::parse(text, &resolve))
+        }).clone();
+        self.with_imports(sheet, 0)
     }
     fn own_sheet(&mut self, n: NodeId, text: Rc<str>, media: Option<&str>, base: &Url) -> Rc<SheetTree> {
         let known = self.inline.get(&n).filter(|s| s.0 == text && s.1.as_deref() == media).map(|s| s.2.clone());
@@ -262,35 +345,94 @@ impl Look {
         self.sheets.values().any(|s| matches!(s, Loaded::Waiting))
     }
 
+    /// The sheets for the page as it is now. The shadow trees with other ones than the last time come back, or None when
+    /// those of the page itself are others.
+    fn rules(&mut self, quirks: Quirks) -> Option<Vec<NodeId>> {
+        let env = self.env();
+        let same = |a: &[Rc<SheetTree>], b: &[Rc<SheetTree>]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_tree(a, b));
+        let context = self.rules.as_ref().is_some_and(|(_, e, q, _)| *e == env && *q == quirks);
+        if !context {
+            self.cascades.clear();
+        }
+        let mut shadows = HashMap::new();
+        for (root, list) in self.shadows.iter().filter(|s| !s.1.is_empty()) {
+            let known = self.cascades.iter().find(|(key, _)| same(key, list)).map(|c| c.1.clone());
+            let own = known.unwrap_or_else(|| {
+                let own = Rc::new(Cascade::new(list, env, quirks));
+                self.cascades.push((list.clone(), own.clone()));
+                own
+            });
+            shadows.insert(*root, own);
+        }
+        match &mut self.rules {
+            Some((key, _, _, rules)) if context && same(key, &self.list) => {
+                let others = shadows.iter().filter(|(n, c)| !rules.shadows.get(n).is_some_and(|o| Rc::ptr_eq(c, o))).map(|(n, _)| *n)
+                    .chain(rules.shadows.keys().copied().filter(|n| !shadows.contains_key(n))).collect();
+                rules.shadows = shadows;
+                Some(others)
+            }
+            _ => {
+                let plain = match &self.rules {
+                    Some(r) if context => r.3.plain.clone(),
+                    _ => Rc::new(Cascade::new(&[], env, quirks)),
+                };
+                self.rules = Some((self.list.clone(), env, quirks, Rules { page: Cascade::new(&self.list, env, quirks), shadows, plain }));
+                None
+            }
+        }
+    }
+
     fn lay_out(&mut self, w: &World, doc: &Document) {
         self.stale = false;
         let base = w.base.borrow().clone();
         let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
         let start = Instant::now();
-        let env = self.env();
         let quirks = doc.quirks;
-        let same = self.cascade.as_ref().is_some_and(|(key, e, q, _)| *e == env && *q == quirks && key.len() == self.list.len() && key.iter().zip(&self.list).all(|(a, b)| same_tree(a, b)));
-        if !same {
-            self.cascade = Some((self.list.clone(), env, quirks, Cascade::new(&self.list, env, quirks)));
-        }
-        let Some((_, _, _, cascade)) = &self.cascade else { return };
-        self.faces = cascade.fonts.clone();
+        let old_env = self.rules.as_ref().map(|r| r.1);
+        let others = self.rules(quirks);
+        let env = self.env();
+        let Some((_, _, _, rules)) = &self.rules else { return };
+        let changes = std::mem::take(&mut self.changes);
         let alive = |n: Option<NodeId>| n.filter(|n| doc.alive(*n).is_some());
         let seen = Seen { target: alive(self.target), hover: alive(w.hover.get()), active: alive(w.active.get()), focus: alive(w.focus.get()) };
-        self.styles = cascade.styles(doc, &seen, &|s: &Style| self.fonts.units(s), &resolve);
-        let styles = &self.styles;
-        let styled = start.elapsed();
-        for n in doc.all(doc.root()).filter(|n| doc.el(*n).is_some_and(|e| e.is(a::IMG) && e.attr(Atom::new("loading")).is_some_and(|l| l.eq_ignore_ascii_case("lazy")))) {
-            let chosen = breener_layout::choose(doc, n, (self.view.w, self.view.scale));
-            if let Some(u) = chosen.and_then(|u| base.join(&u)) {
-                self.pictures.lazy.insert(u.to_string().into());
+        let anew = std::mem::take(&mut self.anew) || self.laid.is_none();
+        if others.as_ref().is_none_or(|o| !o.is_empty()) {
+            self.faces = rules.page.fonts.iter().chain(rules.shadows.values().flat_map(|c| &c.fonts)).cloned().collect();
+        }
+        let refont = std::mem::take(&mut self.refont);
+        let mut found = restyle::find(doc, rules, &changes, &self.seen, &seen);
+        for root in others.iter().flatten() {
+            if let Some(s) = doc.shadow(*root).filter(|_| doc.alive(*root).is_some()) {
+                found.add(doc, s.host, restyle::TREE);
             }
         }
-        let seen: RefCell<Vec<Rc<str>>> = RefCell::default();
+        let all = anew || refont || others.is_none() || found.all;
+        let mut marks = if all { Marks::everything() } else { found };
+        self.seen = seen;
+        for c in &changes {
+            if let Change::Removed { node, .. } = c {
+                if doc.alive(*node).is_some() {
+                    self.styles.forget(doc, *node);
+                }
+            }
+        }
+        let measure = |s: &Style| self.fonts.units(s);
+        let different = rules.update(&Asker { doc, seen: &seen, measure: &measure, resolve: &resolve }, &mut self.styles, &marks);
+        let styled = start.elapsed();
+
+        self.look_at(doc, if all { None } else { Some(&changes) }, &different, &base);
+        if !all {
+            different.iter().filter(|r| doc.alive(r.node).is_some()).for_each(|r| marks.add(doc, r.node, restyle::OWN));
+        }
+        let resized = std::mem::take(&mut self.resized);
+        // Sizes of pictures can be anywhere.
+        let marks = if resized { Marks::everything() } else { marks };
+        let styles = &self.styles;
+        let missing: RefCell<Vec<Rc<str>>> = RefCell::default();
         let natural = |u: &str| {
             let own = self.pictures.natural(u);
             if own.is_none() && !u.is_empty() {
-                seen.borrow_mut().push(u.into());
+                missing.borrow_mut().push(u.into());
             }
             own
         };
@@ -301,48 +443,86 @@ impl Look {
             Some(own)
         };
         let source = Source { doc, styles, resolve: &resolve, natural: &natural, instead: &instead, window: (self.view.w, self.view.scale) };
-        let tree = build(&source);
-        let (seen, urgent) = (seen.take(), urgent.take());
+        let tree = rebuild(&source, self.laid.take().map(|l| l.0), &marks);
+        let (missing, urgent) = (missing.take(), urgent.take());
         for u in &urgent {
             self.pictures.lazy.remove(u);
         }
-        self.pictures.note(seen);
+        self.pictures.note(missing);
         self.pictures.note(urgent);
-        let drawn = |n: &NodeId| doc.el(*n).is_some_and(|e| e.ns == breener_dom::Ns::Svg);
-        self.pictures.styles = doc.all(doc.root()).filter(drawn).filter_map(|n| Some((n, styles.of(n)?.style.clone()))).collect();
         self.turn += 1;
         let Some(tree) = tree else {
-            self.laid = None;
+            self.memory.clear();
             return;
         };
-        self.want_fonts(&tree, doc);
-        let root = Layout::new(&tree, &self.fonts, (self.view.w, self.view.h), quirks).page();
+        // The height of the window is the room of all that is as high as a part of it.
+        if refont || old_env.is_some_and(|e| e != env) {
+            self.memory.clear();
+        }
+        self.memory.follow(&tree);
+        self.want_fonts(&tree);
+        let root = Layout::new(&tree, &self.fonts, (self.view.w, self.view.h), quirks, &self.memory).page();
         self.laid = Some((tree, root));
         let whole = start.elapsed();
         self.took[0] += styled;
         self.took[1] += whole - styled;
     }
 
+    /// See to what elements want that is no box: pictures that can wait, letters for the fonts, and parts of drawings. CHANGES
+    /// is None when everything has to be looked at.
+    fn look_at(&mut self, doc: &Document, changes: Option<&[Change]>, different: &[Restyled], base: &Url) {
+        let lazy_name = Atom::new("loading");
+        let mut nodes: Vec<NodeId> = vec![];
+        match changes {
+            None => {
+                self.pictures.styles.clear();
+                nodes.extend(doc.every_shown());
+            }
+            Some(all) => for c in all {
+                match c {
+                    Change::Inserted { node, .. } if doc.alive(*node).is_some() => nodes.extend(doc.all(*node)),
+                    Change::Attr { node: n, .. } | Change::Text(n) if doc.alive(*n).is_some() => nodes.push(*n),
+                    _ => {}
+                }
+            },
+        }
+        for n in nodes {
+            match doc.kind(n) {
+                Kind::Text(t) => self.letters.extend(t.chars().map(|c| c as u32)),
+                Kind::Element(e) if e.is(a::IMG) && e.attr(lazy_name).is_some_and(|l| l.eq_ignore_ascii_case("lazy")) => {
+                    let chosen = breener_layout::choose(doc, n, (self.view.w, self.view.scale));
+                    if let Some(u) = chosen.and_then(|u| base.join(&u)) {
+                        self.pictures.lazy.insert(u.to_string().into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        for r in different {
+            let n = r.node;
+            if doc.el(n).is_some_and(|e| e.ns == breener_dom::Ns::Svg) {
+                if let Some(c) = self.styles.of(n) {
+                    self.pictures.styles.insert(n, c.style.clone());
+                }
+            }
+        }
+    }
+
     /// Ask for the fonts of the page that some text on it uses.
-    fn want_fonts(&mut self, tree: &Tree, doc: &Document) {
+    fn want_fonts(&mut self, tree: &Tree) {
         if self.faces.is_empty() {
             return;
         }
-        let mut names: HashSet<String> = HashSet::new();
-        let mut seen: HashSet<*const Family> = HashSet::new();
-        for b in &tree.boxes {
-            if seen.insert(b.style.font_family.as_ptr()) {
-                names.extend(b.style.font_family.iter().filter_map(|f| if let Family::Name(n) = f { Some(n.to_lowercase()) } else { None }));
-            }
-        }
-        let mut blocks: HashSet<u32> = HashSet::new();
-        for n in doc.all(doc.root()) {
-            if let Kind::Text(t) = doc.kind(n) {
-                blocks.extend(t.chars().map(|c| c as u32));
+        for (b, _) in &tree.touched {
+            let family = &tree[*b].style.font_family;
+            if self.asked.insert(family.as_ptr()) {
+                // The list stays where it is as long as somebody has it, so that no other one can be there.
+                self.held.push(family.clone());
+                self.families.extend(family.iter().filter_map(|f| if let Family::Name(n) = f { Some(n.to_lowercase()) } else { None }));
             }
         }
         for f in self.faces.clone() {
-            let fits = names.contains(&f.family.to_lowercase()) && (f.ranges.is_empty() || blocks.iter().any(|c| f.ranges.iter().any(|r| r.0 <= *c && *c <= r.1)));
+            let fits = self.families.contains(&f.family.to_lowercase()) && (f.ranges.is_empty() || self.letters.iter().any(|c| f.ranges.iter().any(|r| r.0 <= *c && *c <= r.1)));
             if !fits {
                 continue;
             }
@@ -391,10 +571,10 @@ impl Look {
         }
     }
     pub fn uses_hover(&self) -> bool {
-        self.cascade.as_ref().is_some_and(|c| c.3.uses.hover)
+        self.rules.as_ref().is_some_and(|c| c.3.uses()[0])
     }
     pub fn uses_active(&self) -> bool {
-        self.cascade.as_ref().is_some_and(|c| c.3.uses.active)
+        self.rules.as_ref().is_some_and(|c| c.3.uses()[1])
     }
 
     /// The size of the whole page.
@@ -402,8 +582,7 @@ impl Look {
         let Some((tree, root)) = &self.laid else { return (self.view.w, self.view.h) };
         let (mut w, h) = crate::paint::size(tree, root, 0.0, 0.0);
         // A page that hides what goes over its right edge is not scrolled there.
-        let hides = |n: usize| tree.boxes.get(n).map(|b| b.style.overflow[0]).filter(|o| *o != Overflow::Visible);
-        if hides(1).or_else(|| hides(2)).is_some_and(|o| matches!(o, Overflow::Hidden | Overflow::Clip)) {
+        if matches!(self.styles.window()[0], Overflow::Hidden | Overflow::Clip) {
             w = w.min(self.view.w);
         }
         (w.max(self.view.w), h.max(self.view.h))

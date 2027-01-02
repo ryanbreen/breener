@@ -321,7 +321,7 @@ impl<'a> Finder<'a> {
     /// Where the content of a box starts, or None if the place is in a part of it that is cut off.
     fn inner(&self, f: &Frag, x: f32, y: f32, p: (f32, f32)) -> Option<(f32, f32)> {
         let b = &self.tree[f.id];
-        if !matches!(f.piece, Piece::Box) || !b.style.clips() || f.id <= 2 {
+        if !matches!(f.piece, Piece::Box) || !b.style.clips() || self.tree.is_top(f.id) {
             return Some((x, y));
         }
         let at = [x + f.border[3], y + f.border[0], f.w - f.border[1] - f.border[3], f.h - f.border[0] - f.border[2]];

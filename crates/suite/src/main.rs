@@ -4,6 +4,7 @@
 mod damage;
 mod html;
 mod reftest;
+mod twins;
 
 use std::path::Path;
 
@@ -16,6 +17,8 @@ breener-suite pairs ROOT OUT TEST...      tests as OUT/N-test.png and OUT/N-ref.
 breener-suite random COUNT [FIRST]        pages made by chance, from number FIRST on
 breener-suite page NUMBER                 the text of one of them
 breener-suite least NUMBER                that page cut down to what it takes to fail
+breener-suite twins COUNT STEPS [FIRST]   pages that change by chance, each beside one that is made anew after every step
+breener-suite twin NUMBER STEPS           one of them cut down to what it takes to fail
 breener-suite show FILE                   one page from a file
 breener-suite damage FOLDER COUNT         each file of a folder, damaged so many times
 breener-suite deep [KIND]                 a hundred thousand tags in each other";
@@ -30,6 +33,9 @@ fn main() {
         ["reftest", root, out, ref folders @ ..] => reftest::run(Path::new(root), Path::new(out), folders),
         ["pairs", root, out, ref tests @ ..] => tests.iter().enumerate().for_each(|(n, t)| reftest::pair(Path::new(root), &format!("{out}/{n}"), t)),
         ["random", count, ref first @ ..] => end(damage::pages(first.first().map_or(0, |n| number(n)), number(count))),
+        ["twins", count, steps, ref first @ ..] => end(twins::all(first.first().map_or(0, |n| number(n)), number(count), number(steps))),
+        ["twin", n, steps] if show => twins::say(number(n), number(steps)),
+        ["twin", n, steps] => twins::least(number(n), number(steps)),
         ["page", n] => println!("{}", damage::page(number(n))),
         ["least", n] => damage::least(number(n)),
         ["show", file] => damage::one(file),

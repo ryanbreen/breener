@@ -518,6 +518,16 @@ impl Prop {
     }
 }
 
+/// What another style means for a box: nothing, only how it is drawn, also where it and its children stand, or where all
+/// that is in it stands.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Differs {
+    No,
+    Looks,
+    Place,
+    Inside,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Style {
     pub color: Rgba,
@@ -857,6 +867,44 @@ impl Style {
         (own.border_width, own.outline_width) = ([0.0; 4], 0.0);
         own.display = display;
         own
+    }
+
+    /// What has to be done again for a box when this style takes the place of an old one.
+    pub fn differs(&self, old: &Self) -> Differs {
+        if self == old {
+            return Differs::No;
+        }
+        let mut own = self.clone();
+        macro_rules! same { ($($f:ident)*) => { $(own.$f = old.$f.clone();)* } }
+        same!(color cursor pointer_events fill dark_scheme underline_offset radius outline_width outline_style outline_color outline_offset bg_color
+            bg_image bg_x bg_y bg_size bg_repeat bg_origin bg_clip bg_fixed mask_image mask_x mask_y mask_size mask_repeat opacity transform_origin
+            shadows isolation clip clip_path decoration decoration_style decoration_color decoration_width object_fit object_position rule_style
+            rule_color custom content counter_reset counter_increment counter_set quotes list_style list_position list_image);
+        if self.visibility != Visibility::Collapse && old.visibility != Visibility::Collapse {
+            own.visibility = old.visibility;
+        }
+        // The lines of a table that cells share are found with the table.
+        if self.border_collapse == BorderCollapse::Separate || !(self.display.is_table_part() || matches!(self.display, Display::Table | Display::InlineTable)) {
+            own.border_color = old.border_color;
+            own.border_style = old.border_style;
+        } else if self.color != old.color {
+            return Differs::Inside;
+        }
+        // Whatever moves a box holds what is fixed in it.
+        let moves = |s: &Self| !s.transform.is_empty() || s.translate.is_some() || s.rotate != 0.0 || s.scale != (1.0, 1.0) || !s.filter.is_empty();
+        if moves(self) == moves(old) {
+            same!(transform translate rotate scale filter);
+        }
+        // What has a place in front or behind is the same box in the same place.
+        same!(z_index);
+        if own == *old {
+            return Differs::Looks;
+        }
+        let sides = |s: &Self| [0, 2].map(|n| (s.margin[n].clone(), s.padding[n].clone(), s.border_width[n]));
+        let deep = self.height != old.height || self.min_height != old.min_height || self.max_height != old.max_height || self.display != old.display || self.position != old.position
+            || self.inset != old.inset || self.flex_direction != old.flex_direction || self.flex_wrap != old.flex_wrap || self.align_items != old.align_items || self.align_self != old.align_self
+            || self.box_sizing != old.box_sizing || sides(self) != sides(old) || self.float != old.float;
+        if deep { Differs::Inside } else { Differs::Place }
     }
 
     pub fn is_rtl(&self) -> bool {

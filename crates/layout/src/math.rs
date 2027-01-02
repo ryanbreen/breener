@@ -25,7 +25,7 @@ pub enum Part {
     Before,
     Padded,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Math {
     pub part: Part,
     /// How much smaller than the letters around the formula.

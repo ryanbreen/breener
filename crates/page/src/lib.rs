@@ -12,6 +12,7 @@ mod press;
 pub mod paint;
 pub mod scene;
 pub mod sight;
+pub mod twin;
 
 use breener_dom::{a, Document, NodeId, Quirks};
 use breener_html::encoding::{Decoder, Encoding};
@@ -666,7 +667,7 @@ impl Page {
                 } else {
                     look.pictures.failed(&key);
                 }
-                (look.stale, look.anew) = (true, true);
+                (look.stale, look.resized) = (true, true);
                 drop(look);
                 self.tell_picture(&key);
             }
@@ -716,7 +717,7 @@ impl Page {
             }
         }
         look.own_fonts.insert(key.clone(), state);
-        (look.stale, look.anew) = (true, true);
+        (look.stale, look.refont) = (true, true);
     }
 
     /// Ask for what the look of the page needs.
@@ -942,7 +943,7 @@ impl Page {
         let mut look = self.sight.look.borrow_mut();
         if look.target != target {
             look.target = target;
-            (look.stale, look.anew) = (true, true);
+            look.stale = true;
         }
         drop(look);
         if let Some(y) = y {

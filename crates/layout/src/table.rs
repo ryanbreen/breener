@@ -57,8 +57,8 @@ impl Layout<'_> {
 
     /// The cells of a table with their places, and what each column asks for.
     pub(crate) fn table_of(&self, id: BoxId) -> Rc<Table> {
-        if let Some(t) = self.tables.borrow().get(&id) {
-            return t.clone();
+        if let Some(t) = self.memory.of(id, |a| a.table.clone()) {
+            return t;
         }
         let s = self.style(id);
         let collapses = s.border_collapse == BorderCollapse::Collapse;
@@ -150,7 +150,7 @@ impl Layout<'_> {
         }
         self.column_widths(id, &mut t);
         let t = Rc::new(t);
-        self.tables.borrow_mut().insert(id, t.clone());
+        self.memory.of(id, |a| a.table = Some(t.clone()));
         t
     }
 
@@ -261,13 +261,20 @@ impl Layout<'_> {
                 }
                 e
             });
-            self.borders.borrow_mut().insert(c.id, own.map(|e| e.width / 2.0));
+            let borders = Some(own.map(|e| e.width / 2.0));
+            self.memory.of(c.id, |a| {
+                // A neighbor can give a cell another border than it had.
+                if a.borders != borders {
+                    a.forget();
+                    a.borders = borders;
+                }
+            });
             all.push(Box::new(own));
         }
         for (c, e) in t.cells.iter_mut().zip(all) {
             c.edges = Some(e);
         }
-        self.borders.borrow_mut().insert(id, outer);
+        self.memory.of(id, |a| a.borders = Some(outer));
     }
 
     fn column_widths(&self, id: BoxId, t: &mut Table) {

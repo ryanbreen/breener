@@ -162,12 +162,11 @@ impl Layout<'_> {
     }
 
     pub(crate) fn shape(&self, block: BoxId, run: &Rc<Run>) -> Rc<Shaped> {
-        let key = Rc::as_ptr(run);
-        if let Some(s) = self.runs.borrow().get(&key) {
-            return s.clone();
+        if let Some(s) = self.memory.of(block, |a| a.runs.iter().find(|r| Rc::ptr_eq(&r.0, run)).map(|r| r.1.clone())) {
+            return s;
         }
         let out = Rc::new(self.shape_now(block, run));
-        self.runs.borrow_mut().insert(key, out.clone());
+        self.memory.of(block, |a| a.runs.push((run.clone(), out.clone())));
         out
     }
     fn shape_now(&self, block: BoxId, run: &Run) -> Shaped {
@@ -516,7 +515,11 @@ impl Layout<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn lines(&self, block: BoxId, run: &Rc<Run>, w: f32, h: Option<f32>, floats: &mut Floats, at: (f32, f32), first: bool, most: Option<u32>, out: &mut Out) -> Lines {
         let simple = !run.items.iter().any(|i| matches!(i, Item::Float(_) | Item::Placed(_)));
-        if self.style(block).wrap != Wrap::Balance || !simple || at.1 < floats.bottom() || w <= 1.0 {
+        let balanced = self.style(block).wrap == Wrap::Balance;
+        if balanced {
+            floats.asked(at.1);
+        }
+        if !balanced || !simple || at.1 < floats.bottom() || w <= 1.0 {
             return self.lines_within(block, run, w, h, floats, at, first, most, 0.0, out);
         }
         // `text-wrap: balance`: as narrow as it can be in the same number of lines.
@@ -740,7 +743,7 @@ impl Layout<'_> {
             if forced && end > i {
                 let br = bits[i..end].iter().rev().find(|b| b.what == What::Br);
                 if let Some(clear) = br.map(|b| self.style(b.id).clear).filter(|c| *c != Clear::None) {
-                    y = y.max(floats.clear(clear) - at.1);
+                    y = y.max(floats.clear(clear, at.1 + y) - at.1);
                 }
             }
             for (f, own) in waiting.drain(..) {
@@ -770,7 +773,7 @@ impl Layout<'_> {
     pub(crate) fn float(&self, mut f: Frag, mut own: Out, w: f32, y: f32, floats: &mut Floats, at: (f32, f32), out: &mut Out) -> Frag {
         let s = self.style(f.id);
         let m = |n: usize| s.margin[n].or_zero(w);
-        let y = (at.1 + y).max(floats.clear(s.clear));
+        let y = (at.1 + y).max(floats.clear(s.clear, at.1 + y));
         let (fx, fy) = floats.place(s.float == Float::Left, f.w + m(1) + m(3), f.h + m(0) + m(2), y, at.0, at.0 + w);
         (f.x, f.y) = (fx - at.0 + m(3), fy - at.1 + m(0));
         shift(&mut own, 0, f.x, f.y);

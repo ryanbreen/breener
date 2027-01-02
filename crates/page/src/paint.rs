@@ -127,7 +127,7 @@ pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a m
     };
     let html = first(root, a::HTML);
     let look = html.as_ref().and_then(|h| if seen(h.id) { Some(h.id) } else { first(h, a::BODY).map(|b| b.id).filter(|b| seen(*b)) });
-    let plain = if dark && tree.boxes.get(1).is_some_and(|b| b.style.dark_scheme.0) { Rgba([28, 28, 30, 255]) } else { Rgba::WHITE };
+    let plain = if dark && tree.tops().next().is_some_and(|b| b.style.dark_scheme.0) { Rgba([28, 28, 30, 255]) } else { Rgba::WHITE };
     let mut canvas = plain;
     let whole = size(tree, root, 0.0, 0.0);
     if let Some(id) = look {
@@ -164,7 +164,7 @@ pub fn size(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
     let mut far = (x + f.w, y + f.h);
     let is_box = matches!(f.piece, Piece::Box) && s.display != Display::Inline;
     // What the page's own elements cut off is cut off by the window, which scrolls.
-    let top = f.id <= 2;
+    let top = tree.is_top(f.id);
     if is_box && !top && s.overflow[0] != Overflow::Visible && s.overflow[1] != Overflow::Visible {
         return far;
     }
@@ -264,7 +264,7 @@ impl<'a> Painter<'a> {
             return None;
         }
         let at = self.snapped(x + f.border[3], y + f.border[0], f.w - f.border[1] - f.border[3], f.h - f.border[0] - f.border[2]);
-        if s.overflow.iter().any(|o| matches!(o, Overflow::Auto | Overflow::Scroll)) && f.id > 2 {
+        if s.overflow.iter().any(|o| matches!(o, Overflow::Auto | Overflow::Scroll)) && !self.tree.is_top(f.id) {
             let (mut w, mut h) = (0.0f32, 0.0f32);
             for c in &f.children {
                 let (cw, ch) = size(self.tree, c, x, y);
@@ -277,7 +277,7 @@ impl<'a> Painter<'a> {
             }
         }
         // The window cuts the page off by itself.
-        if f.id <= 2 && self.tree[f.id].node.is_some_and(|n| self.doc.is(n, a::HTML) || self.doc.is(n, a::BODY)) {
+        if self.tree.is_top(f.id) {
             return None;
         }
         let r = self.radii(s, f.w, f.h);
@@ -342,7 +342,8 @@ impl<'a> Painter<'a> {
                 let mut later: Vec<Later> = Vec::new();
                 if real {
                     p.gather(f, x, y, &[], &env, &mut later);
-                    later.sort_by_key(|l| (l.z, l.frag.id));
+                    let order = p.tree.order();
+                    later.sort_by_key(|l| (l.z, order.get(l.frag.id as usize).copied()));
                 }
                 let below = later.iter().position(|l| l.z >= 0).unwrap_or(later.len());
                 later[..below].iter().for_each(|l| p.late(l));

@@ -5,6 +5,7 @@ use crate::{Frag, Inside, Layout, Out, Piece, Placed, Space, Text};
 use breener_css::style::*;
 use breener_css::Len;
 use breener_text::Spec;
+use std::cell::Cell;
 
 /// Margins that meet: the largest one, and the one that is furthest below nothing.
 #[derive(Clone, Copy, Default, Debug)]
@@ -39,14 +40,39 @@ struct Float_ {
     y1: f32,
 }
 /// The floats of a block whose lines go around them, from its corner.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Debug)]
 pub struct Floats {
     all: Vec<Float_>,
     /// The top of the last one: the next one is not above it.
     last: f32,
     bottom: f32,
+    /// How many were ever put here, and the highest place where anybody asked.
+    count: usize,
+    asked: Cell<f32>,
+}
+impl Default for Floats {
+    fn default() -> Self {
+        Self { all: Vec::new(), last: 0.0, bottom: 0.0, count: 0, asked: Cell::new(f32::INFINITY) }
+    }
 }
 impl Floats {
+    /// How far below Y the last one ends. Without any, nothing is ever in the way.
+    pub(crate) fn ends_below(&self, y: f32) -> f32 {
+        if self.count == 0 { f32::NEG_INFINITY } else { self.bottom - y }
+    }
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+    pub(crate) fn asked(&self, y: f32) {
+        self.asked.set(self.asked.get().min(y));
+    }
+    pub(crate) fn asked_at(&self) -> f32 {
+        self.asked.get()
+    }
+    /// Begin to note anew where somebody asks. What was noted before comes back.
+    pub(crate) fn ask_anew(&self) -> f32 {
+        self.asked.replace(f32::INFINITY)
+    }
     /// Where the last one ends, or 0.
     pub fn bottom(&self) -> f32 {
         self.bottom
@@ -54,6 +80,7 @@ impl Floats {
     /// The edges that the floats leave between X0 and X1, for what stands at Y and is this high. They count from X0.
     pub(crate) fn band(&self, x0: f32, x1: f32, y: f32, h: f32) -> (f32, f32) {
         let (mut l, mut r) = (x0, x1);
+        self.asked(y);
         if y < self.bottom {
             for f in self.all.iter().filter(|f| f.y0 < y + h.max(0.01) - 0.005 && f.y1 > y + 0.005) {
                 if f.left { l = l.max(f.x1) } else { r = r.min(f.x0) }
@@ -77,7 +104,12 @@ impl Floats {
         let least = 0.1f32.max((top.abs() + y.abs()) * 1e-6);
         (y + least).max(if self.all.is_empty() || top + y >= self.bottom || top.abs() + y.abs() < 1e6 { f32::NEG_INFINITY } else { self.bottom - top + least })
     }
-    pub(crate) fn clear(&self, which: Clear) -> f32 {
+    /// Where something at Y stands that goes below those on a side, or on both.
+    pub(crate) fn clear(&self, which: Clear, y: f32) -> f32 {
+        if which == Clear::None {
+            return f32::NEG_INFINITY;
+        }
+        self.asked(y);
         self.all.iter().filter(|f| match which {
             Clear::None => false,
             Clear::Left => f.left,
@@ -86,6 +118,8 @@ impl Floats {
         }).map(|f| f.y1).fold(f32::NEG_INFINITY, f32::max)
     }
     pub(crate) fn place(&mut self, left: bool, w: f32, h: f32, y: f32, x0: f32, x1: f32) -> (f32, f32) {
+        self.asked(y);
+        self.count += 1;
         let mut y = y.max(if self.all.is_empty() { f32::NEG_INFINITY } else { self.last });
         loop {
             let (l, r) = self.band(x0, x1, y, h);
@@ -107,8 +141,8 @@ impl Floats {
 impl Layout<'_> {
     /// The margins that meet at the top of a block in the flow, in a room of this width.
     fn top(&self, id: BoxId, w: f32) -> Top {
-        if let Some(t) = self.tops.borrow().get(&(id, w.to_bits())) {
-            return *t;
+        if let Some(t) = self.memory.of(id, |a| a.tops.iter().find(|t| t.0 == w.to_bits()).map(|t| t.1)) {
+            return t;
         }
         let s = self.style(id);
         let mut strut = Strut::of(s.margin[0].or_zero(w));
@@ -152,7 +186,12 @@ impl Layout<'_> {
             }
         }
         let t = Top { strut, through };
-        self.tops.borrow_mut().insert((id, w.to_bits()), t);
+        self.memory.of(id, |a| {
+            if a.tops.len() > 8 {
+                a.tops.remove(0);
+            }
+            a.tops.push((w.to_bits(), t));
+        });
         t
     }
 
@@ -212,7 +251,7 @@ impl Layout<'_> {
             let top = self.top(b, w);
             let joined = strut.join(top.strut);
             let mut here = if at_top { 0.0 } else { y + joined.sum() };
-            let clear = floats.clear(s.clear) - at.1;
+            let clear = floats.clear(s.clear, at.1 + here) - at.1;
             let cleared = s.clear != Clear::None && clear > here;
             if cleared {
                 here = clear;

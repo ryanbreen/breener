@@ -1,17 +1,17 @@
 //! Which declarations an element gets, and its style from them (CSS Cascade 5).
 
-use crate::hints;
 use crate::media::Env;
 use crate::properties::{expand, set};
-use crate::selector::{Comb, Matcher, Part, Pseudo, Seen, Selector};
-use crate::sheet::{parse, parse_inline, Block, Decl, FontFace, Resolve, Sheet, Value, What};
+use crate::restyle::Index;
+use crate::selector::{Comb, Part, Pseudo, Selector};
+use crate::sheet::{parse, Block, Decl, FontFace, Sheet, Value, What};
 use crate::style::*;
 use crate::syntax::{past_block, trim, Token};
 use crate::values::Context;
 use breener_dom::{a, Atom, Document, Element, NodeId, Ns, Quirks};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -29,7 +29,7 @@ impl Tree {
 
 /// Who says it: the browser, an old attribute, or the page. Later ones win.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-enum Origin {
+pub(crate) enum Origin {
     Browser,
     Hint,
     Page,
@@ -37,7 +37,7 @@ enum Origin {
 /// The layer of all that is in none, which wins.
 const NO_LAYER: u32 = u32::MAX;
 
-struct Entry {
+pub(crate) struct Entry {
     selectors: Rc<[Selector]>,
     /// Which of the selectors.
     n: usize,
@@ -46,18 +46,18 @@ struct Entry {
     layer: u32,
     order: u32,
     /// What has to be somewhere above an element for the selector to match.
-    above: Filter,
+    pub above: Filter,
     important: bool,
 }
 impl Entry {
-    fn selector(&self) -> &Selector {
+    pub fn selector(&self) -> &Selector {
         &self.selectors[self.n]
     }
 }
 
 /// Names that are somewhere above an element, as bits. A bit can be there by chance, and is never missing.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
-struct Filter([u64; 4]);
+pub(crate) struct Filter([u64; 4]);
 impl Filter {
     fn add(&mut self, kind: char, name: &str) {
         let mut h = DefaultHasher::new();
@@ -70,10 +70,10 @@ impl Filter {
             self.0[usize::from(n >> 6)] |= 1 << (n & 63);
         }
     }
-    fn has(&self, other: &Self) -> bool {
+    pub fn has(&self, other: &Self) -> bool {
         self.0.iter().zip(other.0).all(|(own, other)| own & other == other)
     }
-    fn element(mut self, e: &Element) -> Self {
+    pub fn element(mut self, e: &Element) -> Self {
         self.add('t', e.name.as_str());
         if let Some(id) = e.attr(a::ID) {
             self.add('#', id);
@@ -88,8 +88,12 @@ impl Filter {
         for (n, (parts, _)) in s.parts.iter().enumerate() {
             if n > 0 {
                 above = matches!(s.parts[n - 1].1, Comb::Below | Comb::Child);
+                // What is above a slot is in another tree than what it shows.
+                if s.parts[n - 1].1 == Comb::Slot {
+                    break;
+                }
             }
-            if above {
+            if above && !parts.iter().any(|p| matches!(p, Part::Host(..))) {
                 for part in parts {
                     match part {
                         Part::Tag(lower, _) => out.add('t', lower.as_str()),
@@ -105,7 +109,7 @@ impl Filter {
 }
 
 /// The styles of an element and of what its sheet puts into it.
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Computed {
     pub style: Rc<Style>,
     pub pseudos: Rc<[(Pseudo, Rc<Style>)]>,
@@ -116,11 +120,56 @@ impl Computed {
     }
 }
 /// The styles of a document. An element has none if it is inside one that is not displayed.
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct Styles {
-    all: Vec<Option<Computed>>,
+    pub(crate) all: Vec<Option<Computed>>,
+    /// The size of the letters of the root, and whether what goes over its edge is seen; and the same before the last time.
+    pub(crate) rem: f32,
+    pub(crate) was_rem: f32,
+    pub(crate) open: bool,
+    pub(crate) was_open: bool,
+    /// What the root and the body say of their overflow, which the window does for them.
+    pub(crate) overflow: [[Overflow; 2]; 2],
+    /// What elements take from above only because their own attributes say so.
+    pub(crate) inherits: HashSet<Prop>,
+}
+impl Default for Styles {
+    fn default() -> Self {
+        Self { all: Vec::new(), rem: 16.0, was_rem: 16.0, open: true, was_open: true, overflow: [[Overflow::Visible; 2]; 2], inherits: HashSet::new() }
+    }
+}
+/// The property that a declaration takes from above, if it is one that does not come from there by itself.
+pub(crate) fn inherits(d: &Decl) -> Option<Prop> {
+    match (&d.what, &d.value) {
+        (What::Prop(p), Value::Inherit) if !p.inherited() => Some(*p),
+        _ => None,
+    }
 }
 impl Styles {
+    /// Nothing inside an element has a style any more.
+    /// What the window does with what is larger than it: what the root says, or else the body.
+    pub fn window(&self) -> [Overflow; 2] {
+        if self.open { self.overflow[1] } else { self.overflow[0] }
+    }
+    /// An element that is not shown any more.
+    pub fn forget(&mut self, doc: &Document, id: NodeId) {
+        if let Some(own) = self.all.get_mut(id.index()) {
+            *own = None;
+        }
+        self.forget_below(doc, id);
+    }
+    pub(crate) fn forget_below(&mut self, doc: &Document, id: NodeId) {
+        let mut all = vec![id];
+        while let Some(n) = all.pop() {
+            let own = doc.shown_children(n).into_iter().chain(if doc.has_shadows() { doc.children(n).collect() } else { vec![] });
+            for c in own {
+                // A slot without a style can show an element that has one.
+                if self.all.get_mut(c.index()).and_then(Option::take).is_some() || doc.has_shadows() {
+                    all.push(c);
+                }
+            }
+        }
+    }
     pub fn of(&self, id: NodeId) -> Option<&Computed> {
         self.all.get(id.index())?.as_ref()
     }
@@ -142,6 +191,8 @@ struct Buckets {
     classes: HashMap<String, Vec<u32>>,
     tags: HashMap<Atom, Vec<u32>>,
     rest: Vec<u32>,
+    /// Those of a shadow tree for what it is in, and for what its slots show.
+    outside: Vec<u32>,
 }
 
 /// The sheets of a page for one window, ready to be asked.
@@ -150,30 +201,10 @@ pub struct Cascade {
     buckets: Buckets,
     pub fonts: Vec<FontFace>,
     env: Env,
-    /// Which states of elements any selector asks for.
-    pub uses: Uses,
-}
-#[derive(Clone, Copy, Default, Debug)]
-pub struct Uses {
-    pub hover: bool,
-    pub active: bool,
-    pub focus: bool,
-}
-impl Uses {
-    fn note(&mut self, s: &Selector) {
-        for (parts, _) in &s.parts {
-            for p in parts.iter() {
-                match p {
-                    Part::Hover => self.hover = true,
-                    Part::Active => self.active = true,
-                    Part::Focus | Part::FocusWithin => self.focus = true,
-                    Part::Not(l) | Part::Is(l, _) | Part::Nth { of: Some(l), .. } => l.iter().for_each(|s| self.note(s)),
-                    Part::Has(l) => l.iter().for_each(|s| self.note(&s.1)),
-                    _ => {}
-                }
-            }
-        }
-    }
+    /// What its selectors ask for.
+    pub(crate) index: Index,
+    /// What its declarations take from above, although that does not come from there by itself.
+    pub(crate) inherits: HashSet<Prop>,
 }
 
 thread_local!(static BROWSER: [Rc<Sheet>; 3] = {
@@ -263,16 +294,17 @@ impl Cascade {
             flat.add(&tree.sheet, &tree.imports, Origin::Page, &[], &env, 0);
         }
         let ranks = flat.ranks();
-        let mut own = Self { entries: Vec::new(), buckets: Buckets::default(), fonts: flat.fonts, env, uses: Uses::default() };
+        let mut own = Self { entries: Vec::new(), buckets: Buckets::default(), fonts: flat.fonts, env, index: Index::default(), inherits: HashSet::new() };
         for (order, (sheet, n, origin, layer)) in flat.rules.iter().enumerate() {
             let rule = &sheet.rules[*n];
             let important = rule.block.iter().any(|d| d.important);
+            own.inherits.extend(rule.block.iter().filter_map(inherits));
             for (n, selector) in rule.selectors.iter().enumerate() {
                 if selector.pseudo == Some(Pseudo::Other) {
                     continue;
                 }
                 let at = own.entries.len() as u32;
-                own.uses.note(selector);
+                own.index.add(at, selector);
                 own.entries.push(Entry {
                     selectors: rule.selectors.clone(),
                     n,
@@ -283,14 +315,29 @@ impl Cascade {
                     above: Filter::needed(selector),
                     important,
                 });
-                own.buckets.put(&selector.parts[0].0, at, 0);
+                let parts = &selector.parts[0];
+                if parts.1 == Comb::Slot && selector.parts.len() > 1 || parts.0.iter().any(|p| matches!(p, Part::Host(..))) {
+                    own.buckets.outside.push(at);
+                } else {
+                    own.buckets.put(&parts.0, at, 0);
+                }
             }
         }
         own
     }
 
-    fn candidates(&self, e: &Element, out: &mut Vec<u32>) {
+    pub(crate) fn entry(&self, n: u32) -> &Selector {
+        self.entries[n as usize].selector()
+    }
+    pub(crate) fn entry_of(&self, n: u32) -> &Entry {
+        &self.entries[n as usize]
+    }
+    /// The entries that may be for an element, or for one outside of the tree that the sheets are in.
+    pub(crate) fn candidates(&self, e: &Element, outside: bool, out: &mut Vec<u32>) {
         out.clear();
+        if outside {
+            return out.extend(&self.buckets.outside);
+        }
         out.extend(&self.buckets.rest);
         let lower = |s: &str| -> String { s.to_ascii_lowercase() };
         if let Some(l) = self.buckets.tags.get(&e.name) {
@@ -308,131 +355,20 @@ impl Cascade {
         out.dedup();
     }
 
-    /// The styles of all elements of a document.
-    pub fn styles(&self, doc: &Document, seen: &Seen, measure: Measure, resolve: Resolve) -> Styles {
-        let matcher = Matcher::with(doc, seen);
-        let page = hints::Page::new(doc);
-        let mut out = Styles { all: Vec::new() };
-        out.all.resize_with(doc.places(), || None);
-        let Some(html) = doc.html() else { return out };
-
-        struct Level {
-            node: NodeId,
-            computed: Computed,
-            filter: Filter,
-            /// How the nearest box around lays out what is in it.
-            container: Display,
-        }
-        type Key = (*const Style, Display, Vec<u32>, String);
-        let mut cache: HashMap<Key, (Rc<Style>, Computed)> = HashMap::new();
-        let mut inline: HashMap<Box<str>, Rc<Block>> = HashMap::new();
-        let mut stack: Vec<Level> = Vec::new();
-        let (mut found, mut matched) = (Vec::new(), Vec::new());
-        let first = Rc::new(Style::initial(false));
-        let mut rem = 16.0;
-        let mut whole_open = true;
-        let mut here = Some(html);
-        while let Some(id) = here {
-            let Some(e) = doc.el(id) else {
-                here = doc.beyond(id, html);
-                continue;
-            };
-            let parent = doc.parent(id);
-            while stack.last().is_some_and(|l| Some(l.node) != parent) {
-                stack.pop();
-            }
-            let (above, filter, container) = match stack.last() {
-                Some(l) => (l.computed.style.clone(), l.filter, l.container),
-                None => (first.clone(), Filter::default(), Display::Block),
-            };
-            self.candidates(e, &mut found);
-            matched.clear();
-            for &n in &found {
-                let entry = &self.entries[n as usize];
-                if filter.has(&entry.above) && matcher.matches(entry.selector(), id) {
-                    matched.push(n);
-                }
-            }
-            matched.sort_by_key(|&n| self.rank(n));
-            let mut key = hints::key(doc, id, e, &page);
-            let style_attr = e.attr(a::STYLE).filter(|s| !s.is_empty());
-            if let Some(s) = style_attr {
-                key.push('\0');
-                key += s;
-            }
-            // What a form asks with is never cut by the end of a line.
-            let asks = [a::INPUT, a::BUTTON, a::SELECT, a::TEXTAREA, a::METER, a::PROGRESS].iter().any(|n| e.is(*n));
-            if asks {
-                key.push('\u{1}');
-            }
-            let has_attr = matched.iter().any(|&n| self.entries[n as usize].selector().pseudo.is_some());
-            let key = (Rc::as_ptr(&above), container, matched.clone(), key);
-            let computed = match cache.get(&key) {
-                Some((_, c)) => c.clone(),
-                None => {
-                    let hinted = if key.3.is_empty() { Block::new() } else { hints::hints(doc, id, e, &page, resolve) };
-                    let own = style_attr.map(|s| inline.entry(s.into()).or_insert_with(|| Rc::new(parse_inline(s, resolve))).clone());
-                    let plain: Vec<u32> = matched.iter().copied().filter(|&n| self.entries[n as usize].selector().pseudo.is_none()).collect();
-                    let root = id == html;
-                    let mut style = self.compute(&above, &plain, &hinted, own.as_deref(), if root { None } else { Some(rem) }, measure);
-                    adjust(&mut style, container, root);
-                    if asks && style.display == Display::Inline {
-                        style.display = Display::InlineBlock;
-                    }
-                    // The window has what the root says of its overflow, or else what the body says.
-                    if root {
-                        whole_open = style.overflow == [Overflow::Visible; 2];
-                    }
-                    if root || whole_open && parent == Some(html) && e.ns == Ns::Html && e.name == a::BODY {
-                        style.overflow = [Overflow::Visible; 2];
-                    }
-                    if root {
-                        rem = style.font_size;
-                    }
-                    let style = Rc::new(style);
-                    let mut pseudos: Vec<(Pseudo, Rc<Style>)> = Vec::new();
-                    if has_attr {
-                        for which in [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::FirstLine, Pseudo::FirstLetter, Pseudo::Placeholder] {
-                            let list: Vec<u32> = matched.iter().copied().filter(|&n| self.entries[n as usize].selector().pseudo == Some(which)).collect();
-                            if !list.is_empty() {
-                                let mut own = self.compute(&style, &list, &Block::new(), None, Some(rem), measure);
-                                let around = if matches!(which, Pseudo::FirstLine | Pseudo::FirstLetter) { Display::Block } else if style.display == Display::Contents { container } else { style.display };
-                                adjust(&mut own, around, false);
-                                pseudos.push((which, Rc::new(own)));
-                            }
-                        }
-                    }
-                    let computed = Computed { style, pseudos: pseudos.into() };
-                    cache.insert(key, (above, computed.clone()));
-                    computed
-                }
-            };
-            let display = computed.style.display;
-            out.all[id.index()] = Some(computed.clone());
-            if display == Display::None {
-                here = doc.beyond(id, html);
-                continue;
-            }
-            let container = if display == Display::Contents { container } else { display };
-            stack.push(Level { node: id, computed, filter: filter.element(e), container });
-            here = doc.following(id, html);
-        }
-        out
-    }
-
-    fn rank(&self, n: u32) -> (Origin, u32, u32, u32) {
+    pub(crate) fn rank(&self, n: u32) -> (Origin, u32, u32, u32) {
         let e = &self.entries[n as usize];
         (e.origin, e.layer, e.selector().weight, e.order)
     }
 
     /// The style from the rules that match, from the weakest to the strongest one.
-    fn compute(&self, parent: &Rc<Style>, matched: &[u32], hinted: &Block, inline: Option<&Block>, rem: Option<f32>, measure: Measure) -> Style {
+    pub(crate) fn compute(&self, parent: &Rc<Style>, matched: &[(u8, &Entry)], hinted: &Block, inline: Option<&Block>, rem: Option<f32>, measure: Measure) -> Style {
         // All declarations from the strongest on, each with its origin and its layer.
         let mut all: Vec<(&Decl, Origin, u32)> = Vec::new();
-        let entries = || matched.iter().rev().map(|&n| &self.entries[n as usize]);
+        let entries = || matched.iter().rev().map(|m| m.1);
         let inline_layer = NO_LAYER - 1;
-        let mut loud: Vec<&Entry> = entries().filter(|e| e.important).collect();
-        loud.sort_by_key(|e| (e.origin, e.layer));
+        let mut loud: Vec<&(u8, &Entry)> = matched.iter().rev().filter(|e| e.1.important).collect();
+        loud.sort_by_key(|e| (e.1.origin, e.0, e.1.layer));
+        let loud: Vec<&Entry> = loud.into_iter().map(|e| e.1).collect();
 
         for e in loud.iter().filter(|e| e.origin == Origin::Browser) {
             all.extend(e.block.iter().rev().filter(|d| d.important).map(|d| (d, e.origin, e.layer)));
@@ -745,7 +681,7 @@ fn replace(t: &[Token], get: &dyn Fn(&str) -> Option<Rc<[Token]>>, left: &mut us
 }
 
 /// What a style becomes by what it is in and by what its own values ask of each other.
-fn adjust(s: &mut Style, container: Display, root: bool) {
+pub(crate) fn adjust(s: &mut Style, container: Display, root: bool) {
     for n in 0..4 {
         if matches!(s.border_style[n], BorderStyle::None | BorderStyle::Hidden) {
             s.border_width[n] = 0.0;
@@ -843,7 +779,9 @@ mod tests {
         let text = doc.create(Kind::Text("t".into()));
         doc.append(at, text);
         let sheet = Rc::new(Tree::new(parse(css, &|u| u.into())));
-        let styles = Cascade::new(&[sheet], Env::default(), Quirks::No).styles(&doc, &Seen::default(), &|_| (0.5, 0.5), &|u| u.into());
+        let make = |s: &[Rc<Tree>]| Cascade::new(s, Env::default(), Quirks::No);
+        let rules = crate::restyle::Rules { page: make(&[sheet]), shadows: HashMap::new(), plain: Rc::new(make(&[])) };
+        let styles = rules.styles(&crate::restyle::Asker { doc: &doc, seen: &crate::Seen::default(), measure: &|_| (0.5, 0.5), resolve: &|u| u.into() });
         (*styles.of(at).expect("a style").style).clone()
     }
     fn color(css: &str) -> [u8; 4] {

@@ -237,7 +237,7 @@ host!(sheet, cx, c, {
     }
     let t = cx.text(v)?;
     cx.w.sheets.borrow_mut().insert(n, t.as_str().into());
-    cx.w.doc.borrow_mut().note(breener_dom::Change::All);
+    cx.w.doc.borrow_mut().note(breener_dom::Change::Sheets(n));
     Ok(Value::Undefined)
 });
 // Sheets that a document or a shadow tree took over: the node, and their texts.
@@ -250,7 +250,7 @@ host!(use_sheets, cx, c, {
         list.retain(|a| a.0 != n);
         list.extend(all.into_iter().map(|t| (n, t.as_str().into())));
     }
-    cx.w.doc.borrow_mut().note(breener_dom::Change::All);
+    cx.w.doc.borrow_mut().note(breener_dom::Change::Sheets(n));
     Ok(Value::Undefined)
 });
 // The declarations of a rule as an object that scripts change: `$.styleOf(text, function)`.

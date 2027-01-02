@@ -5,6 +5,7 @@ pub mod computed;
 mod hints;
 mod media;
 mod properties;
+pub mod restyle;
 mod selector;
 mod sheet;
 pub mod style;

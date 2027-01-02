@@ -76,7 +76,7 @@ fn render(root: &Path, path: &str) -> Result<Rendered, String> {
     let (to, from_us) = channel();
     let (say, hear) = channel();
     let page = std::thread::Builder::new().stack_size(128 << 20).spawn(move || {
-        breener_page::run(from_us, Box::new(move |m| drop(say.send(m))));
+        breener_page::run(from_us, Box::new(move |m| drop(say.send(m))), breener_page::Options::default());
     }).map_err(|e| e.to_string())?;
     let view = View { w: SIZE.0 as f32, h: SIZE.1 as f32, scale: 1.0, dark: false };
     let _ = to.send(ToPage::Open { url: format!("{HOST}/{path}"), view });
@@ -98,7 +98,7 @@ fn render(root: &Path, path: &str) -> Result<Rendered, String> {
                         // Some files have their type beside them.
                         let own = std::fs::read_to_string(root.join(format!("{path}.headers"))).ok();
                         let own = own.and_then(|h| h.lines().find_map(|l| l.split_once(':').filter(|l| l.0.eq_ignore_ascii_case("content-type")).map(|l| l.1.trim().to_owned())));
-                        let _ = to.send(ToPage::Head { id, url, status: 200, kind: own.unwrap_or_else(|| kind(&path).into()) });
+                        let _ = to.send(ToPage::Head { id, url, status: 200, kind: own.unwrap_or_else(|| kind(&path).into()), headers: vec![] });
                         let _ = to.send(ToPage::Body { id, part: Bytes(bytes) });
                         let _ = to.send(ToPage::End { id, error: None });
                     }
@@ -123,7 +123,7 @@ fn render(root: &Path, path: &str) -> Result<Rendered, String> {
                 }
                 out.scene = scene;
             }
-            FromPage::Title { .. } | FromPage::ScrollTo { .. } | FromPage::Times { .. } => {}
+            _ => {}
         }
     }
     match page.join() {
@@ -145,7 +145,7 @@ impl Screen {
     fn show(&mut self, r: &Rendered) -> Vec<u8> {
         let mut brush = Brush::default();
         for (id, w, h, pixels) in &r.pictures {
-            brush.picture(*id, *w, *h, pixels);
+            brush.picture(*id, *w, *h, pixels.clone(), true);
         }
         for (number, bytes) in &r.fonts {
             brush.own_font(*number, bytes.clone());
