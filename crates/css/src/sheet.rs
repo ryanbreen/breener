@@ -504,6 +504,11 @@ fn ranges(t: &[Token]) -> Vec<(u32, u32)> {
     }).collect()
 }
 
+/// Whether the cascade knows what a condition of `@supports`, or what `CSS.supports` was asked, names.
+pub fn knows(text: &str) -> bool {
+    let (t, reader) = (crate::syntax::tokens(text), Reader::default());
+    Cond::read(&t, true).and_then(|c| c.holds(&|t| supports(t, &reader))) == Some(true)
+}
 fn supports(t: &[Token], reader: &Reader) -> Option<bool> {
     match t {
         [Token::Function(f), inside @ ..] => {

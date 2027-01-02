@@ -114,9 +114,8 @@ pub fn turn(items: &mut [Item], m: &Matrix, art: &mut dyn Gallery, fonts: &Fonts
                 let at = [t.x, t.y - rise.ascender, t.w + t.size / 4.0, rise.ascender - rise.descender];
                 let to = around(m, &at);
                 let first = (snap(to[0]), snap(to[1]));
-                let size = [to[2], to[3]].map(|n| ((n * scale).ceil() as u32).saturating_add(1)).into();
-                let (wide, high): (u32, u32) = size;
-                if wide > 4000 || high > 4000 {
+                let size = (((to[2] * scale).ceil() as u32).saturating_add(1), ((to[3] * scale).ceil() as u32).saturating_add(1));
+                if size.0 > 4000 || size.1 > 4000 {
                     continue;
                 }
                 let own = both([scale, 0.0, 0.0, scale, -first.0 * scale, -first.1 * scale], both(*m, [1.0, 0.0, 0.0, 1.0, t.x, t.y]));

@@ -8,8 +8,15 @@ use std::sync::Arc;
 /// No message is longer.
 pub const MOST: usize = 256 << 20;
 
-pub struct Reader<'a>(pub &'a [u8]);
+/// What is left of a message, and how many bytes of memory may still be made of it: a list of things that are nothing
+/// but their number grows to a hundred times its length.
+pub struct Reader<'a>(pub &'a [u8], pub usize);
 impl<'a> Reader<'a> {
+    fn charge(&mut self, count: usize, each: usize) -> Option<()> {
+        let left = count.checked_mul(each).and_then(|n| self.1.checked_sub(n));
+        self.1 = left.unwrap_or(0);
+        left.map(drop)
+    }
     fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
         let (own, rest) = self.0.split_at_checked(n)?;
         self.0 = rest;
@@ -70,7 +77,16 @@ impl Wire for Arc<str> {
     }
     fn take(r: &mut Reader) -> Option<Self> {
         let n = u32::take(r)? as usize;
+        r.charge(n.min(r.0.len()) + 16, 1)?;
         Some(std::str::from_utf8(r.bytes(n)?).ok()?.into())
+    }
+}
+impl<T: Wire> Wire for Arc<T> {
+    fn put(&self, out: &mut Vec<u8>) {
+        (**self).put(out);
+    }
+    fn take(r: &mut Reader) -> Option<Self> {
+        T::take(r).map(Self::new)
     }
 }
 /// Many bytes at once, which a list of numbers would go through one by one.
@@ -93,6 +109,7 @@ impl Wire for Bytes {
     }
     fn take(r: &mut Reader) -> Option<Self> {
         let n = u32::take(r)? as usize;
+        r.charge(n.min(r.0.len()), 1)?;
         Some(Self(r.bytes(n)?.to_vec()))
     }
 }
@@ -115,7 +132,11 @@ impl<T: Wire> Wire for Vec<T> {
     fn take(r: &mut Reader) -> Option<Self> {
         let n = u32::take(r)? as usize;
         // Each one has a byte at least, so a length that lies makes no room for itself.
-        let mut out = Self::with_capacity(n.min(r.0.len()).min(1 << 16));
+        if n > r.0.len() {
+            return None;
+        }
+        r.charge(n, size_of::<T>())?;
+        let mut out = Self::with_capacity(n);
         for _ in 0..n {
             out.push(T::take(r)?);
         }
@@ -197,6 +218,11 @@ pub fn send(to: &mut impl Write, message: &impl Wire) -> io::Result<()> {
 }
 /// The next message, or None at the end of the talk.
 pub fn receive<T: Wire>(from: &mut impl Read) -> io::Result<Option<T>> {
+    let Some(n) = length(from)? else { return Ok(None) };
+    Ok(Some(body(from, n, 4 * MOST)?.0))
+}
+/// How long the next message is, so that whoever reads it can make room for it, or not.
+pub fn length(from: &mut impl Read) -> io::Result<Option<usize>> {
     let mut head = [0; 4];
     let mut have = 0;
     while have < 4 {
@@ -212,11 +238,16 @@ pub fn receive<T: Wire>(from: &mut impl Read) -> io::Result<Option<T>> {
     if n > MOST {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "a message is too long"));
     }
+    Ok(Some(n))
+}
+/// A message of this length, and how much memory it takes, which is no more than ROOM.
+pub fn body<T: Wire>(from: &mut impl Read, n: usize, room: usize) -> io::Result<(T, usize)> {
     let mut body = Vec::new();
     from.take(n as u64).read_to_end(&mut body)?;
-    let mut r = Reader(&body);
+    let mut r = Reader(&body, room);
     match T::take(&mut r) {
-        Some(own) if body.len() == n && r.0.is_empty() => Ok(Some(own)),
+        Some(own) if body.len() == n && r.0.is_empty() => Ok((own, size_of::<T>() + room - r.1)),
+        None if r.1 == 0 => Err(io::ErrorKind::OutOfMemory.into()),
         _ => Err(io::Error::new(io::ErrorKind::InvalidData, "a message makes no sense")),
     }
 }

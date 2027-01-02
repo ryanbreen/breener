@@ -15,6 +15,8 @@ pub const FUNCTIONS: &[(&str, NativeFn)] = &[
     ("refuses", refuses), ("sheet", sheet), ("useSheets", use_sheets), ("styleOf", style_of), ("setStyleText", set_style_text), ("entries", entries),
     ("isBusy", is_busy), ("setState", set_state), ("wrong", wrong), ("startOf", start_of), ("isNode", is_node), ("copyNode", copy_node),
     ("handler", handler), ("setHandler", set_handler), ("decodeBody", decode_body), ("bytes", bytes), ("pageSize", page_size),
+    ("go", go), ("readDocument", read_document), ("write", write), ("box", box_of), ("upgrade", upgrade), ("supports", supports),
+    ("iterators", iterators), ("latin", latin), ("internalsOf", internals_of), ("userAgent", user_agent), ("fixBase", fix_base), ("isPage", is_page), ("isDark", is_dark),
 ];
 
 macro_rules! host {
@@ -326,6 +328,84 @@ host!(set_handler, cx, c, {
     let kind = text(cx, c, 1)?;
     match cx.target_of(v) { Some(t) => cx.set_handler(t, &kind, f), None => Ok(Value::Undefined) }
 });
+// `$.go(url, replace)`: whether it is an address at all.
+host!(go, cx, c, {
+    let t = text(cx, c, 0)?;
+    let v = c.arg(cx.vm, 1);
+    let replace = cx.vm.truthy(v);
+    let (base, here) = (cx.w.base.borrow().clone(), cx.w.url());
+    let Some(u) = base.join(&t) else { return Ok(false.into()) };
+    if u.fragment.is_some() && u.bare() == here.bare() && u != here {
+        cx.to_fragment(u.clone());
+    }
+    cx.navigate(&u.to_string(), replace);
+    Ok(true.into())
+});
+host!(read_document, cx, c, {
+    let (t, kind) = (text(cx, c, 0)?, text(cx, c, 1)?);
+    let n = cx.read_document(&t, &kind);
+    Ok(cx.wrap(n))
+});
+// A node as XML.
+host!(write, cx, c, {
+    let n = node(cx, c, 0)?;
+    let t = crate::markup::outer_xml(&cx.doc(), n);
+    Ok(cx.vm.text(t))
+});
+// `$.box(node)`: the left edge, the top, the width, and the height of the border's edge in the window, the widths
+// of the border and the padding (top, right, bottom, left), and whether it stands in a line. Null without a box.
+host!(box_of, cx, c, {
+    let n = node(cx, c, 0)?;
+    let Some(show) = cx.w.show() else { return Ok(Value::Null) };
+    let Some(s) = show.sizes(n) else { return Ok(Value::Null) };
+    let (x, y) = if s.fixed { (0.0, 0.0) } else { show.scroll() };
+    let mut all = vec![s.at[0] - x, s.at[1] - y, s.at[2], s.at[3]];
+    all.extend(s.border);
+    all.extend(s.padding);
+    all.push(f32::from(u8::from(s.is_inline)));
+    let all = all.into_iter().map(|v| number(v.into())).collect();
+    Ok(cx.vm.new_array(all).into())
+});
+// Each byte as the letter with its number.
+host!(latin, cx, c, {
+    let v = c.arg(cx.vm, 0);
+    let t: String = data(cx, v).into_iter().map(char::from).collect();
+    Ok(cx.vm.text(t))
+});
+// The element that ElementInternals belong to.
+host!(internals_of, cx, c, {
+    let v = c.arg(cx.vm, 0);
+    match cx.vm.name_of(v) {
+        Some((class::INTERNALS, id)) => Ok(cx.wrap(NodeId::from_number(id))),
+        _ => cx.type_error("Illegal invocation"),
+    }
+});
+host!(upgrade, cx, c, {
+    let n = node(cx, c, 0)?;
+    cx.upgrade_below(n);
+    Ok(Value::Undefined)
+});
+host!(supports, cx, c, {
+    let t = text(cx, c, 0)?;
+    Ok(breener_css::sheet::knows(&t).into())
+});
+// Whether somebody wants to hear of nodes before they are taken out.
+host!(iterators, cx, c, {
+    let v = c.arg(cx.vm, 0);
+    let on = cx.vm.truthy(v);
+    cx.w.iterators.set(on);
+    Ok(Value::Undefined)
+});
+host!(user_agent, cx, _c, Ok(cx.vm.text("Mozilla/5.0")));
+host!(fix_base, cx, _c, {
+    cx.find_base();
+    Ok(Value::Undefined)
+});
+host!(is_page, cx, c, {
+    let n = node(cx, c, 0)?;
+    Ok((n == cx.doc().root()).into())
+});
+host!(is_dark, cx, _c, Ok(cx.w.show().is_some_and(|s| s.is_dark()).into()));
 host!(page_size, cx, _c, {
     let (w, h) = cx.w.show().map_or((0.0, 0.0), |s| { let w = s.window(); (w.0, w.1) });
     let _ = Target::Window;

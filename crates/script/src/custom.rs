@@ -244,6 +244,21 @@ impl Cx<'_> {
             }
         }
     }
+    /// `customElements.upgrade`: all below a node that still wait for their class.
+    pub fn upgrade_below(&mut self, top: NodeId) {
+        let was = self.react();
+        for n in self.shown_below(top) {
+            let found = {
+                let doc = self.doc();
+                let c = self.w.custom.borrow();
+                doc.el(n).filter(|e| matches!(e.custom, Is::No | Is::Undefined)).and_then(|e| c.for_element(e))
+            };
+            if let Some(d) = found {
+                self.enqueue(n, Reaction::Upgrade(d));
+            }
+        }
+        let _ = self.reacted(was);
+    }
     /// An element whose name may have a class. NOW says that a script waits for it.
     pub fn custom_made(&mut self, n: NodeId, now: bool) -> NodeId {
         let w = self.w.clone();

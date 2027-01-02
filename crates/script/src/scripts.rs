@@ -64,7 +64,7 @@ enum Text {
 enum Module {
     Loading,
     Failed(String),
-    Here { text: Rc<str>, needs: Vec<Rc<str>>, kind: Option<String> },
+    Here { text: Rc<str>, needs: Vec<Rc<str>> },
 }
 /// What waits until a module has all that it needs.
 struct Graph {
@@ -539,6 +539,7 @@ fn is_script_kind(kind: &str) -> bool {
 const PRELUDE: &[(&str, &str)] = &[
     ("breener:base.js", include_str!("prelude/base.js")),
     ("breener:fetch.js", include_str!("prelude/fetch.js")),
+    ("breener:css.js", include_str!("prelude/css.js")),
     ("breener:dom.js", include_str!("prelude/dom.js")),
 ];
 
@@ -850,7 +851,7 @@ impl Cx<'_> {
                 Err(_) => {}
             }
         }
-        self.w.scripts.borrow_mut().modules.insert(url.clone(), Module::Here { text, needs, kind });
+        self.w.scripts.borrow_mut().modules.insert(url.clone(), Module::Here { text, needs });
     }
     /// Which graphs have all their modules now.
     fn check_graphs(&mut self) {

@@ -19,6 +19,11 @@
     if (!hidden) defineProperty(global, name, { value: make, writable: true, configurable: true });
     return make;
   };
+  // More members for an interface that is there already.
+  $.add = (name, all) => {
+    const proto = global[name].prototype;
+    for (const key of Object.keys(all)) defineProperty(proto, key, getOwnPropertyDescriptor(all, key));
+  };
   $.constants = (make, all) => {
     for (const key in all) {
       const p = { value: all[key], enumerable: true };

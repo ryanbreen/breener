@@ -89,6 +89,10 @@ pub struct Frag {
 #[derive(Clone, Debug, Default)]
 pub struct Parts(Rc<Vec<Frag>>);
 impl Parts {
+    /// Whether these are the same ones, and not only equal.
+    pub fn is(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
     fn into_vec(self) -> Vec<Frag> {
         Rc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone())
     }

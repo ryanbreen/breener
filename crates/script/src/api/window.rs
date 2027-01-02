@@ -380,12 +380,12 @@ impl Cx<'_> {
         }
     }
     /// Those who watch sizes look whether any is another one. Whether somebody was told is given back.
-    pub fn look_at_sizes(&mut self) -> bool {
+    pub fn look_at_sizes(&mut self, round: u32) -> bool {
         let f = self.w.stored(self.vm, "sizes");
         if !self.vm.is_callable(f) {
             return false;
         }
-        match self.vm.call(f, Value::Undefined, &[]) {
+        match self.vm.call(f, Value::Undefined, &[round.into()]) {
             Ok(v) => self.vm.truthy(v),
             Err(e) => {
                 self.report(e);

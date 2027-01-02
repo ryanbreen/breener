@@ -1,11 +1,12 @@
 //! What the document looks like: its sheets, the style of each element, the boxes, and where they stand. Everybody who
 //! wants to know asks here, and what changed since the last time is laid out then, once.
 
+use crate::easel::Easel;
 use crate::gallery::Pictures;
 use crate::hit;
 use crate::paint::Gallery;
 use crate::scene::{View, Want};
-use breener_css::style::{Family, Overflow};
+use breener_css::style::Family;
 use breener_css::restyle::{self, Asker, Marks, Restyled, Rules};
 use breener_css::{Cascade, Env, FontFace, Media, Seen, Sheet, Style, Styles, Tree as SheetTree};
 use breener_dom::{a, Atom, Change, Document, Kind, NodeId, Quirks};
@@ -44,7 +45,7 @@ pub struct Look {
     rules: Option<(Vec<Rc<SheetTree>>, Env, Quirks, Rules)>,
     /// The same of shadow trees, which often have the same sheets.
     cascades: Vec<(Vec<Rc<SheetTree>>, Rc<Cascade>)>,
-    styles: Styles,
+    pub(crate) styles: Styles,
     /// What changed since the page was laid out, and what was looked at then.
     changes: Vec<Change>,
     lines: restyle::Lines,
@@ -57,6 +58,9 @@ pub struct Look {
     held: Vec<Rc<[Family]>>,
     letters: HashSet<u32>,
     pub pictures: Pictures,
+    pub easel: Easel,
+    /// The size of the whole page, when it is known.
+    size: Cell<Option<(f32, f32)>>,
     /// Whether the size of a picture became known, or the fonts did.
     pub resized: bool,
     pub refont: bool,
@@ -115,6 +119,8 @@ impl Look {
             resized: false,
             refont: false,
             pictures: Pictures::default(),
+            easel: Easel::default(),
+            size: Cell::new(None),
             laid: None,
             title: String::new(),
             has_title: false,
@@ -461,21 +467,70 @@ impl Look {
         self.pictures.note(missing);
         self.pictures.note(urgent);
         self.turn += 1;
+        self.size.set(None);
         let Some(tree) = tree else {
             self.memory.clear();
+            self.easel.clear();
             return;
         };
         // The height of the window is the room of all that is as high as a part of it.
         if refont || old_env.is_some_and(|e| e != env) {
             self.memory.clear();
+            self.easel.clear();
         }
         self.memory.follow(&tree);
+        self.easel.follow(&tree);
+        self.see_changes(doc, &tree, if all { None } else { Some(&changes) }, &different);
         self.want_fonts(&tree);
         let root = Layout::new(&tree, &self.fonts, (self.view.w, self.view.h), quirks, &self.memory).page();
         self.laid = Some((tree, root));
         let whole = start.elapsed();
         self.took[0] += styled;
         self.took[1] += whole - styled;
+    }
+
+    /// What changed that the boxes do not say, and that looks different all the same: links, and drawings.
+    fn see_changes(&mut self, doc: &Document, tree: &Tree, changes: Option<&[Change]>, different: &[Restyled]) {
+        let Some(changes) = changes else { return self.easel.clear() };
+        let svg = Atom::new("svg");
+        let drawing = |n: NodeId| std::iter::once(n).chain(doc.ancestors(n)).filter(|n| doc.el(*n).is_some_and(|e| e.ns == breener_dom::Ns::Svg && e.name == svg)).last();
+        let mut drawings: HashSet<NodeId> = HashSet::new();
+        let mut removed: HashSet<NodeId> = HashSet::new();
+        for c in changes {
+            let at = match c {
+                Change::Attr { node, name, .. } => {
+                    if *name == a::HREF {
+                        self.easel.clear();
+                    }
+                    *node
+                }
+                Change::Text(n) | Change::State(n) => *n,
+                Change::Removed { parent, node, .. } => {
+                    removed.insert(*node);
+                    *parent
+                }
+                Change::Inserted { parent, node } => {
+                    // It can have come out of a link, or into one, and stand where it was.
+                    if removed.contains(node) {
+                        self.easel.clear();
+                    }
+                    *parent
+                }
+                Change::Sheets(_) | Change::All => continue,
+            };
+            if doc.alive(at).is_some() {
+                drawings.extend(drawing(at));
+            }
+        }
+        let svgs = different.iter().filter(|r| doc.el(r.node).is_some_and(|e| e.ns == breener_dom::Ns::Svg));
+        drawings.extend(svgs.filter_map(|r| drawing(r.node)));
+        let mut done = HashSet::new();
+        for n in drawings {
+            self.pictures.redraw(n);
+            if let Some(b) = tree.box_of(n) {
+                self.easel.mark(tree, b, &mut done);
+            }
+        }
     }
 
     /// See to what elements want that is no box: pictures that can wait, letters for the fonts, and parts of drawings. CHANGES
@@ -590,11 +645,8 @@ impl Look {
     /// The size of the whole page.
     pub fn whole(&self) -> (f32, f32) {
         let Some((tree, root)) = &self.laid else { return (self.view.w, self.view.h) };
-        let (mut w, h) = crate::paint::size(tree, root, 0.0, 0.0);
-        // A page that hides what goes over its right edge is not scrolled there.
-        if matches!(self.styles.window()[0], Overflow::Hidden | Overflow::Clip) {
-            w = w.min(self.view.w);
-        }
+        let (w, h) = self.size.get().unwrap_or_else(|| crate::paint::size(tree, root, 0.0, 0.0));
+        self.size.set(Some((w, h)));
         (w.max(self.view.w), h.max(self.view.h))
     }
 }

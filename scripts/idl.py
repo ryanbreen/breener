@@ -23,7 +23,7 @@ INSIDE = {
     'HTMLOptionsCollection': 'LIST', 'NamedNodeMap': 'ATTRS', 'DOMTokenList': 'TOKENS', 'DOMStringMap': 'DATASET',
     'CSSStyleDeclaration': 'STYLE', 'Attr': 'ATTR', 'DOMImplementation': 'IMPLEMENTATION', 'MutationObserver': 'OBSERVER',
     'MutationRecord': 'RECORD', 'EventTarget': 'TARGET', 'Window': 'WINDOW', 'Range': 'RANGE', 'StaticRange': 'RANGE',
-    'AbstractRange': 'RANGE', 'History': 'HISTORY', 'ElementInternals': 'INTERNALS', 'ValidityState': 'VALIDITY',
+    'AbstractRange': 'RANGE', 'History': 'HISTORY', 'ElementInternals': 'INTERNALS',
 }
 # Interfaces that are there. Those of elements all are.
 MORE = '''EventTarget Node Event CustomEvent UIEvent MouseEvent KeyboardEvent FocusEvent InputEvent WheelEvent CompositionEvent PointerEvent
@@ -32,7 +32,7 @@ MORE = '''EventTarget Node Event CustomEvent UIEvent MouseEvent KeyboardEvent Fo
     SecurityPolicyViolationEvent Document XMLDocument DocumentFragment ShadowRoot DocumentType CharacterData Text CDATASection
     ProcessingInstruction Comment Element Attr NodeList HTMLCollection RadioNodeList HTMLFormControlsCollection HTMLOptionsCollection
     NamedNodeMap DOMTokenList DOMStringMap CSSStyleDeclaration DOMImplementation MutationObserver MutationRecord AbstractRange Range StaticRange
-    History ElementInternals ValidityState SVGElement SVGGraphicsElement SVGSVGElement MathMLElement HTMLElement HTMLUnknownElement Window'''.split()
+    History ElementInternals SVGElement SVGGraphicsElement SVGSVGElement MathMLElement HTMLElement HTMLUnknownElement Window'''.split()
 
 # Attributes that know only some words: those, what it is without the attribute, and what it is with another word.
 REFERRER = (['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin',

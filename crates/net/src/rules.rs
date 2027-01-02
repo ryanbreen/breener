@@ -1,11 +1,11 @@
 //! What a page may ask of a server, and what it hears of the answer: the rules of the Fetch standard for origins. They
 //! are here and not in the page, since a page is what nobody trusts.
 
-use crate::{header, now, Broken, How, Job, Shared};
+use crate::connect::Ask;
+use crate::{header, now, Broken, How, Job, Shared, Who};
 use breener_url::policy::Origin;
 use breener_url::Url;
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
 
 /// How an answer may be used.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -133,7 +133,7 @@ pub type Agreed = HashMap<(String, String), i64>;
 
 impl Shared {
     /// Before a request goes out: whether it may, and in which way.
-    pub(crate) fn may_go(&self, job: &Job, url: &Url, trip: &mut Trip) -> Result<(), Broken> {
+    pub(crate) fn may_go(&self, job: &Job, url: &Url, who: &Who, trip: &mut Trip) -> Result<(), Broken> {
         if job.reads {
             let policies = crate::lock(&self.policies);
             if policies.get(&job.page).is_some_and(|p| !p.allows_connection(url)) {
@@ -152,13 +152,13 @@ impl Shared {
             }
             _ => {
                 trip.way = Way::Shared;
-                self.ask_first(job, url, trip)
+                self.ask_first(job, url, who, trip)
             }
         }
     }
 
     /// Ask the server whether it takes a request that no form could send (section 4.8).
-    fn ask_first(&self, job: &Job, url: &Url, trip: &Trip) -> Result<(), Broken> {
+    fn ask_first(&self, job: &Job, url: &Url, who: &Who, trip: &Trip) -> Result<(), Broken> {
         let mut names: Vec<&str> = trip.headers.iter().filter(|h| !is_plain(&h.0, &h.1)).map(|h| &*h.0).collect();
         names.sort_unstable();
         let plain = matches!(&*trip.method, "GET" | "HEAD" | "POST");
@@ -174,7 +174,7 @@ impl Shared {
         if !names.is_empty() {
             extra.push(("Access-Control-Request-Headers", list.clone()));
         }
-        let answer = self.pool.ask(url, "OPTIONS", &extra, None, &AtomicBool::new(false))?;
+        let answer = self.pool.ask(url, &Ask { method: "OPTIONS", extra: &extra, body: None, tab: job.tab, who, stop: &job.open.stop })?;
         let get = |name: &str| header(&answer, name).unwrap_or("").to_owned();
         let (status, methods, headers, age) = (answer.status, get("access-control-allow-methods"), get("access-control-allow-headers"), get("access-control-max-age"));
         let good = reads(job, trip, &answer.headers);
@@ -277,12 +277,11 @@ fn words_of(status: u16) -> &'static str {
 mod tests {
     use super::*;
     use crate::Mode;
-    use std::sync::Arc;
 
     fn job(mode: &str, credentials: &str) -> Job {
         let how = How { method: "GET".into(), headers: vec![], body: None, mode: mode.into(), credentials: credentials.into(), redirect: "follow".into() };
         let origin = Origin::of(&Url::parse("https://a.test/").unwrap());
-        Job { id: 1, page: 1, url: String::new(), site: "https://a.test".into(), origin, opens: false, reads: true, runs: false, how, mode: Mode::Usual, stop: Arc::new(AtomicBool::new(false)) }
+        Job { id: 1, page: 1, url: String::new(), site: "https://a.test".into(), origin, opens: false, reads: true, runs: false, how, mode: Mode::Usual, tab: 1, who: Who::Person, open: Default::default() }
     }
     fn says(all: &[(&str, &str)]) -> Vec<(String, String)> {
         all.iter().map(|h| (h.0.to_owned(), h.1.to_owned())).collect()

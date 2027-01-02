@@ -13,6 +13,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+/// How many bytes of pixels the window has of one page. What is farthest from the seen part goes first.
+const TOGETHER: usize = 192 << 20;
 /// No picture has more pixels than this, whatever its file says.
 const MOST: u64 = 1 << 27;
 
@@ -25,7 +27,8 @@ enum File {
 #[derive(PartialEq, Eq, Hash, Clone)]
 enum Key {
     Url(Rc<str>),
-    Svg(NodeId),
+    /// A drawing in the page, and how often it changed.
+    Svg(NodeId, u32),
     Sign(char, u32, [u8; 4]),
     Letter(char),
     /// A gradient by what it says.
@@ -36,6 +39,7 @@ enum Key {
     /// A filter or words by what they say.
     Filtered(Box<Key>, String),
     Words(String),
+    Rows(Box<Key>, (u32, u32), u32),
 }
 struct Slot {
     id: u32,
@@ -50,6 +54,20 @@ struct Slot {
     sent: bool,
 }
 
+impl Slot {
+    /// It is in the list, at Y on the page.
+    fn see(&mut self, always: bool, y: f32, near: f32) {
+        self.y = if self.used { self.y.min(y) } else { y };
+        self.always = always || self.used && self.always;
+        self.used = true;
+        self.uses += 1;
+        // One that is drawn in several places is always near.
+        if (self.y - y).abs() > 1.0 {
+            self.y = near.max(self.y);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Pictures {
     files: HashMap<Rc<str>, File>,
@@ -60,8 +78,16 @@ pub struct Pictures {
     slots: HashMap<(Key, (u32, u32)), Slot>,
     last: u32,
     pub styles: HashMap<NodeId, Rc<Style>>,
+    /// How often a drawing in the page changed.
+    versions: HashMap<NodeId, u32>,
+    /// The names of the pictures that have a number.
+    names: HashMap<u32, (Key, (u32, u32))>,
     /// The part of the page that is seen, and a bit around it.
     pub near: (f32, f32),
+    /// The part that is seen alone.
+    pub seen: (f32, f32),
+    /// Some that are near had no room, so others have to go as soon as the page is scrolled.
+    pub tight: bool,
 }
 
 impl Pictures {
@@ -92,6 +118,10 @@ impl Pictures {
     pub fn is_waiting(&self) -> bool {
         self.files.values().any(|f| matches!(f, File::Waiting))
     }
+    /// The drawing of this element is another one now.
+    pub fn redraw(&mut self, svg: NodeId) {
+        *self.versions.entry(svg).or_default() += 1;
+    }
     fn want(&mut self, url: &Rc<str>) {
         if !self.files.contains_key(url) {
             self.files.insert(url.clone(), File::Waiting);
@@ -113,24 +143,53 @@ impl Pictures {
     }
     /// Give the window what it needs now, and take back what is far away or gone.
     pub fn settle(&mut self, doc: &Document, fonts: &Fonts, mut send: impl FnMut(u32, Option<Image>)) {
-        let (top, bottom) = self.near;
+        let ((top, bottom), seen) = (self.near, self.seen);
         let high = bottom - top;
         let files = (&self.files, &self.styles);
-        self.slots.retain(|_, s| {
+        let mut all: Vec<(f32, &mut Slot)> = Vec::new();
+        for s in self.slots.values_mut() {
             let tall = s.size.1 as f32;
             let is_near = s.used && (s.always || s.y < bottom && s.y + tall > top);
             let is_far = !s.used || !s.always && (s.y > bottom + high || s.y + tall < top - high);
-            if is_near && !s.sent {
-                if let Some(image) = make(files, &s.art, s.size, doc, fonts) {
-                    send(s.id, Some(image));
-                }
-                s.sent = true;
-            } else if is_far && s.sent {
+            if is_near || s.sent && !is_far {
+                let away = if s.always { 0.0 } else { (s.y - seen.1).max(seen.0 - s.y - tall).max(0.0) };
+                all.push((away, s));
+            } else if s.sent {
                 send(s.id, None);
                 s.sent = false;
             }
-            s.used
-        });
+        }
+        all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+        let mut room = TOGETHER;
+        self.tight = false;
+        let mut new = Vec::new();
+        for (_, s) in all {
+            let bytes = s.size.0 as usize * s.size.1 as usize * 4;
+            match room.checked_sub(bytes) {
+                Some(rest) => {
+                    room = rest;
+                    if !s.sent {
+                        new.push(s);
+                    }
+                }
+                None => {
+                    self.tight = true;
+                    if std::mem::take(&mut s.sent) {
+                        send(s.id, None);
+                    }
+                }
+            }
+        }
+        // What is far went away before, so that there is room for these.
+        for s in new {
+            if let Some(image) = make(files, &s.art, s.size, doc, fonts) {
+                send(s.id, Some(image));
+            }
+            s.sent = true;
+        }
+        self.slots.retain(|_, s| s.used);
+        let slots = &self.slots;
+        self.names.retain(|_, k| slots.contains_key(k));
     }
 }
 
@@ -175,6 +234,14 @@ fn make(files: Known, art: &Art, size: (u32, u32), doc: &Document, fonts: &Fonts
             }
             Some(image)
         }
+        Art::Rows(of, own, from) => {
+            let mut image = make(files, of, *own, doc, fonts)?;
+            let (from, count) = (*from as usize * own.0 as usize, size.0 as usize * size.1 as usize);
+            image.pixels.truncate(from + count);
+            image.pixels.drain(..from.min(image.pixels.len()));
+            (image.w, image.h) = size;
+            (image.pixels.len() == count).then_some(image)
+        }
         Art::Words(w) => match &**w {
             Change::Words { shown, font, slant, bold, size: own, spacing, color, m } => Some(svg::words(fonts, *font, shown, (*own, *spacing), (*slant, *bold), Rgba(*color), *m, size)),
             _ => None,
@@ -196,20 +263,19 @@ impl Gallery for Pictures {
         if size.0 == 0 || size.1 == 0 {
             return None;
         }
-        let last = &mut self.last;
-        let slot = self.slots.entry((key, size)).or_insert_with(|| {
+        let (last, names) = (&mut self.last, &mut self.names);
+        let slot = self.slots.entry((key, size)).or_insert_with_key(|key| {
             *last += 1;
+            names.insert(*last, key.clone());
             Slot { id: *last, art: art.clone(), size, y, used: false, uses: 0, always: false, sent: false }
         });
-        slot.y = if slot.used { slot.y.min(y) } else { y };
-        slot.always = always || slot.used && slot.always;
-        slot.used = true;
-        slot.uses += 1;
-        // One that is drawn in several places is always near.
-        if slot.used && (slot.y - y).abs() > 1.0 {
-            slot.y = self.near.0.max(slot.y);
-        }
+        slot.see(always, y, self.near.0);
         Some(slot.id)
+    }
+    fn again(&mut self, id: u32, y: Option<f32>) -> bool {
+        let Some(slot) = self.names.get(&id).and_then(|k| self.slots.get_mut(k)) else { return false };
+        slot.see(y.is_none(), y.unwrap_or(self.near.0), self.near.0);
+        true
     }
     fn changed(&mut self, id: u32, change: Change, size: (u32, u32), y: Option<f32>) -> Option<u32> {
         if let Change::Words { .. } = change {
@@ -241,7 +307,7 @@ impl Pictures {
                 }
                 Key::Url(u.clone())
             }
-            Art::Svg(n, _) => Key::Svg(*n),
+            Art::Svg(n, _) => Key::Svg(*n, self.versions.get(n).copied().unwrap_or(0)),
             Art::Sign(c, thick, color) => Key::Sign(*c, thick.to_bits(), color.0),
             Art::Letter(c) => Key::Letter(*c),
             Art::Gradient(g, c) => Key::Gradient(format!("{g:?}{c:?}")),
@@ -250,6 +316,7 @@ impl Pictures {
             Art::Turned(of, own, m, cut, step) => Key::Turned(Box::new(self.key(of, y)?), *own, m.map(f32::to_bits), cut.map(f32::to_bits), *step),
             Art::Filtered(of, f) => Key::Filtered(Box::new(self.key(of, y)?), format!("{f:?}")),
             Art::Words(w) => Key::Words(format!("{w:?}")),
+            Art::Rows(of, own, from) => Key::Rows(Box::new(self.key(of, y)?), *own, *from),
         })
     }
 }

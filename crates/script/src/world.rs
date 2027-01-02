@@ -191,6 +191,8 @@ pub struct World {
     pub reopened: Cell<bool>,
     /// How often a name was asked for that stands in an ID or a name somewhere: for the variables that elements are.
     names: RefCell<(u64, HashSet<Box<str>>)>,
+    /// Whether a NodeIterator wants to hear of nodes that go.
+    pub iterators: Cell<bool>,
 }
 
 impl World {
@@ -247,6 +249,7 @@ impl World {
             away: Cell::default(),
             reopened: Cell::default(),
             names: RefCell::new((u64::MAX, HashSet::new())),
+            iterators: Cell::default(),
         }
     }
     pub fn show(&self) -> Option<Rc<dyn Show>> {

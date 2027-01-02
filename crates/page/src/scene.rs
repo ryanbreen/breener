@@ -78,6 +78,8 @@ wire! {
         /// How many boxes and elements there are, for the figures.
         boxes: u32,
         nodes: u32,
+        /// Nobody but a script scrolls it, across and down.
+        still: [bool; 2],
     }
 }
 
@@ -208,5 +210,90 @@ wire! {
         /// can be.
         Choose { at: Rect, options: Vec<(String, (bool, bool))> } = 18,
         Copy { text: String } = 19,
+        /// As `Scene`, but for its lists: GONE items from FROM on make room for those that are in it, and the addresses
+        /// are as before unless LINKS.
+        Change { scene: Scene, from: u32, gone: u32, links: bool } = 20,
     }
+}
+
+/// How many bytes an item takes in the window's memory.
+fn weight(i: &Item) -> usize {
+    size_of::<Item>() + match i {
+        Item::Text { text } => 32 + text.shown.len() + text.says.as_ref().map_or(0, |s| 16 + s.len()) + text.pinned.len() * 12,
+        Item::Shape { points, .. } => points.len() * 8,
+        _ => 0,
+    }
+}
+impl Scene {
+    /// How many bytes it takes in the window's memory.
+    pub fn weight(&self) -> usize {
+        self.items.iter().map(weight).sum::<usize>() + self.links.iter().map(|l| 32 + l.len()).sum::<usize>()
+    }
+    /// Become the next scene: everything of REST but its lists, and these items in the place of those that go. Nothing
+    /// if that makes no sense.
+    pub fn change(&mut self, rest: Self, from: u32, gone: u32, links: bool) -> Option<()> {
+        let (from, end) = (from as usize, (from as usize).checked_add(gone as usize)?);
+        if end > self.items.len() {
+            return None;
+        }
+        let Self { items, links: new, w, h, canvas, done, boxes, nodes, still } = rest;
+        self.items.splice(from..end, items);
+        if links {
+            self.links = new;
+        }
+        (self.w, self.h, self.canvas, self.done, self.boxes, self.nodes, self.still) = (w, h, canvas, done, boxes, nodes, still);
+        Some(())
+    }
+}
+
+/// What changed from the list before, if that is much less than the whole: from where, how many items go, and how many come.
+pub fn since(new: &[Item], old: &[Item]) -> Option<(usize, usize, usize)> {
+    let head = new.iter().zip(old).take_while(|(a, b)| a == b).count();
+    let most = new.len().min(old.len()) - head;
+    let tail = new.iter().rev().zip(old.iter().rev()).take(most).take_while(|(a, b)| a == b).count();
+    let (go, come) = (old.len() - head - tail, new.len() - head - tail);
+    (come * 2 < new.len()).then_some((head, go, come))
+}
+
+/// Leave out what comes after so many bytes, as they are in the window's memory. Whether there was anything.
+pub fn shorten(items: &mut Vec<Item>, links: &mut Vec<Arc<str>>, most: usize) -> bool {
+    let mut left = most;
+    let mut open = 0usize;
+    let mut take = |n: usize| {
+        left = left.saturating_sub(n);
+        left > 0
+    };
+    let kept = links.iter().take_while(|l| take(32 + l.len())).count();
+    links.truncate(kept);
+    let end = items.iter().position(|i| {
+        match i {
+            Item::Begin { .. } => open += 1,
+            Item::End => open = open.saturating_sub(1),
+            _ => {}
+        }
+        !take(weight(i))
+    });
+    if let Some(end) = end {
+        // The one at the end is left out, and what is open is closed.
+        match items.get(end) {
+            Some(Item::Begin { .. }) => open -= 1,
+            Some(Item::End) => open += 1,
+            _ => {}
+        }
+        items.truncate(end);
+        items.extend(std::iter::repeat_n(Item::End, open));
+    }
+    end.is_some()
+}
+
+#[test]
+fn a_list_that_is_too_long_ends_well() {
+    let begin = || Item::Begin { layer: Layer::Fixed };
+    let rect = || Item::Rect { at: [0.0; 4], color: [0; 4] };
+    let mut items = vec![begin(), rect(), begin(), rect(), rect(), Item::End, Item::End];
+    let whole = items.clone();
+    shorten(&mut items, &mut Vec::new(), 1 << 20);
+    assert_eq!(items, whole);
+    shorten(&mut items, &mut Vec::new(), 4 * size_of::<Item>() + 1);
+    assert_eq!(items, [begin(), rect(), begin(), rect(), Item::End, Item::End]);
 }

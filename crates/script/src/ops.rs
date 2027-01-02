@@ -131,6 +131,13 @@ impl Cx<'_> {
         if !w.ranges.borrow().is_empty() {
             w.ranges_removed(node, parent);
         }
+        if w.iterators.get() {
+            let f = w.stored(self.vm, "goes");
+            let own = self.wrap(node);
+            if let Err(e) = self.vm.call(f, Value::Undefined, &[own]) {
+                self.report(e);
+            }
+        }
         self.slots_changed(parent, &[node]);
         if tell {
             self.observe_children(parent, &[], &[node], prev, next);
@@ -315,6 +322,10 @@ impl Cx<'_> {
     pub fn children_changed(&mut self, parent: NodeId) {
         let doc = self.doc();
         let is_script = doc.is(parent, a::SCRIPT) && doc.is_connected(parent);
+        if doc.is(parent, a::STYLE) {
+            // What scripts made of the rules is gone when the text is another one.
+            self.w.sheets.borrow_mut().remove(&parent);
+        }
         drop(doc);
         if is_script {
             self.start_scripts(&[parent]);

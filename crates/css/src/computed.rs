@@ -2,7 +2,7 @@
 
 use crate::sheet::{declaration, Block, Value, What};
 use crate::style::*;
-use crate::syntax::{tokens, trim, write, Token};
+use crate::syntax::{trim, write, Token};
 use crate::values::{color, Color, Context, Len, Rgba};
 use std::rc::Rc;
 

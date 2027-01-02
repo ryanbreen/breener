@@ -11,6 +11,7 @@ use breener_script::World;
 use breener_text::Fonts;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub type Load = fn(u16) -> Option<Vec<u8>>;
 
@@ -105,17 +106,21 @@ impl Twin {
         let resolve = |u: &str| u.to_owned();
         a.pictures.start();
         b.pictures.start();
-        let x = paint(&x.0, &doc, &a.fonts, &mut a.pictures, a.view.scale, a.view.dark, &x.1, &resolve);
-        let y = paint(&y.0, &doc, &b.fonts, &mut b.pictures, b.view.scale, b.view.dark, &y.1, &resolve);
-        if x.1 != y.1 || x.2 != y.2 {
-            return Err(format!("links or colors: {:?} {:?}, {:?} {:?}", x.1, x.2, y.1, y.2));
+        a.easel.keeps = true;
+        let all = (a.whole(), b.whole());
+        paint(&x.0, &doc, &a.fonts, &mut a.pictures, a.view.scale, a.view.dark, &x.1, all.0, &resolve, &mut a.easel);
+        paint(&y.0, &doc, &b.fonts, &mut b.pictures, b.view.scale, b.view.dark, &y.1, all.1, &resolve, &mut b.easel);
+        let (x, y) = (&a.easel, &b.easel);
+        if x.canvas != y.canvas {
+            return Err(format!("the color behind all: {:?}, {:?}", x.canvas, y.canvas));
         }
         let mut numbers = HashMap::new();
-        for n in 0..x.0.len().max(y.0.len()) {
-            let (Some(p), Some(q)) = (x.0.get(n), y.0.get(n)) else {
-                return Err(format!("{} things to draw and {}", x.0.len(), y.0.len()));
+        for n in 0..x.items.len().max(y.items.len()) {
+            let (Some(p), Some(q)) = (x.items.get(n), y.items.get(n)) else {
+                return Err(format!("{} things to draw and {}: {:?}\nanew: {:?}", x.items.len(), y.items.len(), &x.items[..x.items.len().min(12)], &y.items[..y.items.len().min(12)]));
             };
-            if !same_item(p, q, &mut numbers) {
+            let links = (&*x.links, &*y.links);
+            if !same_item(p, q, links, &mut numbers) {
                 return Err(format!("number {n} of the things to draw: {p:?}\nanew: {q:?}"));
             }
         }
@@ -198,8 +203,9 @@ fn places(doc: &Document, (ta, a): (&Tree, &Frag), (tb, b): (&Tree, &Frag), ids:
     Ok(())
 }
 
-fn same_item(a: &Item, b: &Item, numbers: &mut HashMap<u32, u32>) -> bool {
+fn same_item(a: &Item, b: &Item, links: (&[Arc<str>], &[Arc<str>]), numbers: &mut HashMap<u32, u32>) -> bool {
     match (a, b) {
+        (Item::Link { at: p, to: m }, Item::Link { at: q, to: n }) => near(p, q) && links.0.get(*m as usize) == links.1.get(*n as usize),
         (Item::Picture { id: p, area: a1, first: a2, step: a3 }, Item::Picture { id: q, area: b1, first: b2, step: b3 }) => {
             *numbers.entry(*p).or_insert(*q) == *q && near(a1, b1) && near(a2, b2) && near(&[a3.0, a3.1], &[b3.0, b3.1])
         }

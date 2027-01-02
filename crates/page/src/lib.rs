@@ -3,8 +3,18 @@
 
 
 pub use breener_wire as wire;
+
+/// How many bytes one picture can have on its way to the window.
+pub const PICTURE: usize = 96 << 20;
+/// How many fonts a page can bring, and how large they are together.
+const FONTS: usize = 64;
+const FONT_BYTES: usize = 48 << 20;
+/// How much memory the list of a page can take in the window. What is more is left out at its end.
+pub(crate) const LIST: usize = 96 << 20;
+
 pub use breener_text::catalog::paths;
 mod after;
+mod easel;
 mod gallery;
 mod hit;
 mod input;
@@ -105,6 +115,10 @@ pub struct Page {
     told: Option<(bool, bool, bool)>,
     /// How often a script went on for too long.
     overran: u32,
+    /// How many fonts the window has from this page, and their bytes.
+    sent_fonts: (usize, usize),
+    /// The addresses in the scene that the window has, and what they were made with.
+    sent: Option<(Vec<std::sync::Arc<str>>, Url)>,
 }
 
 const MAIN: u32 = 0;
@@ -146,6 +160,8 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>, options: Option
         hand: input::Hand::default(),
         told: None,
         overran: 0,
+        sent_fonts: (0, 0),
+        sent: None,
     };
     // While nobody has a page for this process yet, the engine is made for it.
     let early = p.line.borrow().from.recv_timeout(Duration::from_millis(30));
@@ -345,8 +361,13 @@ impl Page {
                     let mut look = self.sight.look.borrow_mut();
                     (std::mem::replace(&mut look.scroll, (x, y)), (look.view.w, look.view.h))
                 };
-                let (top, bottom) = self.sight.look.borrow().pictures.near;
-                if y - view.1 * 0.75 < top.max(0.0) && top > 0.0 || y + view.1 * 1.75 > bottom {
+                let (near, tight, seen) = {
+                    let look = self.sight.look.borrow();
+                    (look.pictures.near, look.pictures.tight, look.pictures.seen)
+                };
+                let (top, bottom) = near;
+                let moved = tight && (y - seen.0).abs() > view.1 * 0.5;
+                if moved || y - view.1 * 0.75 < top.max(0.0) && top > 0.0 || y + view.1 * 1.75 > bottom {
                     self.near();
                     self.repaint = true;
                 }
@@ -405,6 +426,7 @@ impl Page {
     fn near(&mut self) {
         let mut look = self.sight.look.borrow_mut();
         let (y, h) = (look.scroll.1, look.view.h);
+        look.pictures.seen = (y, y + h);
         look.pictures.near = (y - h * 1.5, y + h * 3.0);
     }
 
@@ -708,10 +730,17 @@ impl Page {
         let mut look = self.sight.look.borrow_mut();
         let faces: Vec<_> = look.faces.iter().filter(|f| f.urls.contains(key)).cloned().collect();
         let mut state = Loaded::Failed;
+        // The window gets it with its kerning looked up, so that it only has to read it.
+        let bytes = bytes.map(|b| breener_text::kerned(&b).into_owned());
         if let Some(bytes) = bytes {
             for f in faces {
+                let (count, size) = (self.sent_fonts.0 + 1, self.sent_fonts.1 + bytes.len());
+                if count > FONTS || size > FONT_BYTES {
+                    break;
+                }
                 if let Some(number) = look.fonts.add(&f, &bytes) {
                     self.say(FromPage::OwnFont { number, bytes: Bytes(bytes.clone()) });
+                    self.sent_fonts = (count, size);
                     state = Loaded::Here(());
                 }
             }
@@ -798,8 +827,8 @@ impl Page {
     /// What looks at sizes looks now, before the picture is drawn.
     fn observe(&mut self) {
         if let Some(e) = self.running() {
-            for _ in 0..4 {
-                if !e.task(|cx| cx.look_at_sizes()) {
+            for round in 0..16 {
+                if !e.task(|cx| cx.look_at_sizes(round)) {
                     break;
                 }
             }
@@ -895,27 +924,44 @@ impl Page {
         let doc = self.w.doc.borrow();
         let (w, h) = look.whole();
         let Some((tree, root)) = &look.laid else {
-            return self.say(FromPage::Scene { scene: Scene { w, h, canvas: [255; 4], items: vec![], links: vec![], done, boxes: 0, nodes: doc.count() as u32 } });
+            return self.say(FromPage::Scene { scene: Scene { w, h, canvas: [255; 4], items: vec![], links: vec![], done, boxes: 0, nodes: doc.count() as u32, still: [false; 2] } });
         };
         let start = Instant::now();
         let base = self.w.base.borrow().clone();
         let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
         look.pictures.start();
-        let (mut items, links, canvas) = paint::paint(tree, &doc, &look.fonts, &mut look.pictures, look.view.scale, look.view.dark, root, &resolve);
+        look.easel.keeps = self.hand.scripts;
+        if self.sent.as_ref().is_some_and(|s| s.1 != base) {
+            look.easel.clear();
+        }
+        paint::paint(tree, &doc, &look.fonts, &mut look.pictures, look.view.scale, look.view.dark, root, (w, h), &resolve, &mut look.easel);
         let boxes = tree.boxes.len() as u32;
+        let still = look.styles.window().map(|o| matches!(o, breener_css::style::Overflow::Hidden | breener_css::style::Overflow::Clip));
         if let Some(at) = self.hand.caret(&self.w, look, &doc) {
-            items.push(at);
+            look.easel.items.push(at);
         }
         let us = |d: Duration| d.as_micros().min(u128::from(u32::MAX)) as u32;
         let took = us(start.elapsed());
+        if scene::shorten(&mut look.easel.items, &mut look.easel.links, LIST) {
+            look.easel.short = true;
+        }
         let mut made: Vec<FromPage> = Vec::new();
         look.pictures.settle(&doc, &look.fonts, |id, image| made.push(match image {
             Some(i) => FromPage::Picture { id, w: i.w, h: i.h, opaque: i.opaque, pixels: Bytes(i.pixels.into_flattened()) },
             None => FromPage::Forget { id },
         }));
         made.into_iter().for_each(|m| self.say(m));
-        let scene = Scene { w, h, canvas, items, links, done: done && complete, boxes, nodes: doc.count() as u32 };
-        self.say(FromPage::Scene { scene });
+        let scene = Scene { w, h, canvas: look.easel.canvas, items: vec![], links: vec![], done: done && complete, boxes, nodes: doc.count() as u32, still };
+        // Only what changed goes over to the window.
+        match self.sent.as_ref().and_then(|s| Some((scene::since(&look.easel.items, &look.easel.before)?, s.0 != look.easel.links))) {
+            Some(((from, gone, come), links)) => {
+                let items = look.easel.items[from..from + come].to_vec();
+                let new = if links { look.easel.links.clone() } else { vec![] };
+                self.say(FromPage::Change { scene: Scene { items, links: new, ..scene }, from: from as u32, gone: gone as u32, links });
+            }
+            None => self.say(FromPage::Scene { scene: Scene { items: look.easel.items.clone(), links: look.easel.links.clone(), ..scene } }),
+        }
+        self.sent = Some((look.easel.links.clone(), base));
         let [styles, places] = std::mem::take(&mut look.took);
         self.say(FromPage::Times { parts: [0, us(styles), us(places), took] });
     }

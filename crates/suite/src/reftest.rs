@@ -81,7 +81,7 @@ fn render(root: &Path, path: &str) -> Result<Rendered, String> {
     let view = View { w: SIZE.0 as f32, h: SIZE.1 as f32, scale: 1.0, dark: false };
     let _ = to.send(ToPage::Open { url: format!("{HOST}/{path}"), view });
     let mut to = Some(to);
-    let mut out = Rendered { scene: Scene { w: 0.0, h: 0.0, canvas: [255; 4], items: Vec::new(), links: Vec::new(), done: false, boxes: 0, nodes: 0 }, pictures: Vec::new(), fonts: Vec::new() };
+    let mut out = Rendered { scene: Scene { w: 0.0, h: 0.0, canvas: [255; 4], items: Vec::new(), links: Vec::new(), done: false, boxes: 0, nodes: 0, still: [false; 2] }, pictures: Vec::new(), fonts: Vec::new() };
     let end = Instant::now() + PATIENCE;
     loop {
         let m = match hear.recv_timeout(end.saturating_duration_since(Instant::now())) {
@@ -145,7 +145,7 @@ impl Screen {
     fn show(&mut self, r: &Rendered) -> Vec<u8> {
         let mut brush = Brush::default();
         for (id, w, h, pixels) in &r.pictures {
-            brush.picture(*id, *w, *h, pixels.clone(), true);
+            brush.picture(*id, *w, *h, pixels.to_vec(), true);
         }
         for (number, bytes) in &r.fonts {
             brush.own_font(*number, bytes.clone());

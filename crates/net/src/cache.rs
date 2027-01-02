@@ -2,9 +2,10 @@
 //! one user alone is kept as well.
 
 use crate::connect::Answer;
-use crate::{header, lock};
+use crate::{header, lock, Space};
 use breener_url::Url;
 use breener_wire::{wire, Bytes, Reader, Wire};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use bu_http::date;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,10 @@ use std::sync::{Arc, Mutex};
 pub const MOST: usize = 64 << 20;
 const MEMORY: usize = 96 << 20;
 const DISK: u64 = 512 << 20;
+/// How much of what was kept is on its way to pages at once. What is more comes from the network instead.
+const GIVEN: usize = 256 << 20;
+/// The field in which the place of the server stands, which no server can send.
+const SPACE: &str = ":space";
 
 wire! {
     struct Kept {
@@ -23,7 +28,7 @@ wire! {
         headers: Vec<(String, String)>,
         asked: u64,
         came: u64,
-        body: Bytes,
+        body: Arc<Bytes>,
     }
 }
 
@@ -46,8 +51,22 @@ fn parts(field: &str) -> impl Iterator<Item = (String, Option<&str>)> {
 
 impl Kept {
     pub fn new(url: &str, answer: &Answer, asked: i64, came: i64) -> Self {
-        let headers = answer.headers.iter().filter(|h| !matches!(&*h.0, "set-cookie" | "set-cookie2" | "connection" | "keep-alive" | "transfer-encoding")).cloned().collect();
-        Self { url: url.to_owned(), status: answer.status, headers, asked: asked.max(0) as u64, came: came.max(0) as u64, body: Bytes::default() }
+        let mut headers: Vec<(String, String)> = answer.headers.iter().filter(|h| !matches!(&*h.0, SPACE | "set-cookie" | "set-cookie2" | "connection" | "keep-alive" | "transfer-encoding")).cloned().collect();
+        let space = match answer.space {
+            Space::Public => "public",
+            Space::Private => "private",
+            Space::Own => "own",
+        };
+        headers.push((SPACE.into(), space.into()));
+        Self { url: url.to_owned(), status: answer.status, headers, asked: asked.max(0) as u64, came: came.max(0) as u64, body: Arc::default() }
+    }
+    /// Where the server was.
+    pub fn space(&self) -> Space {
+        match self.header(SPACE) {
+            Some("own") => Space::Own,
+            Some("private") => Space::Private,
+            _ => Space::Public,
+        }
     }
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|h| h.0 == name).map(|h| &*h.1)
@@ -100,18 +119,23 @@ impl Kept {
         (usual || self.life().is_some()) && useful && !matches!(self.status, 206 | 304) && self.says("no-store").is_none() && self.header("vary").is_none_or(|v| v.trim() != "*")
     }
     /// The server says that it is still the same (section 4.3.4).
-    pub fn renew(&mut self, answer: &Answer, asked: i64, came: i64) {
+    pub fn renewed(&self, answer: &Answer, asked: i64, came: i64) -> Self {
+        let mut new = self.clone();
         for name in FIELDS.iter().filter(|n| **n != "content-type") {
             if header(answer, name).is_some() {
-                self.headers.retain(|h| h.0 != *name);
-                self.headers.extend(answer.headers.iter().filter(|h| h.0 == *name).cloned());
+                new.headers.retain(|h| h.0 != *name);
+                new.headers.extend(answer.headers.iter().filter(|h| h.0 == *name).cloned());
             }
         }
-        (self.asked, self.came) = (asked.max(0) as u64, came.max(0) as u64);
+        (new.asked, new.came) = (asked.max(0) as u64, came.max(0) as u64);
+        new
     }
     pub fn open(path: &Path) -> Option<Self> {
+        if std::fs::metadata(path).ok()?.len() > 2 * MOST as u64 {
+            return None;
+        }
         let bytes = std::fs::read(path).ok()?;
-        let mut r = Reader(&bytes);
+        let mut r = Reader(&bytes, 4 * MOST);
         Self::take(&mut r).filter(|_| r.0.is_empty())
     }
     /// A file is there as a whole, or not at all.
@@ -134,6 +158,20 @@ struct Memory {
 pub struct Cache {
     dir: Option<PathBuf>,
     memory: Mutex<Memory>,
+    given: Arc<AtomicUsize>,
+}
+/// Something that was kept, as long as somebody needs it.
+pub struct Found(Arc<Kept>, Arc<AtomicUsize>, usize);
+impl std::ops::Deref for Found {
+    type Target = Kept;
+    fn deref(&self) -> &Kept {
+        &self.0
+    }
+}
+impl Drop for Found {
+    fn drop(&mut self) {
+        self.1.fetch_sub(self.2, Relaxed);
+    }
 }
 impl Cache {
     pub fn new(dir: Option<PathBuf>) -> Self {
@@ -142,9 +180,13 @@ impl Cache {
             let _ = std::fs::create_dir_all(&dir);
             std::thread::spawn(move || sweep(&dir));
         }
-        Self { dir, memory: Mutex::default() }
+        Self { dir, memory: Mutex::default(), given: Arc::default() }
     }
-    pub fn find(&self, site: &str, url: &str) -> Option<Kept> {
+    /// Count so many bytes as given, if there is room.
+    fn room(&self, n: usize) -> Option<usize> {
+        self.given.fetch_update(Relaxed, Relaxed, |g| (g == 0 || g + n <= GIVEN).then_some(g + n)).ok().map(|_| n)
+    }
+    pub fn find(&self, site: &str, url: &str) -> Option<Found> {
         let name = name(site, url);
         {
             let mut m = lock(&self.memory);
@@ -152,19 +194,27 @@ impl Cache {
             let clock = m.clock;
             if let Some((used, kept)) = m.all.get_mut(&name) {
                 *used = clock;
-                return Some((**kept).clone());
+                let kept = kept.clone();
+                let n = self.room(kept.body.0.len())?;
+                return Some(Found(kept, self.given.clone(), n));
             }
         }
-        let kept = Kept::open(&self.dir.as_ref()?.join(&name)).filter(|k| k.url == url)?;
+        let path = self.dir.as_ref()?.join(&name);
+        // Twice, as the file is read before it is taken apart.
+        let n = self.room(usize::try_from(std::fs::metadata(&path).ok()?.len()).ok()?.checked_mul(2)?)?;
+        let Some(kept) = Kept::open(&path).filter(|k| k.url == url).map(Arc::new) else {
+            self.given.fetch_sub(n, Relaxed);
+            return None;
+        };
         self.hold(name, &kept);
-        Some(kept)
+        Some(Found(kept, self.given.clone(), n))
     }
-    fn hold(&self, name: String, kept: &Kept) {
+    fn hold(&self, name: String, kept: &Arc<Kept>) {
         let mut m = lock(&self.memory);
         m.clock += 1;
         let clock = m.clock;
         m.size += kept.body.0.len();
-        if let Some((_, old)) = m.all.insert(name, (clock, Arc::new(kept.clone()))) {
+        if let Some((_, old)) = m.all.insert(name, (clock, kept.clone())) {
             m.size -= old.body.0.len();
         }
         while m.size > MEMORY {
@@ -179,7 +229,7 @@ impl Cache {
         if let Some(dir) = &self.dir {
             kept.write(&dir.join(&name));
         }
-        self.hold(name, kept);
+        self.hold(name, &Arc::new(kept.clone()));
     }
 }
 
@@ -207,7 +257,7 @@ mod tests {
     use super::*;
     fn kept(status: u16, headers: &[(&str, &str)]) -> Kept {
         let headers = headers.iter().map(|h| (h.0.to_owned(), h.1.to_owned())).collect();
-        Kept { url: String::new(), status, headers, asked: 1000, came: 1000, body: Bytes::default() }
+        Kept { url: String::new(), status, headers, asked: 1000, came: 1000, body: Arc::default() }
     }
     #[test]
     fn a_file_is_good_for_as_long_as_it_says() {

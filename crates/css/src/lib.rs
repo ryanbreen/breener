@@ -7,7 +7,7 @@ mod media;
 mod properties;
 pub mod restyle;
 mod selector;
-mod sheet;
+pub mod sheet;
 pub mod style;
 pub mod syntax;
 pub mod values;
