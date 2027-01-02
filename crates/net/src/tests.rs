@@ -855,3 +855,238 @@ fn a_download_leaves_room_on_the_disk() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+// ---- Chains of servers by chance ----
+
+/// What a chain of servers does, one word for each step:
+/// `r302-1` leads to host 1 with the rest, `basic` and `digest` want a login first, `loop` leads to itself for ever,
+/// `never` says nothing, `drips` goes on for ever, and the others are kinds of answers.
+const ENDS: [(&str, &str, &[u8]); 7] = [("png", "image/png", PNG), ("css", "text/css", b"p { color: red }"), ("font", "font/woff2", b"wOF2 and so on"), ("text", "text/html", b"<p>YOURS"), ("json", "application/json", b"{\"a\": \"YOURS\"}"), ("lies", "image/png", b"<p>YOURS"), ("plain", "text/plain", b"YOURS")];
+/// A server of such chains. What it hears is there with the number of its host.
+fn chains(ports: Arc<std::sync::OnceLock<[String; 3]>>, heard: Heard) -> u16 {
+    server(move |mut tcp, _| {
+        while let Some((head, body)) = whole(&mut tcp) {
+            heard.lock().unwrap().push(format!("{head}{}", String::from_utf8_lossy(&body)));
+            let path = head.split(' ').nth(1).unwrap();
+            let mut steps = path.trim_start_matches('/').splitn(3, '/');
+            let (number, mut step, mut rest) = (steps.next().unwrap(), steps.next().unwrap_or("plain"), steps.next().unwrap_or("plain"));
+            let login = head.lines().find_map(|l| l.strip_prefix("Authorization: ")).unwrap_or_default();
+            let wants = match step {
+                "basic" if !login.starts_with("Basic") => Some("Basic realm=\"b\""),
+                "digest" if !login.starts_with("Digest") => Some("Digest realm=\"d\", nonce=\"n\", qop=\"auth\""),
+                _ => None,
+            };
+            if matches!(step, "basic" | "digest") {
+                (step, rest) = rest.split_once('/').unwrap_or((rest, "plain"));
+            }
+            let cookies = "Set-Cookie: strict=1; Path=/; SameSite=Strict\r\nSet-Cookie: lax=1; Path=/; SameSite=Lax\r\nSet-Cookie: none=1; Path=/; SameSite=None; Secure\r\nCache-Control: no-store";
+            let (fields, out): (String, &[u8]) = if let Some(w) = wants {
+                (format!("401 Unauthorized\r\nWWW-Authenticate: {w}\r\nContent-Type: text/html"), b"<p>YOURS")
+            } else if let Some((code, host)) = step.strip_prefix('r').and_then(|s| s.split_once('-')) {
+                let to = &ports.get().unwrap()[host.parse::<usize>().unwrap()];
+                (format!("{code} Somewhere\r\nLocation: {to}/{number}/{rest}"), b"")
+            } else if step == "loop" {
+                (format!("302 Somewhere\r\nLocation: {path}"), b"")
+            } else if step == "never" {
+                std::thread::sleep(Duration::from_secs(4));
+                return;
+            } else if step == "drips" {
+                let _ = tcp.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n\x89PNG\r\n\x1a\n");
+                while tcp.write_all(b"x").is_ok() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                return;
+            } else {
+                let (_, kind, out) = ENDS.iter().find(|e| e.0 == step).unwrap_or(&ENDS[6]);
+                (format!("200 OK\r\nContent-Type: {kind}"), *out)
+            };
+            let _ = tcp.write_all(format!("HTTP/1.1 {fields}\r\n{cookies}\r\nContent-Length: {}\r\n\r\n", out.len()).as_bytes());
+            let _ = tcp.write_all(out);
+        }
+    }).0
+}
+/// One of these requests, as it was asked for.
+struct Chain {
+    steps: Vec<String>,
+    host: usize,
+    need: Need,
+    from: Option<usize>,
+    post: bool,
+    bound: bool,
+    says: bool,
+    asked: Vec<String>,
+    head: bool,
+    text: Vec<u8>,
+    end: Option<Option<String>>,
+}
+impl Chain {
+    /// Hold what the servers heard, and what came back, against the rules: written from them, and not from the code.
+    fn judge(&self, hosts: &[String; 3], heard: &[String], counts: &mut std::collections::BTreeMap<&'static str, usize>) {
+        let shown = format!("{:?} from {:?} to {} for {:?} with a body {} of ours {}: {heard:#?}", self.steps, self.from, self.host, self.need, self.post, self.bound);
+        let mut count = |what| *counts.entry(what).or_default() += 1;
+        // Hosts 0 and 1 are one site at two ports, and 2 is another site.
+        let site = |h: usize| h / 2;
+        let (mut at, mut own, mut body, mut n) = (self.host, self.from.is_none_or(|f| site(f) == site(self.host)), self.post, 0);
+        let page = self.need == Need::Page;
+        let (mut last, mut ends_own, mut passed) = ("plain", own, false);
+        for step in self.steps.iter().map(String::as_str) {
+            let here: Vec<&String> = heard.iter().filter(|h| {
+                let rest = self.steps[n..].join("/");
+                h.split(' ').nth(1).unwrap().splitn(3, '/').nth(2) == Some(&rest) && h.contains(&format!("Host: {}\r", hosts[at].trim_start_matches("http://")))
+            }).collect();
+            // Nothing that was sent goes out twice, but to a server that took none of it because it wanted a login first.
+            let lets_in = |h: &&&String| match step {
+                "basic" => h.contains("Authorization: Basic"),
+                "digest" => h.contains("Authorization: Digest"),
+                _ => true,
+            };
+            assert!(here.iter().filter(|h| h.ends_with("WRITTEN")).filter(lets_in).count() <= usize::from(body), "{shown}");
+            // It went no further than this. What follows a login is at the same address.
+            if here.is_empty() && !passed {
+                break;
+            }
+            let wants = matches!(step, "basic" | "digest");
+            passed = wants && here.iter().any(|h| lets_in(&h));
+            (ends_own, last) = (own, if wants && !passed { "login" } else { step });
+            for h in &here {
+                let has = |name: &str| h.lines().any(|l| l.starts_with(name));
+                let (cookie, login) = (h.lines().find(|l| l.starts_with("Cookie:")).unwrap_or_default(), has("Authorization:"));
+                if !page {
+                    assert!(own || cookie.is_empty() && !login, "{shown}");
+                    count(if own { if cookie.is_empty() { "own" } else { "own with cookies" } } else { "parts of others" });
+                } else if let Some(f) = self.from {
+                    // A page is somebody's own again when the way leads back to where they came from.
+                    let own = site(f) == site(at);
+                    assert!(own || !cookie.contains("strict"), "{shown}");
+                    assert!(own || h.starts_with("GET") || !cookie.contains("lax"), "{shown}");
+                    count(if own { "pages" } else if cookie.contains("lax") { "pages of others with a cookie" } else { "pages of others" });
+                }
+                // No password for one of the two ways goes out in the other, and none to anybody who did not ask.
+                assert!(!h.contains("bWU6b3BlbkQ=") && (at == 2 || !h.contains("bWU6b3RoZXJz")), "{shown}");
+                let sent = h.ends_with("WRITTEN");
+                assert!(!sent || body, "{shown}");
+                assert!(!(sent && self.bound && at != self.host), "{shown}");
+                if sent {
+                    count(if n > 0 { "sent on" } else { "sent" });
+                }
+                // Others hear which site leads to them, and not which page.
+                let to_others = self.from.is_some_and(|f| f != at);
+                assert!(!to_others || !h.lines().any(|l| l.starts_with("Referer:") && l.contains("/page")), "{shown}");
+            }
+            n += 1;
+            if let Some((code, host)) = step.strip_prefix('r').and_then(|s| s.split_once('-')) {
+                at = host.parse().unwrap();
+                own &= self.from.is_none_or(|f| site(f) == site(at));
+                body &= matches!(code, "307" | "308");
+            }
+        }
+        // All that was heard was one of these.
+        let known = |h: &String| (0..self.steps.len()).any(|k| h.split(' ').nth(1).unwrap().splitn(3, '/').nth(2) == Some(&self.steps[k..].join("/")));
+        assert!(heard.iter().all(known), "{shown}");
+        let error = self.end.as_ref().unwrap_or_else(|| panic!("it has no end: {shown}"));
+        if !page && !ends_own {
+            // Only what was asked for, by its type and its first bytes, and no word of any page.
+            let right = [(Need::Picture, "png"), (Need::Sheet, "css"), (Need::Font, "font"), (Need::Picture, "drips")].contains(&(self.need.clone(), last));
+            assert!(right || !self.head && self.text.is_empty() && error.is_some(), "{shown} {:?}", self.text);
+            count(if self.head { "what was asked for" } else { "what was not" });
+        }
+        if !page {
+            let others = self.asked.iter().any(|o| o.contains("localhost"));
+            assert!(!others, "a part of a page asks for a login of another site: {shown}");
+        }
+    }
+}
+
+/// Many requests at once, through servers that lead on, want logins, and never end.
+#[test]
+fn chains_by_chance_hold_to_the_rules() {
+    let many: u32 = std::env::var("BREENER_CHAINS").ok().and_then(|t| t.parse().ok()).unwrap_or(1500);
+    let (ports, heard) = (Arc::new(std::sync::OnceLock::new()), Heard::default());
+    let (one, two) = (chains(ports.clone(), heard.clone()), chains(ports.clone(), heard.clone()));
+    let hosts = [format!("http://127.0.0.1:{one}"), format!("http://127.0.0.1:{two}"), format!("http://localhost:{one}")];
+    ports.set(hosts.clone()).unwrap();
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut below = |n: usize| {
+        seed ^= seed >> 12;
+        seed ^= seed << 25;
+        seed ^= seed >> 27;
+        ((seed.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) % n as u64) as usize
+    };
+    let mut net = Net::new();
+    for (n, h) in hosts.iter().enumerate() {
+        // Somebody was there before, and is logged in.
+        for (k, way) in ["basic", "digest"].iter().enumerate() {
+            let id = (10 * n + k) as u32;
+            net.page(id, &format!("{h}/0/{way}/plain"), Way::person());
+            assert_eq!(net.all(id, |q| Some(("me", if matches!(&q, Question::Login { realm, .. } if realm == "d") { "openD" } else if n == 2 { "others" } else { "openb" }))).1, "YOURS");
+        }
+    }
+    heard.lock().unwrap().clear();
+    let mut all = std::collections::BTreeMap::new();
+    let (mut next, mut open) = (100, 0);
+    while next < 100 + many || open > 0 {
+        while open < 40 && next < 100 + many {
+            let need = [Need::Page, Need::Page, Need::Sheet, Need::Font, Need::Picture, Need::Picture][below(6)].clone();
+            let page = need == Need::Page;
+            let mut steps: Vec<String> = Vec::new();
+            for _ in 0..below(5) {
+                steps.push(match below(8) {
+                    0 => "basic".into(),
+                    1 => "digest".into(),
+                    _ => format!("r{}-{}", [301, 302, 303, 307, 308, 307][below(6)], below(3)),
+                });
+            }
+            // One that wants a login has something behind it, and not another such one.
+            steps.dedup_by(|a, b| !a.starts_with('r') && !b.starts_with('r'));
+            steps.push(match below(60) { 0 => "never", 1 => "drips", 2 | 3 => "loop", k => ENDS[k % 7].0 }.into());
+            let post = page && below(2) == 0;
+            let c = Chain { steps, host: below(3), from: if page && below(4) == 0 { None } else { Some([0, 0, 2][below(3)]) }, post, bound: post && below(2) == 0, says: below(2) == 0, need, asked: Vec::new(), head: false, text: Vec::new(), end: None };
+            let from = c.from.map(|f| format!("{}/page", hosts[f]));
+            let post = c.post.then(|| Post { kind: "text/plain".into(), parts: vec![Part::Here { own: Bytes(b"WRITTEN".to_vec()) }] });
+            let url = format!("{}/{next}/{}", hosts[c.host], c.steps.join("/"));
+            let site = from.clone().unwrap_or_else(|| hosts[c.host].clone());
+            let who = if c.from.is_some() { Who::Page { space: Space::Own } } else { Who::Person };
+            let way = Way { need: c.need.clone(), from, form: post.is_some(), post, bound: c.bound, ..Way::person() };
+            send(&mut net.to, &ToNet::Get { id: next, url, site, rank: 0, mode: Mode::Usual, tab: next % 7, who, way }).unwrap();
+            all.insert(next, c);
+            (next, open) = (next + 1, open + 1);
+        }
+        match net.from.recv_timeout(Duration::from_secs(20)).expect("one of them never ends") {
+            FromNet::Head { id, .. } => all.get_mut(&id).unwrap().head = true,
+            FromNet::Body { id, part } => {
+                send(&mut net.to, &ToNet::More { id, bytes: part.0.len() as u32 }).unwrap();
+                all.get_mut(&id).unwrap().text.extend(part.0);
+            }
+            FromNet::End { id, error } => {
+                let c = all.get_mut(&id).unwrap();
+                assert!(c.end.is_none(), "two ends");
+                c.end = Some(error);
+                open -= 1;
+            }
+            FromNet::Ask { id, question } => {
+                let c = all.get_mut(&id).unwrap();
+                let (origin, password) = match &question {
+                    Question::Login { origin, realm, .. } => (origin, if realm == "d" { "openD" } else if origin.contains("localhost") { "others" } else { "openb" }),
+                    Question::Open { origin } | Question::Plain { origin } => (origin, ""),
+                };
+                c.asked.push(origin.clone());
+                let (name, password) = (if password.is_empty() { "" } else { "me" }, password);
+                send(&mut net.to, &ToNet::Answer { id, yes: c.says, name: name.into(), password: password.into() }).unwrap();
+            }
+            m => panic!("{m:?}"),
+        }
+    }
+    let heard = heard.lock().unwrap();
+    let mut of: std::collections::HashMap<u32, Vec<String>> = std::collections::HashMap::new();
+    for h in heard.iter() {
+        of.entry(h.split('/').nth(1).unwrap().parse().unwrap()).or_default().push(h.clone());
+    }
+    let mut counts = std::collections::BTreeMap::new();
+    for (id, c) in &all {
+        c.judge(&hosts, of.get(id).map_or(&[], Vec::as_slice), &mut counts);
+    }
+    println!("{many} chains: {counts:?}");
+    for what in ["own with cookies", "parts of others", "pages", "pages of others with a cookie", "sent", "sent on", "what was asked for", "what was not"] {
+        assert!(counts.contains_key(what), "{what}");
+    }
+}
