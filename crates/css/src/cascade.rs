@@ -353,9 +353,10 @@ impl Cascade {
             }).flatten();
             let holds = |around: &Option<(Rc<Sheet>, usize)>| {
                 let Some((sheet, n)) = around else { return true };
+                let whole = Context { rem, viewport: self.env.viewport, ..Context::default() };
                 let mut at = Some(*n);
                 while let Some((own, next)) = at.and_then(|n| sheet.around.get(n)) {
-                    if !Around::holds(own, &size) {
+                    if !Around::holds(own, &whole, &size) {
                         return false;
                     }
                     at = *next;
@@ -945,5 +946,74 @@ mod tests {
         assert_eq!((&s.width, s.color), (&Len::Part(0.5), Rgba(RED)));
         let s = style("", "table", &[("bgcolor", "red"), ("cellspacing", "0")]);
         assert_eq!((s.bg_color, s.border_spacing), (Color::Is(Rgba(RED)), (0.0, 0.0)));
+    }
+
+    #[test]
+    fn supports_says_what_is_done() {
+        // What the table of properties has, and nothing beside it.
+        for (asked, done) in [
+            ("font-variant-position: super", false), ("font-kerning: none", false), ("text-rendering: optimizelegibility", false), ("font-optical-sizing: auto", false),
+            ("nonsense: 1", false), ("width: nonsense", false), ("font-variant-caps: small-caps", true), ("margin-inline: 1px", true), ("--own: 1", true), ("fill: red", true),
+        ] {
+            let css = format!("p {{ color: blue }} @supports ({asked}) {{ p {{ color: red }} }}");
+            assert_eq!(color(&css) == RED, done, "{asked}");
+        }
+        for p in crate::style::Prop::ALL {
+            assert_eq!(color(&format!("@supports ({}: inherit) {{ p {{ color: red }} }}", p.name())), RED, "{}", p.name());
+        }
+    }
+
+    #[test]
+    fn a_container_is_asked_in_the_sizes_of_the_page() {
+        let mut doc = Document::new();
+        let mut at = doc.root();
+        for name in ["html", "div", "p"] {
+            let e = doc.element(Ns::Html, Atom::new(name), Vec::new());
+            doc.append(at, e);
+            at = e;
+        }
+        let around = doc.parent(at).unwrap();
+        let sizes = Sizes(HashMap::from([(around, (350.0, 100.0))]));
+        let env = Env { viewport: (500.0, 400.0), ..Env::default() };
+        // A root of 20 pixels makes 400 of 20rem, and a window of 500 makes 400 of 80vw.
+        for (asked, holds) in [("min-width: 20rem", false), ("min-width: 17rem", true), ("min-width: 80vw", false), ("min-width: 60vw", true), ("width < 90vh", true)] {
+            let css = format!("html {{ font-size: 20px }} div {{ container-type: inline-size }} @container ({asked}) {{ p {{ color: red }} }}");
+            let sheet = Rc::new(Tree::new(parse(&css, &|u| u.into())));
+            let styles = Cascade::new(&[sheet], env, Quirks::No).styles(&doc, None, &|_| (0.5, 0.5, 1.2), &|u| u.into(), &sizes);
+            assert_eq!(styles.of(at).expect("a style").style.color.0 == RED, holds, "{asked}");
+        }
+    }
+
+    #[test]
+    fn many_paragraphs_in_a_cell_take_their_time_once() {
+        const MANY: usize = 100_000;
+        let mut doc = Document::new();
+        doc.quirks = Quirks::Yes;
+        let mut at = doc.root();
+        for name in ["html", "body", "table", "tbody", "tr", "td"] {
+            let e = doc.element(Ns::Html, Atom::new(name), Vec::new());
+            doc.append(at, e);
+            at = e;
+        }
+        let empty = doc.element(Ns::Html, Atom::new("div"), Vec::new());
+        doc.append(at, empty);
+        let all: Vec<NodeId> = (0..MANY).map(|_| {
+            let p = doc.element(Ns::Html, Atom::new("p"), Vec::new());
+            doc.append(at, p);
+            let space = doc.create(Kind::Text(" ".into()));
+            doc.append(at, space);
+            p
+        }).collect();
+        let start = std::time::Instant::now();
+        let styles = Cascade::new(&[], Env::default(), Quirks::Yes).styles(&doc, None, &|_| (0.5, 0.5, 1.2), &|u| u.into(), &Sizes::default());
+        // A walk from the first one to each of them would be five billion steps.
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        let margins = |p: NodeId| {
+            let s = &styles.of(p).expect("a style").style;
+            [s.margin[0].clone(), s.margin[2].clone()]
+        };
+        assert_eq!(margins(all[0]), [Len::ZERO, Len::Px(16.0)]);
+        assert_eq!(margins(all[1]), [Len::Px(16.0), Len::Px(16.0)]);
+        assert_eq!(margins(all[MANY - 1]), [Len::Px(16.0), Len::ZERO]);
     }
 }

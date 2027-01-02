@@ -619,9 +619,9 @@ impl<'a> Matcher<'a> {
             }
             Part::Root | Part::Scope => self.doc.parent(id) == Some(self.doc.root()),
             Part::Edge { last } => {
-                let all = self.doc.parent(id).into_iter().flat_map(|p| self.doc.children(p));
-                let seen = |n: NodeId| self.seen(n, 0);
-                if *last { !all.skip_while(|n| *n != id).skip(1).any(seen) } else { !all.take_while(|n| *n != id).any(seen) }
+                // From the element on, and not from the end: the next thing that is seen is near, however many there are.
+                let step = |n: NodeId| if *last { self.doc.next(n) } else { self.doc.prev(n) };
+                !std::iter::successors(step(id), |&n| step(n)).any(|n| self.seen(n, 0))
             }
             Part::Empty => !self.doc.children(id).any(|n| match self.doc.kind(n) {
                 Kind::Text(t) => !t.is_empty(),

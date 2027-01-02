@@ -70,8 +70,9 @@ impl Around {
             Some((name, if rest.is_empty() { None } else { Some(Cond::read(rest, true)?) }))
         }).collect())
     }
-    /// SIZE gives the size of the nearest box with a name that says its width, or both, and the size of its letters.
-    pub fn holds(&self, size: &dyn Fn(Option<&str>, Container) -> Option<((f32, f32), f32)>) -> bool {
+    /// SIZE gives the size of the nearest box with a name that says its width, or both, and the size of its letters. PAGE
+    /// has the size of the root's letters, and that of the window.
+    pub fn holds(&self, page: &Context, size: &dyn Fn(Option<&str>, Container) -> Option<((f32, f32), f32)>) -> bool {
         self.0.iter().any(|(name, cond)| {
             let Some(cond) = cond else { return size(name.as_deref(), Container::No).is_some() };
             let kind = if cond.tall() { Container::Both } else { Container::Width };
@@ -83,7 +84,7 @@ impl Around {
                 "orientation" => Value::Word(if h >= w { "portrait" } else { "landscape" }),
                 _ => return None,
             });
-            cond.holds(&|t| feature(t, &value, &Context { em, near: (w, h), ..Context::default() })) == Some(true)
+            cond.holds(&|t| feature(t, &value, &Context { em, near: (w, h), ..*page })) == Some(true)
         })
     }
 }
