@@ -64,6 +64,8 @@ pub struct Builder {
     context: Option<NodeId>,
     /// What the tokenizer does from here on.
     pub state: Option<State>,
+    /// A script whose end tag was the last token.
+    pub script: Option<NodeId>,
 }
 
 const HEADINGS: &[Atom] = &[a::H1, a::H2, a::H3, a::H4, a::H5, a::H6];
@@ -82,6 +84,7 @@ fn special(e: &Element) -> bool {
     match e.ns {
         Ns::MathMl => matches!(e.name, a::MI | a::MO | a::MN | a::MS | a::MTEXT | a::ANNOTATION_XML),
         Ns::Svg => matches!(e.name, a::FOREIGNOBJECT | a::DESC | a::TITLE),
+        Ns::Other(_) => false,
         Ns::Html => matches!(
             e.name,
             a::ADDRESS | a::APPLET | a::AREA | a::ARTICLE | a::ASIDE | a::BASE | a::BASEFONT | a::BGSOUND | a::BLOCKQUOTE | a::BODY | a::BR
@@ -101,7 +104,7 @@ fn blank(text: &str) -> bool {
 }
 
 fn html_attrs(tag: &Tag) -> Vec<Attr> {
-    tag.attrs.iter().map(|(name, value)| Attr { ns: AttrNs::None, name: Atom::new(name), value: value.clone() }).collect()
+    tag.attrs.iter().map(|(name, value)| Attr { ns: AttrNs::None, prefix: a::EMPTY, name: Atom::new(name), value: value.clone() }).collect()
 }
 
 impl Builder {
@@ -122,6 +125,7 @@ impl Builder {
             scripting,
             context: None,
             state: None,
+            script: None,
         }
     }
 
@@ -1099,7 +1103,8 @@ impl Builder {
                 Again
             }
             _ => {
-                self.open.pop();
+                let closed = self.open.pop();
+                self.script = closed.filter(|&n| self.doc.is(n, a::SCRIPT));
                 self.mode = self.original;
                 Done
             }
@@ -1526,9 +1531,8 @@ impl Builder {
                 let name = if ns == Ns::Svg { svg_tag(tag.name) } else { tag.name };
                 self.insert(ns, name, foreign_attrs(tag, ns));
                 if tag.closed {
-                    self.open.pop();
-                } else if ns == Ns::Svg && name == a::SCRIPT {
-                    // A script of SVG is text like any other here.
+                    let closed = self.open.pop();
+                    self.script = closed.filter(|_| ns == Ns::Svg && name == a::SCRIPT);
                 }
             }
             Token::End(tag) => {
@@ -1541,6 +1545,7 @@ impl Builder {
                     let Some(e) = self.doc.el(self.open[at]) else { return Done };
                     if e.name.as_str().eq_ignore_ascii_case(tag.name.as_str()) {
                         if at > 0 || self.context.is_none() {
+                            self.script = Some(self.open[at]).filter(|_| e.ns == Ns::Svg && e.name == a::SCRIPT);
                             self.open.truncate(at);
                         }
                         return Done;
@@ -1577,7 +1582,7 @@ fn html_point(e: &Element) -> bool {
         Ns::MathMl => e.name == a::ANNOTATION_XML && e.attr(a::ENCODING).is_some_and(|v| {
             v.eq_ignore_ascii_case("text/html") || v.eq_ignore_ascii_case("application/xhtml+xml")
         }),
-        Ns::Html => false,
+        Ns::Html | Ns::Other(_) => false,
     }
 }
 
@@ -1611,7 +1616,8 @@ fn foreign_attrs(tag: &Tag, ns: Ns) -> Vec<Attr> {
             own if ns == Ns::Svg => (AttrNs::None, cased(SVG_ATTRS, own).unwrap_or(own)),
             own => (AttrNs::None, own),
         };
-        Attr { ns: space, name: Atom::new(local), value: value.clone() }
+        let prefix = if local.len() == name.len() { a::EMPTY } else { Atom::new(&name[..name.len() - local.len() - 1]) };
+        Attr { ns: space, prefix, name: Atom::new(local), value: value.clone() }
     }).collect()
 }
 

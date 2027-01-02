@@ -75,6 +75,11 @@ pub enum Part {
     Heading(Vec<i32>),
     Lang(Vec<Rc<str>>),
     Dir(bool),
+    Hover,
+    Active,
+    Focus,
+    FocusWithin,
+    Indeterminate,
     Never,
 }
 /// The parts of a selector from the last one on, and how each is joined to the one before it.
@@ -363,10 +368,15 @@ impl Reader {
                     "defined" => plain(Part::Defined),
                     "open" => plain(Part::Open),
                     "heading" => plain(Part::Heading(Vec::new())),
-                    "visited" | "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "local-link" | "current" | "past" | "future" | "playing"
+                    "hover" => plain(Part::Hover),
+                    "active" => plain(Part::Active),
+                    "focus" | "focus-visible" | "-moz-focusring" => plain(Part::Focus),
+                    "focus-within" => plain(Part::FocusWithin),
+                    "indeterminate" => plain(Part::Indeterminate),
+                    "visited" | "local-link" | "current" | "past" | "future" | "playing"
                     | "paused" | "seeking" | "buffering" | "stalled" | "muted" | "volume-locked" | "fullscreen" | "modal" | "picture-in-picture"
-                    | "popover-open" | "autofill" | "-webkit-autofill" | "default" | "indeterminate" | "valid" | "invalid" | "in-range" | "out-of-range"
-                    | "user-valid" | "user-invalid" | "blank" | "host" | "-webkit-full-screen" | "-moz-focusring" | "state" | "has-slotted" => plain(Part::Never),
+                    | "popover-open" | "autofill" | "-webkit-autofill" | "default" | "valid" | "invalid" | "in-range" | "out-of-range"
+                    | "user-valid" | "user-invalid" | "blank" | "host" | "-webkit-full-screen" | "state" | "has-slotted" => plain(Part::Never),
                     _ => None,
                 }
             }
@@ -504,6 +514,12 @@ enum Found {
 pub struct Matcher<'a> {
     pub doc: &'a Document,
     pub target: Option<NodeId>,
+    /// What `:scope` is, where that is not the root.
+    pub scope: Option<NodeId>,
+    /// The innermost elements below the mouse, pressed by it, and with the focus.
+    pub hover: Option<NodeId>,
+    pub active: Option<NodeId>,
+    pub focus: Option<NodeId>,
     places: [RefCell<HashMap<NodeId, i32>>; 4],
     directions: RefCell<HashMap<NodeId, bool>>,
 }
@@ -518,7 +534,7 @@ const FOLDED: &[&str] = &[
 
 impl<'a> Matcher<'a> {
     pub fn new(doc: &'a Document, target: Option<NodeId>) -> Self {
-        Self { doc, target, places: Default::default(), directions: RefCell::default() }
+        Self { doc, target, scope: None, hover: None, active: None, focus: None, places: Default::default(), directions: RefCell::default() }
     }
 
     pub fn matches(&self, s: &Selector, id: NodeId) -> bool {
@@ -583,7 +599,8 @@ impl<'a> Matcher<'a> {
             Part::Space(space) => match space {
                 Space::Any => true,
                 Space::Is(ns) => e.ns == *ns,
-                Space::None | Space::Unknown => false,
+                Space::None => e.ns == Ns::Other(a::EMPTY),
+                Space::Unknown => false,
             },
             Part::Tag(lower, name) => e.name == if html { *lower } else { *name },
             Part::Id(own) => e.attr(a::ID).is_some_and(|v| self.same_name(v, own)),
@@ -610,7 +627,13 @@ impl<'a> Matcher<'a> {
                 let off = n - b;
                 if *a == 0 { off == 0 } else { off % a == 0 && off / a >= 0 }
             }
+            Part::Scope if self.scope.is_some() => self.scope == Some(id),
             Part::Root | Part::Scope => self.doc.parent(id) == Some(self.doc.root()),
+            Part::Hover => self.is_in(self.hover, id),
+            Part::Active => self.is_in(self.active, id),
+            Part::Focus => self.focus == Some(id),
+            Part::FocusWithin => self.is_in(self.focus, id),
+            Part::Indeterminate => html && (e.state.as_ref().is_some_and(|s| s.indeterminate) || e.name == Atom::new("progress") && e.attr(a::VALUE).is_none()),
             Part::Empty => !self.doc.children(id).any(|n| match self.doc.kind(n) {
                 Kind::Text(t) => !t.is_empty(),
                 Kind::Element(_) => true,
@@ -619,7 +642,7 @@ impl<'a> Matcher<'a> {
             Part::Link => is_link(e),
             Part::Target => self.target == Some(id),
             Part::TargetWithin => self.target.is_some_and(|t| t == id || self.doc.ancestors(t).any(|n| n == id)),
-            Part::Checked => html && (e.name == a::INPUT && e.attr(a::CHECKED).is_some() || e.name == a::OPTION && e.attr(a::SELECTED).is_some()),
+            Part::Checked => html && (e.name == a::INPUT && e.is_checked() || e.name == a::OPTION && e.attr(a::SELECTED).is_some()),
             Part::Disabled => can_be_disabled(e) && self.disabled(id, e),
             Part::Enabled => can_be_disabled(e) && !self.disabled(id, e),
             Part::Required => fillable(e) && e.attr(Atom::new("required")).is_some(),
@@ -644,6 +667,17 @@ impl<'a> Matcher<'a> {
         }
     }
 
+    /// Whether the element INNER is, or is in, the one with ID. What is in a shadow tree is in its host.
+    fn is_in(&self, inner: Option<NodeId>, id: NodeId) -> bool {
+        let mut at = inner.and_then(|n| self.doc.alive(n));
+        while let Some(n) = at {
+            if n == id {
+                return true;
+            }
+            at = self.doc.parent(n).or_else(|| self.doc.shadow(n).map(|s| s.host));
+        }
+        false
+    }
     fn same_name(&self, x: &str, y: &str) -> bool {
         if self.doc.quirks == Quirks::Yes { x.eq_ignore_ascii_case(y) } else { x == y }
     }
@@ -781,7 +815,7 @@ pub fn is_link(e: &Element) -> bool {
     match e.ns {
         Ns::Html => matches!(e.name, a::A | a::AREA) && e.attr(a::HREF).is_some(),
         Ns::Svg => e.name == a::A && e.any_attr(a::HREF).is_some(),
-        Ns::MathMl => false,
+        Ns::MathMl | Ns::Other(_) => false,
     }
 }
 fn can_be_disabled(e: &Element) -> bool {

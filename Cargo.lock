@@ -100,6 +100,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "breener-script"
+version = "0.1.0"
+dependencies = [
+ "breener-css",
+ "breener-dom",
+ "breener-html",
+ "breener-url",
+ "bu-idn",
+ "bu-js",
+]
+
+[[package]]
 name = "breener-suite"
 version = "0.1.0"
 dependencies = [
@@ -240,6 +252,10 @@ dependencies = [
  "bu-sys",
  "libbreenix",
 ]
+
+[[package]]
+name = "bu-js"
+version = "0.1.0"
 
 [[package]]
 name = "bu-json"

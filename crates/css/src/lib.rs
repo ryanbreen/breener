@@ -1,6 +1,7 @@
 //! CSS after the texts of the W3C: tokens, selectors, sheets, the cascade, and the style of each element.
 
 mod cascade;
+pub mod computed;
 mod hints;
 mod media;
 mod properties;

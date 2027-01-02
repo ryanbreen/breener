@@ -12,6 +12,13 @@ macro_rules! words {
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
         pub enum $name { #[default] $first, $($v),* }
         impl $name {
+            /// As CSS writes it.
+            pub fn word(self) -> &'static str {
+                match self {
+                    Self::$first => $first_word,
+                    $(Self::$v => $word),*
+                }
+            }
             #[allow(dead_code)]
             pub(crate) fn read(t: &[Token]) -> Option<Self> {
                 let [Token::Ident(word)] = t else { return None };

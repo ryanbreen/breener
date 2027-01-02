@@ -23,14 +23,14 @@ pub fn tree(d: &Document, top: NodeId) -> String {
                 Kind::Instruction { target, data } => writeln!(out, "| {margin}<?{target} {data}?>"),
                 Kind::Element(e) => {
                     let space = match e.ns {
-                        Ns::Html => "",
+                        Ns::Html | Ns::Other(_) => "",
                         Ns::Svg => "svg ",
                         Ns::MathMl => "math ",
                     };
                     let _ = writeln!(out, "| {margin}<{space}{}>", e.name);
                     let mut lines: Vec<String> = e.attrs.iter().map(|at| {
                         let space = match at.ns {
-                            AttrNs::None => "",
+                            AttrNs::None | AttrNs::Other(_) => "",
                             AttrNs::Xlink => "xlink ",
                             AttrNs::Xml => "xml ",
                             AttrNs::Xmlns => "xmlns ",

@@ -50,6 +50,8 @@ pub struct Tokenizer {
     cr: bool,
     /// Whether a script's text is inside `<!--`, and there inside another `<script>`.
     escape: Escape,
+    /// The text behind each script that runs now, which comes after what these scripts write.
+    behind: Vec<(String, bool, bool)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,7 +67,21 @@ fn blank(b: u8) -> bool {
 
 impl Tokenizer {
     pub fn new(state: State, last: &str) -> Self {
-        Self { text: String::new(), at: 0, whole: false, state, last: last.into(), cr: false, escape: Escape::No }
+        Self { text: String::new(), at: 0, whole: false, state, last: last.into(), cr: false, escape: Escape::No, behind: Vec::new() }
+    }
+    /// A script begins. What it writes is fed from now on, up to `release`.
+    pub fn hold(&mut self) {
+        let rest = self.text.split_off(self.at);
+        self.behind.push((rest, std::mem::take(&mut self.whole), std::mem::take(&mut self.cr)));
+    }
+    pub fn release(&mut self) {
+        if let Some((rest, whole, cr)) = self.behind.pop() {
+            self.text.push_str(&rest);
+            (self.whole, self.cr) = (whole, cr);
+        }
+    }
+    pub fn is_held(&self) -> bool {
+        !self.behind.is_empty()
     }
 
     /// More text. Line ends become line feeds here.
@@ -84,9 +100,22 @@ impl Tokenizer {
             self.text.push_str(line.strip_prefix('\n').unwrap_or(line));
         }
     }
+    /// More text from the network, which goes behind all that scripts write now.
+    pub fn feed_last(&mut self, part: &str) {
+        if self.behind.is_empty() {
+            return self.feed(part);
+        }
+        let mut other = Self::new(State::Data, "");
+        (other.text, _, other.cr) = std::mem::take(&mut self.behind[0]);
+        other.feed(part);
+        self.behind[0] = (other.text, false, other.cr);
+    }
     /// No more text comes.
     pub fn end(&mut self) {
-        self.whole = true;
+        match self.behind.first_mut() {
+            Some(last) => last.1 = true,
+            None => self.whole = true,
+        }
     }
 
     /// The next token, or None while its end is not there.

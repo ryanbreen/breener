@@ -1,0 +1,18 @@
+[package]
+name = "breener-script"
+description = "The scripts of a page: the document as they see it, events, and what they may ask for"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+breener-css = { path = "../css" }
+breener-dom = { path = "../dom" }
+breener-html = { path = "../html" }
+breener-url = { path = "../url" }
+bu-js = { path = "../../deps/userland/crates/bu-js" }
+bu-idn = { path = "../../deps/userland/crates/bu-idn" }

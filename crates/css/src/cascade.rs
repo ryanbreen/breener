@@ -810,7 +810,7 @@ mod tests {
         let root = doc.root();
         let mut at = root;
         for (name, attrs) in [("html", &[][..]), ("div", &[("class", "box")][..]), (name, attrs)] {
-            let attrs = attrs.iter().map(|(n, v)| breener_dom::Attr { ns: breener_dom::AttrNs::None, name: Atom::new(n), value: (*v).into() }).collect();
+            let attrs = attrs.iter().map(|(n, v)| breener_dom::Attr::plain(Atom::new(n), v)).collect();
             let e = doc.element(Ns::Html, Atom::new(name), attrs);
             doc.append(at, e);
             at = e;
