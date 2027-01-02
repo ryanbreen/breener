@@ -33,7 +33,7 @@ wire! {
 }
 
 /// The fields that are kept. All others say nothing about a later use.
-const FIELDS: [&str; 10] = ["content-type", "location", "cache-control", "expires", "date", "age", "last-modified", "etag", "vary", "pragma"];
+const FIELDS: [&str; 11] = ["content-security-policy", "content-type", "location", "cache-control", "expires", "date", "age", "last-modified", "etag", "vary", "pragma"];
 
 /// The name of a file for an address, as one site uses it.
 pub fn name(site: &str, url: &str) -> String {

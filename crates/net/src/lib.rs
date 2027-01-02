@@ -12,6 +12,7 @@ mod reach;
 #[cfg(test)]
 mod tests;
 
+use breener_url::policy::{source_fits, Policy};
 use breener_url::Url;
 use breener_wire::{send, wire, Bytes, Wire};
 use cache::Cache;
@@ -82,6 +83,7 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 struct Job {
     id: u32,
+    rank: u8,
     url: String,
     site: String,
     mode: Mode,
@@ -173,6 +175,8 @@ struct Shared {
     places: Places,
     /// How many bytes of answers are held to be kept, of all that are on their way.
     keeping: AtomicUsize,
+    /// What the page of a tab and a site lets itself load, if its server said something of it.
+    policies: Mutex<HashMap<(u32, String), (Url, Policy)>>,
 }
 /// What is more than this on its way is not kept.
 const KEEPING: usize = 128 << 20;
@@ -224,6 +228,7 @@ impl Shared {
             if !matches!(&*url.scheme, "http" | "https") {
                 return Err(Broken::new("Breener does not open this kind of address", &format!("It can read http and https, and this one is for \u{201c}{}\u{201d}.", url.scheme)));
             }
+            self.allowed(job, &url)?;
             match self.one(job, &url, &who)? {
                 // Whoever sends on leads no nearer to this computer than it is, and no nearer than who asked it may.
                 Some((next, space)) => {
@@ -234,6 +239,23 @@ impl Shared {
             }
         }
         Err(Broken::new("This page leads in a circle", &format!("{} sends on to one address after the other, and none of them has a page.", url.shown_host())))
+    }
+
+    /// What a page loads goes only where its own policy lets it, and where each server on the way leads (Content Security
+    /// Policy 3, sections 4.1.2 and 6.7.2.5).
+    fn allowed(&self, job: &Job, url: &Url) -> Result<(), Broken> {
+        let names = match job.rank {
+            0 => return Ok(()),
+            1 => ["style-src-elem", "style-src", "default-src"].as_slice(),
+            2 => &["font-src", "default-src"],
+            _ => &["img-src", "default-src"],
+        };
+        let all = lock(&self.policies);
+        let Some((own, policy)) = all.get(&(job.tab, job.site.clone())) else { return Ok(()) };
+        if policy.every(names, |list| list.iter().any(|s| source_fits(s, url, Some(own)))) {
+            return Ok(());
+        }
+        Err(Broken::new("This page forbids itself that", &format!("Its policy names the servers that it loads from, and {} is none of them.", url.shown_host())))
     }
 
     /// One request and its answer. An answer that sends on to another address gives that one, and where it came from.
@@ -325,6 +347,12 @@ impl Shared {
         Ok(None)
     }
     fn head(&self, job: &Job, url: &Url, kept: &Kept) -> Result<(), Broken> {
+        if job.rank == 0 {
+            let mut policy = Policy::default();
+            kept.headers.iter().filter(|h| h.0 == "content-security-policy").for_each(|h| policy.add(&h.1, url));
+            let (mut all, page) = (lock(&self.policies), (job.tab, format!("{}://{}", url.scheme, url.authority())));
+            if policy.is_empty() { all.remove(&page) } else { all.insert(page, (url.clone(), policy)) };
+        }
         let kind = kept.header("content-type").unwrap_or("").to_owned();
         self.say(&FromNet::Head { id: job.id, url: url.to_string(), status: kept.status, kind, space: kept.space() }).map_err(|_| Broken(String::new()))
     }
@@ -418,6 +446,7 @@ pub fn serve_with(mut from: impl Read, to: impl Write + Send + 'static, places: 
         cache: Cache::new(places.cache.clone()),
         places,
         keeping: AtomicUsize::new(0),
+        policies: Mutex::default(),
     });
     while let Ok(Some(m)) = breener_wire::receive::<ToNet>(&mut from) {
         match m {
@@ -426,7 +455,7 @@ pub fn serve_with(mut from: impl Read, to: impl Write + Send + 'static, places: 
                 lock(&shared.open).insert(id, open.clone());
                 let mut q = lock(&shared.queue);
                 let line = q.tabs.entry(tab).or_default();
-                line.lists[usize::from(rank).min(4)].push_back(Job { id, url, site, mode, tab, who, open });
+                line.lists[usize::from(rank).min(4)].push_back(Job { id, rank, url, site, mode, tab, who, open });
                 // Each tab can have its few, whatever the others do.
                 if q.ready() > q.idle && q.threads < TOGETHER + FEW * q.tabs.len() {
                     let own = shared.clone();
