@@ -56,7 +56,8 @@ that carries many answers never waits for one of them. When a page goes away, ea
 and change in the same moment as it does (`arrive` in `browser.rs`). Where a followed link leads is said as a notice until then. An address that somebody typed stays
 in the line, because the page before is covered at once. A page that cannot be started leaves a card with its own address, never the page before
 under a new name. When an address is too long for the line, the end of its host is what stays: first the registered domain, by the [Public
-Suffix List](origin.md), then the names before it.
+Suffix List](origin.md), then the names before it. A page's process asks for the page itself once. The window refuses each further
+question of that kind, as its answer could lead elsewhere and would give the old process the address and the rights of another site.
 
 **Who may ask for what is one function** (`may` in `reach.rs`), for links, redirects, sheets, pictures, and fonts alike. Somebody at the keyboard goes anywhere. A
 page from the network never leads to a file. It also reaches nothing that is nearer to this computer than its own server: one from the

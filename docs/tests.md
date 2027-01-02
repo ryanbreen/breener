@@ -63,11 +63,11 @@ in each other, and broken sheets, pictures, and addresses in them.
 the end, keeps within its memory (2,000 MB for everything), answers each key, click, and turn of the wheel within half a second, draws each frame within
 half a second, and closes the tab at the end.
 
-- **By name**, 21 cases: boxes, shadows, and letters of any size and number, elements that stick inside each other, large pictures, gradients, one picture in many
+- **By name**, 22 cases: boxes, shadows, and letters of any size and number, elements that stick inside each other, large pictures, gradients, one picture in many
   sizes, a font whose kerning never ends, a process that sends pictures, lists, or questions without end, an answer without end, packed
   or not, a server that drips beside a tab that loads normally all the time, a page that names itself after another, a process that cannot be started, a
-  link from the network to a file, a file without an end, and a question from elsewhere to this computer. All pass. The first version
-  failed 18 of the first 20, which were written from two reviews. The last one was found by the runs below.
+  link from the network to a file, a file without an end, a question from elsewhere to this computer, and a process that asks for its own page again when the server leads elsewhere. All pass. The first version
+  failed 18 of the first 20, which were written from two reviews. One more was found by the runs below, and the last by a later review.
 - **By chance, pages.** `breener-suite hostile-pages COUNT [FIRST]` makes pages with sizes up to the largest and much of everything, and does with each what
   somebody could do. In 34,000 pages no window ended, none used more than 1,217 MB, and each tab was closed.
 - **By chance, messages.** `breener-suite hostile-messages COUNT [FIRST]` has a page's process that says anything that fits the form of a message, about 30
