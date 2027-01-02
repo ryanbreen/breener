@@ -456,11 +456,11 @@ impl Page {
 
     /// A font that the page brought, for each face that names it.
     fn own_font(&mut self, key: &Rc<str>, bytes: Option<Vec<u8>>) {
-        let faces: Vec<_> = self.faces.iter().filter(|f| f.urls.contains(key)).cloned().collect();
+        let faces: Vec<_> = self.faces.iter().cloned().enumerate().filter(|f| f.1.urls.contains(key)).collect();
         let mut state = Loaded::Failed;
         if let Some(bytes) = bytes {
-            for f in faces {
-                if self.fonts.add(&f, &bytes).is_some() {
+            for (n, f) in faces {
+                if self.fonts.add(&f, n, &bytes).is_some() {
                     state = Loaded::Here(());
                 }
             }

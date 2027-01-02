@@ -1,6 +1,6 @@
 //! How pages look: each in all three browsers at once, the places of its elements, and its pictures.
 
-use crate::browsers::{self, Browser, Programs, NAMES, SAFARI};
+use crate::browsers::{self, Browser, Programs, BREENER, CHROME, NAMES, SAFARI};
 use crate::group::group;
 use crate::pixels::{differ, Picture};
 use crate::places::{self, Cause, Element, Off};
@@ -96,6 +96,38 @@ fn beside_both(own: &[Element], others: [&[Element]; 2]) -> (Vec<(Cause, f64)>, 
     let near = usize::from(places::sum(&off[1]).own < places::sum(&off[0]).own);
     let both = found[near].iter().filter_map(|c| Some((c.clone(), found[1 - near].iter().find(|o| o.element == c.element && o.kind == c.kind)?.should))).collect();
     (both, off)
+}
+
+/// One page beside another in each browser by itself, and what moved from the one to the other.
+pub fn pair(programs: &Programs, views: u32, a: &Page, b: &Page) -> Result<(), Failed> {
+    // Breener says nothing of how its boxes stand in each other, so it takes that from one of the others, which come first.
+    let mut told: Vec<Element> = Vec::new();
+    for which in [CHROME, SAFARI, BREENER] {
+        let name = NAMES[which];
+        let mut browser = browsers::start(which, programs)?;
+        let seen = see(browser.as_mut(), a, programs.size, views).and_then(|a| Ok([a, see(browser.as_mut(), b, programs.size, views)?]));
+        browser.quit();
+        let seen = seen?;
+        let [mut from, to] = [0, 1].map(|n: usize| places::read(&seen[n].places));
+        if which == BREENER {
+            let same = places::pairs(&from, &told);
+            for (e, n) in from.iter_mut().zip(same) {
+                if let Some(o) = n.map(|n| &told[n]) {
+                    (e.display, e.position, e.float) = (o.display.clone(), o.position.clone(), o.float.clone());
+                }
+            }
+        }
+        let pairs = places::pairs(&to, &from);
+        let all = places::sum(&places::off(&to, &from, &pairs));
+        let (points, _) = differ(&seen[0].picture, &seen[1].picture);
+        println!("{name}: {} of {} things moved, {} of them by themselves, and {points:.3} percent of the points differ", all.off, all.all, all.own);
+        for c in places::causes(&to, &from, &pairs) {
+            let path: Vec<String> = places::path(&to, c.element).iter().map(u32::to_string).collect();
+            println!("  element {}: {}, {} and not {}", path.join("/"), c.kind.name(), c.is, c.should);
+        }
+        told = from;
+    }
+    Ok(())
 }
 
 pub struct Looks<'a> {

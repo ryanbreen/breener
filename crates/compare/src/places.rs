@@ -157,7 +157,10 @@ pub fn off(a: &[Element], b: &[Element], pairs: &[Option<usize>]) -> Vec<Off> {
                 let size = (x[2] - y[2]).abs() > NEAR || (x[3] - y[3]).abs() > NEAR;
                 // Beside the box around it, and the last two before it.
                 let before = a[e.parent].kids.iter().take(e.at as usize).rev().filter_map(|k| moved[*k]).take(2);
-                let by: Vec<Moved> = moved[e.parent].into_iter().chain(before).collect();
+                let mut by: Vec<Moved> = moved[e.parent].into_iter().chain(before).collect();
+                if by.is_empty() {
+                    by.push([0.0; 4]);
+                }
                 let up = p.map_or("", |p| &*b[b[p].parent].display);
                 let beside = ["flex", "grid", "table"].iter().any(|d| up.contains(d)) || matches!(&*o.position, "absolute" | "fixed");
                 // What is in a box begins at its top. Only some boxes put it at their bottom.

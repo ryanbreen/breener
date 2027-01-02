@@ -47,6 +47,7 @@ const HELP: &str = "breener-compare [OPTIONS] [PAGE...]
   --last FILE      figures of an earlier run, to compare with
   --raw            put the places as each browser gave them beside the report
   --cold           empty the system's memory of files before some starts
+  --pair A,B       lay one page beside another in each browser, and say what moved: a proof of the measure
   --list           only say which pages there are";
 
 fn run() -> Result<(), Failed> {
@@ -54,6 +55,7 @@ fn run() -> Result<(), Failed> {
     let mut p = Programs { breener: PathBuf::new(), chrome: PathBuf::from("/Applications/Google Chrome.app"), scratch: PathBuf::new(), size: (1280, 800), cold: false, raw: None };
     let (mut saved, mut own, mut out, mut last): (Option<PathBuf>, PathBuf, PathBuf, Option<PathBuf>) = (None, PathBuf::from("crates/compare/pages"), PathBuf::from("."), None);
     let (mut parts, mut timed) = (String::new(), String::from("wiki-long,news,plain-hn,mdn"));
+    let mut pair = None;
     let (mut rounds, mut views, mut delay, mut commit, mut list) = (7usize, 4u32, 0u64, String::new(), false);
     let mut names = Vec::new();
     let mut all = std::env::args().skip(1);
@@ -79,6 +81,7 @@ fn run() -> Result<(), Failed> {
             "--last" => last = Some(value()?.into()),
             "--cold" => p.cold = true,
             "--raw" => p.raw = Some(PathBuf::new()),
+            "--pair" => pair = Some(value()?),
             "--list" => list = true,
             "--help" => return Ok(println!("{HELP}")),
             _ if a.starts_with("--") => return Err(format!("there is no {a}\n{HELP}").into()),
@@ -100,6 +103,11 @@ fn run() -> Result<(), Failed> {
     if list {
         chosen.iter().for_each(|p| println!("{}\t{}\t{}", p.name, p.url, p.was));
         return Ok(());
+    }
+    if let Some(two) = pair {
+        let find = |n: &str| server.pages.iter().find(|p| p.name == n).ok_or_else(|| format!("no page is named {n}"));
+        let (a, b) = two.split_once(',').ok_or("--pair A,B")?;
+        return looks::pair(&p, views, find(a)?, find(b)?);
     }
     if chosen.is_empty() {
         return Err("no page has such a name".into());

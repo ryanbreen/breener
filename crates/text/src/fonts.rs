@@ -64,6 +64,8 @@ struct Web {
     italic: bool,
     ranges: Vec<(u32, u32)>,
     number: u16,
+    /// Which rule of the page it came from.
+    rule: usize,
     /// What it is made from for each weight, and whether also for each size.
     axes: Option<(Vec<Table>, Vec<(u32, u16)>, bool)>,
 }
@@ -160,7 +162,7 @@ impl Fonts {
         self.metrics.borrow_mut().clear();
     }
     /// Take a font that the page brought.
-    pub fn add(&self, face: &FontFace, bytes: &[u8]) -> Option<()> {
+    pub fn add(&self, face: &FontFace, rule: usize, bytes: &[u8]) -> Option<()> {
         let mut tables = system::alone(bytes, 0, |t| system::kept(t) || matches!(t, b"fvar" | b"avar" | b"gvar" | b"GSUB"))?;
         if tables.iter().any(|t| &t.0 == b"CFF ") {
             tables = crate::cff::convert(tables)?;
@@ -184,7 +186,7 @@ impl Fonts {
         if let Some(f) = forms {
             self.forms.borrow_mut().insert(number, f);
         }
-        self.web.borrow_mut().push(Web { family: face.family.to_lowercase(), weight: face.weight, italic: face.italic, ranges: face.ranges.clone(), number, axes });
+        self.web.borrow_mut().push(Web { family: face.family.to_lowercase(), weight: face.weight, italic: face.italic, ranges: face.ranges.clone(), number, axes, rule });
         self.chains.borrow_mut().clear();
         self.near.borrow_mut().clear();
         Some(())
@@ -316,13 +318,22 @@ impl Fonts {
             for name in &key.0 {
                 let web = self.web.borrow();
                 let mut own: Vec<&Web> = web.iter().filter(|w| w.family == *name).collect();
-                // The nearest weight and slant first; each can hold other characters.
+                // The nearest weight and slant first, as CSS Fonts has it; each can hold other characters.
                 let off = |w: &Web| {
-                    let (low, high) = w.weight;
-                    let far = if spec.weight < low { low - spec.weight } else { spec.weight.saturating_sub(high) };
-                    (w.italic != spec.italic, far)
+                    let (low, high, want) = (w.weight.0, w.weight.1, spec.weight);
+                    let far = if want < low { low - want } else { want.saturating_sub(high) };
+                    // Thin letters become thinner first, and bold ones bolder. The usual ones first go up to 500.
+                    let second = match want {
+                        _ if far == 0 => 0,
+                        400..=500 if high < want => 1,
+                        400..=500 => if low > 500 { 2 } else { 0 },
+                        501.. => u8::from(high < want),
+                        _ => u8::from(low > want),
+                    };
+                    (w.italic != spec.italic, second, far)
                 };
-                own.sort_by_key(|w| off(w));
+                // Of two rules for the same letters the later one has the word.
+                own.sort_by_key(|w| (off(w), std::cmp::Reverse(w.rule)));
                 let best = own.first().map(|w| off(w));
                 for w in own.into_iter().filter(|w| Some(off(w)) == best) {
                     let face = Face { number: self.made(w.number, spec.axis.unwrap_or(spec.weight.clamp(w.weight.0, w.weight.1)), spec.size), bold: spec.weight >= 600 && w.weight.1 < 600, slant: spec.italic && !w.italic };
