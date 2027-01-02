@@ -334,11 +334,34 @@ fn made(number: usize, read: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>
             if let Some((_, up, down)) = LINES.iter().find(|l| l.0 == *name) {
                 lines(&mut tables, [Some(*up), Some(*down), Some(0.0)])?;
             }
+            if tables.iter().any(|t| &t.0 == b"MATH") {
+                tables = with_signs(tables)?;
+            }
             return crate::woff::build(tables);
         }
         first += all.len();
     }
     None
+}
+/// A font for formulas whose larger signs have characters of their own.
+fn with_signs(mut tables: Vec<crate::woff::Table>) -> Option<Vec<crate::woff::Table>> {
+    if tables.iter().any(|t| &t.0 == b"CFF ") {
+        tables = crate::cff::convert(tables)?;
+    }
+    let signs = of_tables(&tables)?.signs();
+    let mut all = letters(&tables, 0x20..0x3_0000)?;
+    all.extend(signs);
+    tables.iter_mut().filter(|t| &t.0 == b"cmap").for_each(|t| t.1 = crate::vary::cmap(&all));
+    Some(tables)
+}
+/// What a font says of formulas.
+pub(crate) fn formula(bytes: &[u8]) -> Option<crate::Formula> {
+    of_tables(&alone(bytes, 0, |t| matches!(t, b"MATH" | b"head" | b"maxp"))?)
+}
+fn of_tables(tables: &[crate::woff::Table]) -> Option<crate::Formula> {
+    let of = |name: &[u8; 4]| tables.iter().find(|t| &t.0 == name).map(|t| &t.1[..]);
+    let number = |b: &[u8], at: usize| Some(u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?));
+    crate::Formula::read(of(b"MATH")?, number(of(b"head")?, 18)?, number(of(b"maxp")?, 4)?)
 }
 /// Put how far lines go up and down, and how far they are apart, into a font, as parts of its size.
 pub(crate) fn lines(tables: &mut [([u8; 4], Vec<u8>)], parts: [Option<f32>; 3]) -> Option<()> {
@@ -354,7 +377,7 @@ pub(crate) fn lines(tables: &mut [([u8; 4], Vec<u8>)], parts: [Option<f32>; 3]) 
 }
 /// Whether anybody here reads a table of a font.
 pub(crate) fn kept(t: &[u8; 4]) -> bool {
-    matches!(t, b"head" | b"hhea" | b"maxp" | b"cmap" | b"hmtx" | b"loca" | b"glyf" | b"kern" | b"GPOS" | b"GDEF" | b"CFF ") || t == crate::vary::PLACE
+    matches!(t, b"head" | b"hhea" | b"maxp" | b"cmap" | b"hmtx" | b"loca" | b"glyf" | b"kern" | b"GPOS" | b"GDEF" | b"CFF " | b"MATH") || t == crate::vary::PLACE
 }
 pub(crate) fn alone(bytes: &[u8], which: u32, kept: impl Fn(&[u8; 4]) -> bool) -> Option<Vec<([u8; 4], Vec<u8>)>> {
     let word = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));

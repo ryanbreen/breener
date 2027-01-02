@@ -114,6 +114,7 @@ pub struct Fonts {
     fresh: RefCell<Vec<(u16, Vec<u8>)>>,
     /// The forms of letters that the fonts of the page offer.
     forms: RefCell<HashMap<u16, Rc<crate::Forms>>>,
+    formulas: RefCell<HashMap<u16, Rc<crate::Formula>>>,
     last: Cell<usize>,
     /// The bytes of the fonts of the page.
     held: Cell<usize>,
@@ -138,6 +139,7 @@ impl Fonts {
             origin: RefCell::default(),
             fresh: RefCell::default(),
             forms: RefCell::default(),
+            formulas: RefCell::default(),
             last: Cell::new(system::COUNT),
             held: Cell::new(0),
             chains: RefCell::default(),
@@ -347,6 +349,15 @@ impl Fonts {
         self.font(self.sized(face, size).number).is_some_and(|f| f.glyph_for(c as u32) != 0)
     }
 
+    /// What a font says of formulas, or what is usual.
+    pub fn formula(&self, face: Face) -> Rc<crate::Formula> {
+        if let Some(f) = self.formulas.borrow().get(&face.number) {
+            return f.clone();
+        }
+        let f = Rc::new((self.load)(face.number.into(), None).and_then(|b| system::formula(&b)).unwrap_or_default());
+        self.formulas.borrow_mut().insert(face.number, f.clone());
+        f
+    }
     /// Whether a font has a character.
     pub fn holds(&self, face: Face, c: char) -> bool {
         self.font(face.number).is_some_and(|f| f.glyph_for(c as u32) != 0)

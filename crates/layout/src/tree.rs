@@ -174,6 +174,17 @@ impl Filling {
 
 /// How much smaller the letters are that stand low or high.
 const SMALLER: f32 = 0.71;
+/// The same for the first step, and for both of the first two, as the usual font for formulas has them.
+const STEPS: [f32; 3] = [1.0, 0.7, 0.55];
+/// A size that is some steps smaller.
+fn smaller(scale: f32, steps: i32) -> f32 {
+    let here = STEPS.iter().position(|s| (s - scale).abs() < 0.001).map(|n| n as i32 + steps);
+    match here {
+        Some(n @ 0..=2) => STEPS[n as usize],
+        Some(n) if n > 2 => STEPS[2] * SMALLER.powi(n - 2),
+        _ => scale * SMALLER.powi(steps),
+    }
+}
 
 fn blank(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
@@ -489,7 +500,7 @@ impl<'a> Builder<'a> {
             self.formula.1 = d.eq_ignore_ascii_case("true");
         }
         if let Some((by, n)) = get("scriptlevel").and_then(|v| Some((v.trim().starts_with(['+', '-']), v.trim().parse::<i32>().ok()?.clamp(-10, 10)))) {
-            self.formula.0 = if by { self.formula.0 } else { 1.0 } * SMALLER.powi(n);
+            self.formula.0 = smaller(if by { self.formula.0 } else { 1.0 }, n);
         }
         let (scale, tall) = self.formula;
         let mut m = Math { part, scale, tall, text: Vec::new(), attrs: ATTRS.iter().filter_map(|a| Some((*a, get(a)?.into()))).collect() };
@@ -523,13 +534,13 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 let same = self.formula;
-                let smaller = (same.0 * SMALLER, false);
+                let less = (smaller(same.0, 1), false);
                 let yes = |name: &str| get(name).is_some_and(|v| v.eq_ignore_ascii_case("true"));
                 self.formula = match part {
-                    Part::Fraction => if same.1 { (same.0, false) } else { smaller },
-                    Part::Root if !is_row && count > 0 => (same.0 * SMALLER * SMALLER, false),
+                    Part::Fraction => if same.1 { (same.0, false) } else { less },
+                    Part::Root if !is_row && count > 0 => (smaller(same.0, 2), false),
                     Part::Limits(low, _) if count > 0 && yes(if low && count == 1 { "accentunder" } else { "accent" }) => (same.0, false),
-                    Part::Scripts(..) | Part::Limits(..) | Part::Many if count > 0 => smaller,
+                    Part::Scripts(..) | Part::Limits(..) | Part::Many if count > 0 => less,
                     _ => same,
                 };
                 self.depth += 1;
@@ -624,6 +635,9 @@ impl<'a> Builder<'a> {
     fn cell_of_formula(&mut self, inside: &mut Filling, n: NodeId, c: &Computed) {
         let doc = self.src.doc;
         let style = Rc::new(c.style.anonymous(Display::InlineMath));
+        // Its line is as high as the ink in it.
+        let own = &mut self.boxes[inside.id as usize];
+        own.style = Rc::new(Style { line_height: LineHeight::Px(0.0), ..(*own.style).clone() });
         let (scale, tall) = self.formula;
         let row = self.add(None, style, Kind::Math(Math { part: Part::Row, scale, tall, text: Vec::new(), attrs: Vec::new() }), inside.id);
         let mut children = Vec::new();

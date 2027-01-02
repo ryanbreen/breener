@@ -1,11 +1,12 @@
 //! Formulas (MathML Core). Each box of a formula is as tall as its ink, and its base is the line that letters stand
-//! on. The fonts at hand say nothing about formulas, so the distances here are parts of the font's size.
+//! on. How far things are apart, and the larger forms of signs, come from the font.
 
 use crate::operators::ENTRIES;
 use crate::tree::{BoxId, Child, Kind};
 use crate::{Frag, Layout, Out, Piece, Space, Text};
 use breener_css::style::Display;
-use breener_text::Spec;
+use breener_text::{At, Face, Formula, Spec};
+use std::rc::Rc;
 
 /// What a box of a formula does with those in it.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -65,9 +66,7 @@ struct Op {
     movable: bool,
 }
 
-/// The thickness of lines, the height of the line on which fractions stand, and the height of a small letter.
-const RULE: f32 = 0.05;
-const AXIS: f32 = 0.25;
+/// The height of a small letter.
 const SMALL: f32 = 0.45;
 /// The line of a fraction, or over a root.
 pub const LINE: char = '\u{2500}';
@@ -134,6 +133,30 @@ impl Layout<'_> {
     }
     fn kids(&self, id: BoxId) -> impl Iterator<Item = BoxId> + '_ {
         self.tree[id].children.iter().filter_map(|c| if let Child::Block(b) = c { Some(*b) } else { None })
+    }
+    /// The font of a formula, and what it says of formulas.
+    fn says(&self, id: BoxId) -> (Face, Rc<Formula>) {
+        let face = self.fonts.first(&Spec::of(self.style(id))).unwrap_or_default();
+        (face, self.fonts.formula(face))
+    }
+    /// A glyph of the font of a formula, as the sign of a character. The answer has how far it leans.
+    fn glyph(&self, id: BoxId, c: char, glyph: u16, size: f32) -> Option<(Frag, f32)> {
+        let (face, says) = self.says(id);
+        let font = self.fonts.font(face.number)?;
+        let g = font.glyph_metrics(glyph).ok()?;
+        let unit = size / f32::from(font.units_per_em().max(1));
+        let (up, down, w) = (f32::from(g.y_max) * unit, -f32::from(g.y_min) * unit, f32::from(g.advance) * unit);
+        let m = self.fonts.metrics(face, size);
+        let shown = String::from(Formula::sign(glyph));
+        let mut f = Frag::new(id, Piece::Text(Text { shown: shown.into(), says: Some(String::from(c).into()), face, size, spacing: 0.0, pinned: Vec::new(), blank: false, sign: false }));
+        (f.y, f.w, f.h, f.base) = (up - m.ascent, w, m.ascent + m.descent, Some(m.ascent));
+        Some((boxed(id, vec![f], w, up, down), says.lean(glyph).unwrap_or(0.0) * size))
+    }
+    /// The same of the smallest form of a character that is so high. None if the font has none.
+    fn taller(&self, id: BoxId, c: char, size: f32, least: f32) -> Option<(Frag, f32)> {
+        let (face, says) = self.says(id);
+        let plain = self.fonts.font(face.number)?.glyph_for(c as u32);
+        self.glyph(id, c, says.taller(plain, least / size.max(0.01))?, size)
     }
     /// The size of the letters.
     fn em(&self, id: BoxId) -> f32 {
@@ -249,11 +272,12 @@ impl Layout<'_> {
 
     /// A box and how far its ink leans over its right side. FORM is that of an operator.
     fn formula(&self, id: BoxId, want: Want, form: u16, out: &mut Out) -> (Frag, f32) {
-        let axis = AXIS * self.em(self.tree[id].parent);
+        let above = self.tree[id].parent;
+        let axis = || self.says(above).1.at(At::Axis) * self.em(above);
         let Some(m) = self.part(id) else {
             // A table stands with its middle on the line of fractions.
             let mut f = self.alone(id, &Space::shrink(100_000.0, None), out);
-            f.base = Some(f.h / 2.0 + axis);
+            f.base = Some(f.h / 2.0 + axis());
             return (f, 0.0);
         };
         if self.depth.get() > crate::DEEPEST {
@@ -418,17 +442,18 @@ impl Layout<'_> {
     /// An operator, as large as it is asked to be.
     fn sign(&self, id: BoxId, m: &Math, want: Want, form: u16) -> (Frag, f32) {
         let em = self.em(id);
-        let axis = AXIS * em;
+        let says = self.says(id).1;
+        let axis = says.at(At::Axis) * em;
         let op = self.op(id, form);
         let [c] = m.text[..] else { return self.token(id, m, em) };
         let (plain, mut lean) = self.token(id, m, em);
         let (up, down) = ends(&plain);
-        let thick = RULE * em;
+        let thick = says.at(At::Rule) * em;
         if let (Some(w), true, true) = (want.across, op.stretchy, WIDE.contains(c)) {
             let high = match c {
                 '^' | '\u{2c6}' | '\u{302}' | '\u{2c7}' | '\u{30c}' => 0.22,
                 '~' | '\u{2dc}' | '\u{303}' => 0.18,
-                '_' | '\u{af}' | '\u{2c9}' | '\u{2cd}' | '\u{304}' | '\u{305}' | '\u{332}' | '\u{203e}' => RULE,
+                '_' | '\u{af}' | '\u{2c9}' | '\u{2cd}' | '\u{304}' | '\u{305}' | '\u{332}' | '\u{203e}' => says.at(At::Rule),
                 '\u{23dc}'..='\u{23df}' | '\u{23b4}' | '\u{23b5}' => 0.3,
                 _ => 0.4,
             } * em;
@@ -437,6 +462,9 @@ impl Layout<'_> {
             return (self.grown(id, c, w.max(0.4 * em), high - low, low, thick), 0.0);
         }
         if op.large && m.tall {
+            if let Some((f, lean)) = self.taller(id, c, em, says.tall * em) {
+                return (raised(f, axis), lean);
+            }
             let target = if is_integral(c) { 2.2 } else { 1.4 } * em;
             let (f, own) = self.token(id, m, em * (target / (up + down).max(0.1 * em)).clamp(1.0, 3.0));
             lean = if is_integral(c) { f.h * 0.16 } else { own.min(0.0) };
@@ -444,7 +472,8 @@ impl Layout<'_> {
             return (raised(f, axis), lean);
         }
         if is_integral(c) {
-            return (raised(plain, axis), (up + down) * 0.16);
+            let lean = self.taller(id, c, em, 0.0).map_or((up + down) * 0.16, |v| v.1);
+            return (raised(plain, axis), lean);
         }
         if op.stretchy && TALL.contains(c) {
             let least = self.length(id, m.attr("minsize"), up + down);
@@ -455,8 +484,11 @@ impl Layout<'_> {
             }
             let t = a + b;
             let fits = t.max(least.unwrap_or(0.0)).min(self.length(id, m.attr("maxsize"), up + down).unwrap_or(f32::INFINITY).max(least.unwrap_or(0.0)));
-            if fits > (up + down) * 1.06 {
-                let middle = (a - b) / 2.0;
+            let middle = (a - b) / 2.0;
+            if fits > up + down {
+                if let Some((f, _)) = self.taller(id, c, em, fits) {
+                    return (raised(f, middle), 0.0);
+                }
                 let tall = fits / em;
                 let w = em * match c {
                     '(' | ')' => 0.3 + 0.06 * tall,
@@ -489,24 +521,26 @@ impl Layout<'_> {
         let kids: Vec<BoxId> = self.kids(id).take(2).collect();
         let [a, b] = kids[..] else { return self.row(id, Want::default(), out) };
         let (mut top, mut low) = (self.formula(a, Want::default(), 1, out).0, self.formula(b, Want::default(), 1, out).0);
-        let thick = self.length(id, m.attr("linethickness"), RULE * em).unwrap_or(RULE * em).max(0.0);
+        let says = self.says(id).1;
+        let at = |short: At, tall: At| says.at(if m.tall { tall } else { short }) * em;
+        let rule = says.at(At::Rule) * em;
+        let thick = self.length(id, m.attr("linethickness"), rule).unwrap_or(rule).max(0.0);
         let px = 1.0 / self.fonts.scale();
         let line = if thick > 0.0 { thick.max(px) } else { 0.0 };
-        let axis = AXIS * em;
+        let axis = says.at(At::Axis) * em;
         let w = top.w.max(low.w);
         let ((up1, down1), (up2, down2)) = (ends(&top), ends(&low));
-        let gap = if m.tall { 3.0 } else { 1.6 } * RULE * em;
         let (rise, fall) = if line > 0.0 {
-            let (r, f) = if m.tall { (0.676, 0.686) } else { (0.394, 0.345) };
-            ((r * em).max(axis + line / 2.0 + gap + down1), (f * em).max(line / 2.0 + gap + up2 - axis))
+            let (above, below) = (at(At::TopGap, At::TopGapTall), at(At::LowGap, At::LowGapTall));
+            (at(At::TopUp, At::TopUpTall).max(axis + line / 2.0 + above + down1), at(At::LowDown, At::LowDownTall).max(line / 2.0 + below + up2 - axis))
         } else {
-            let (r, f) = if m.tall { (0.676, 0.686) } else { (0.444, 0.345) };
-            let gap = if m.tall { 7.0 } else { 3.0 } * RULE * em;
-            let short = ((gap - (r * em - down1 - (up2 - f * em))) / 2.0).max(0.0);
-            (r * em + short, f * em + short)
+            let (r, f) = (at(At::StackTop, At::StackTopTall), at(At::StackBottom, At::StackBottomTall));
+            let short = ((at(At::StackGap, At::StackGapTall) - (r - down1 - (up2 - f))) / 2.0).max(0.0);
+            (r + short, f + short)
         };
         let up = (rise + up1).max(axis + line);
-        let side = 0.08 * em;
+        // The rendering section of MathML Core gives it this much room at its sides.
+        let side = 1.0;
         top.move_by(side + (w - top.w) / 2.0, up - rise - up1);
         low.move_by(side + (w - low.w) / 2.0, up + fall - up2);
         let mut children = vec![top, low];
@@ -523,30 +557,41 @@ impl Layout<'_> {
         let Some(&first) = kids.first() else { return (boxed(id, Vec::new(), 0.0, 0.0, 0.0), 0.0) };
         let mut inner = self.formula(first, Want::default(), 1, out).0;
         let (up, down) = ends(&inner);
-        let (up, down) = (up.max(SMALL * em), down.max(0.0));
-        let line = (RULE * em).max(1.0 / self.fonts.scale());
-        let gap = if self.part(id).is_some_and(|m| m.tall) { 0.17 } else { 0.1 } * em;
+        let says = self.says(id).1;
+        let tall = self.part(id).is_some_and(|m| m.tall);
+        let line = (says.at(At::RootRule) * em).max(1.0 / self.fonts.scale());
+        let gap = says.at(if tall { At::RootGapTall } else { At::RootGap }) * em;
+        let sign = self.taller(id, ROOT, em, up + down + gap + line);
         let top = up + gap + line;
-        let low = down + 0.06 * em;
-        let w = (0.62 + 0.04 * (top + low) / em).min(0.95) * em;
+        let (w, low) = match &sign {
+            Some((f, _)) => (f.w, (f.h - top).max(down)),
+            None => ((0.62 + 0.04 * (top + down) / em).min(0.95) * em, down),
+        };
         let index = kids.get(1).map(|k| self.formula(*k, Want::default(), 1, out).0);
         // The index stands above the hook.
-        let (mut before, mut high) = (0.0, top + line);
+        let (mut before, mut high) = (0.0, top + says.at(At::RootExtra) * em);
         let mut children = Vec::new();
         if let Some(mut f) = index {
-            before = (f.w - 0.42 * w).max(0.0);
-            let bottom = -low + 0.6 * (top + low);
+            let (first, last) = (says.at(At::BeforeDegree) * em, says.at(At::AfterDegree) * em);
+            before = (first.max(0.0) + f.w + last.max(-f.w)).max(0.0);
+            let bottom = -low + says.degree * (top + low);
             let (a, b) = ends(&f);
             high = high.max(bottom + a + b);
-            f.move_by(before + 0.42 * w - f.w, high - bottom - a - b);
+            f.move_by(first.max(0.0), high - bottom - a - b);
             children.push(f);
         }
-        let mut hook = Frag::new(id, Piece::Shape { what: ROOT, thick: line });
-        (hook.x, hook.y, hook.w, hook.h) = (before, high - top, w, top + low);
+        let mut hook = match sign {
+            Some((f, _)) => f,
+            None => Frag::new(id, Piece::Shape { what: ROOT, thick: line }),
+        };
+        (hook.x, hook.y, hook.w) = (before, high - top, w);
+        if matches!(hook.piece, Piece::Shape { .. }) {
+            hook.h = top + low;
+        }
         children.push(hook);
-        children.push(self.rule(id, before + w, high - top, inner.w + 0.05 * em, line));
+        children.push(self.rule(id, before + w, high - top, inner.w, line));
         inner.move_by(before + w, high - ends(&inner).0);
-        let whole = before + w + inner.w + 0.08 * em;
+        let whole = before + w + inner.w;
         children.push(inner);
         (boxed(id, children, whole, high, low), 0.0)
     }
@@ -555,24 +600,24 @@ impl Layout<'_> {
     fn shifts(&self, id: BoxId, base: &Frag, letter: bool, low: Option<(f32, f32)>, high: Option<(f32, f32)>) -> (f32, f32) {
         let em = self.em(id);
         let (up, down) = ends(base);
-        let small = em * 0.71;
-        let tall = self.part(id).is_some_and(|m| m.tall);
-        let (drop, rise) = if letter { (0.0, 0.0) } else { (down + 0.05 * small, up - 0.386 * small) };
-        let mut sub = drop.max(if high.is_some() { 0.24 } else { 0.16 } * em);
-        let mut sup = rise.max(if tall { 0.413 } else { 0.363 } * em);
-        if let Some((a, _)) = low.filter(|_| high.is_none()) {
-            sub = sub.max(a - 0.8 * SMALL * em);
+        let says = self.says(id).1;
+        let at = |what: At| says.at(what) * em;
+        // What is high stands on letters at the height that the font asks for, and on a larger box near its top.
+        let rise = if letter { 0.0 } else { up - at(At::SupDrop) };
+        let mut sub = at(At::SubDown).max(down + at(At::SubDrop));
+        let mut sup = at(At::SupUp).max(rise);
+        if let Some((a, _)) = low {
+            sub = sub.max(a - at(At::SubTopMost));
         }
         if let Some((_, b)) = high {
-            sup = sup.max(b + SMALL * em / 4.0);
+            sup = sup.max(b + at(At::SupBottomLeast));
         }
         if let (Some((a, _)), Some((_, b))) = (low, high) {
-            let gap = (sup - b) - (a - sub);
-            if gap < 4.0 * RULE * em {
-                sub += 4.0 * RULE * em - gap;
-                let more = (0.8 * SMALL * em - (sup - b)).max(0.0);
+            let short = at(At::SubSupGap) - ((sup - b) - (a - sub));
+            if short > 0.0 {
+                let more = (at(At::SupBottomMost) - (sup - b)).clamp(0.0, short);
                 sup += more;
-                sub -= more;
+                sub += short - more;
             }
         }
         (sub, sup)
@@ -600,12 +645,13 @@ impl Layout<'_> {
         // What is low moves in under a sign that leans, and what is high moves away from a letter that does.
         let (x1, x2) = if integral { (base.w - lean, base.w) } else { (base.w, base.w + lean) };
         let (up, down) = ends(&base);
+        let after = self.says(id).1.at(At::AfterScript) * em;
         let (up, down) = (high.as_ref().map_or(up, |h| up.max(sup + ends(h).0)), low.as_ref().map_or(down, |l| down.max(sub + ends(l).1)));
         let mut w = base.w;
         let mut children = Vec::new();
         let mut put = |mut f: Frag, x: f32, line: f32| {
             f.move_by(x, up + line - ends(&f).0);
-            w = w.max(x + f.w + 0.04 * em);
+            w = w.max(x + f.w + if line != 0.0 { after } else { 0.0 });
             children.push(f);
         };
         put(base, 0.0, 0.0);
@@ -644,7 +690,7 @@ impl Layout<'_> {
                     f.move_by(*x + if left { w - f.w } else { 0.0 }, up + if n == 0 { sub } else { -sup } - ends(&f).0);
                     children.push(f);
                 }
-                *x += w + 0.04 * em;
+                *x += w + self.says(id).1.at(At::AfterScript) * em;
             }
         };
         columns(before, &mut x, &mut children, true);
@@ -676,23 +722,43 @@ impl Layout<'_> {
         let w = [low.as_ref(), high.as_ref()].into_iter().flatten().map(|f| f.w).fold(base.w, f32::max);
         let near = |k: Option<BoxId>, name: &str| m.yes(name) == Some(true) || k.is_some_and(wide);
         let (mut top, mut bottom) = (up, down);
-        let lean = if self.is_letter(first) { lean } else { 0.0 };
+        let says = self.says(id).1;
+        let at = |what: At| says.at(what) * em;
+        let large = m.tall && self.core(first).is_some_and(|c| self.alone_op(c).large);
+        let lean = if self.is_letter(first) || large { lean } else { 0.0 };
         let mut children = Vec::new();
         if let Some(mut f) = high {
-            let gap = if near(others[1], "accent") { 0.09 } else { 0.16 } * em;
             let (a, b) = ends(&f);
-            // Ink right above ink. The base is at the height UP.
-            let line = up + gap + b;
-            top = top.max(line + a);
+            let drawn = f.children.iter().any(|c| matches!(c.piece, Piece::Shape { .. }));
+            let line = if drawn {
+                up + 0.09 * em + b
+            } else if near(others[1], "accent") {
+                // It stands over a small letter as the font has it, and as much higher as the base is.
+                up - up.min(at(At::AccentBase))
+            } else if large {
+                up + (at(At::UpperGap) + b).max(at(At::UpperRise))
+            } else if wide(first) {
+                up + (at(At::StretchGapAbove) + b).max(at(At::StretchTop) - up)
+            } else {
+                up + at(At::OverGap) + b
+            };
+            top = top.max(line + a + if large || drawn || near(others[1], "accent") { 0.0 } else { at(At::OverExtra) });
             f.move_by((w - f.w) / 2.0 + lean / 2.0, -line - a);
             children.push(f);
         }
         if let Some(mut f) = low {
-            let gap = if near(others[0], "accentunder") { 0.09 } else { 0.16 } * em;
             let (a, b) = ends(&f);
-            let line = down + gap + a;
-            bottom = bottom.max(line + b);
-            f.move_by((w - f.w) / 2.0, line - a);
+            let line = if large {
+                down + (at(At::LowerGap) + a).max(at(At::LowerDrop))
+            } else if wide(first) {
+                down + (at(At::StretchGapBelow) + a).max(at(At::StretchBottom) - down)
+            } else if near(others[0], "accentunder") {
+                down + a
+            } else {
+                down + at(At::UnderGap) + a
+            };
+            bottom = bottom.max(line + b + if large || near(others[0], "accentunder") { 0.0 } else { at(At::UnderExtra) });
+            f.move_by((w - f.w) / 2.0 - lean / 2.0, line - a);
             children.push(f);
         }
         let mut base = base;

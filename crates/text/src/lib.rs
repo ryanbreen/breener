@@ -5,6 +5,7 @@ pub mod arabic;
 pub mod bidi;
 pub mod breaks;
 mod forms;
+mod formula;
 mod cff;
 mod color;
 mod fonts;
@@ -16,6 +17,7 @@ mod vary;
 mod woff;
 
 pub use forms::Forms;
+pub use formula::{At, Formula};
 pub use fonts::{Face, COLOR, Fonts, Metrics, Pinned, Spec};
 pub use libfont::Font;
 pub use kerning::kerned;
