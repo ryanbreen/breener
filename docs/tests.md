@@ -35,7 +35,7 @@ passes when its picture is the same as that of its reference, pixel by pixel, or
 | Tables (`css/css-tables`) | 113 | 40 | 48 |
 | Text (`css/css-text`) | 1,088 | 382 | 116 |
 | Selectors (`css/selectors`) | 106 | 12 | 113 |
-| How HTML looks (`html/rendering`) | 218 | 71 | 78 |
+| How HTML looks (`html/rendering`) | 219 | 70 | 78 |
 | Forms (`html/semantics/forms`) | 27 | 26 | 107 |
 | Going and coming (`html/browsers`) | 1 | 0 | 3 |
 

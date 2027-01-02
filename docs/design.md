@@ -155,8 +155,8 @@ that a page did not style.
 
 ## Cookies
 
-They follow RFC 6265bis, in `breener-store::cookies`, and only the network's process has them. A page never learns of them, and the window
-knows how many there are and nothing more. Endings that many owners share are known from the [Public Suffix List](origin.md).
+They follow RFC 6265bis, in `breener-store::cookies`, and only the network's process has them. Neither a page nor the window ever
+sees one. Endings that many owners share are known from the [Public Suffix List](origin.md).
 
 **No cookie of a third party is kept or sent,** and there is no switch for it. A request is a third party's when its address is not of the
 site whose page asks. The standard leaves this to the browser (section 7.1). The reason is that such a cookie tells one
