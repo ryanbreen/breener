@@ -13,8 +13,10 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// How many bytes of pixels the window has of one page. What is farthest from the seen part goes first.
-const TOGETHER: usize = 192 << 20;
+/// How many bytes of pixels the window has of one page, and how many pictures. What is farthest from the seen part goes
+/// first. They are on the graphics device, of which Breenix gives a program 192 MB in 256 parts.
+pub const TOGETHER: usize = if cfg!(target_os = "breenix") { 80 << 20 } else { 192 << 20 };
+pub const MANY: usize = if cfg!(target_os = "breenix") { 120 } else { 2000 };
 /// No picture has more pixels than this, whatever its file says.
 const MOST: u64 = 1 << 27;
 
@@ -73,6 +75,8 @@ pub struct Pictures {
     pub seen: (f32, f32),
     /// Some that are near had no room, so others have to go as soon as the page is scrolled.
     pub tight: bool,
+    /// Nobody sees the page, so the window wants none.
+    hidden: bool,
 }
 
 impl Pictures {
@@ -120,6 +124,11 @@ impl Pictures {
         due.iter().for_each(|u| self.want(u));
     }
 
+    /// Whether somebody sees the page from now on. The window has no picture of it at that time.
+    pub fn show(&mut self, now: bool) {
+        self.hidden = !now;
+        self.slots.values_mut().for_each(|s| s.sent = false);
+    }
     /// Before the page is drawn again.
     pub fn start(&mut self) {
         self.later.clear();
@@ -127,6 +136,9 @@ impl Pictures {
     }
     /// Give the window what it needs now, and take back what is far away or gone.
     pub fn settle(&mut self, doc: &Document, fonts: &Fonts, mut send: impl FnMut(u32, Option<Image>)) {
+        if self.hidden {
+            return self.slots.retain(|_, s| s.used);
+        }
         let ((top, bottom), seen) = (self.near, self.seen);
         let high = bottom - top;
         let files = (&self.files, &self.styles);
@@ -150,7 +162,7 @@ impl Pictures {
         self.tight = false;
         let mut new = Vec::new();
         for (_, s) in all {
-            let bytes = s.size.0 as usize * s.size.1 as usize * 4;
+            let bytes = (s.size.0 as usize * s.size.1 as usize * 4).max(TOGETHER / MANY);
             match room.checked_sub(bytes) {
                 Some(rest) => {
                     room = rest;

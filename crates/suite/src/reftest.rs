@@ -3,6 +3,7 @@
 //! when what differs is inside what the test itself allows.
 
 use breener::draw::{draw, Brush, Tools};
+use breener::list::List;
 use breener_dom::{a, Document, Kind};
 use breener_page::scene::{Much, FromPage, Scene, ToPage, View};
 use breener_wire::Bytes;
@@ -149,14 +150,15 @@ impl Screen {
     fn show(&mut self, r: &Rendered) -> Vec<u8> {
         let mut brush = Brush::default();
         for (id, w, h, pixels) in &r.pictures {
-            brush.picture(*id, *w, *h, pixels.to_vec(), true);
+            brush.picture(*id, *w, *h, pixels.to_vec());
         }
         for (number, bytes) in &r.fonts {
             brush.own_font(*number, bytes.clone());
         }
         let area = Area::new(0, 0, SIZE.0 as i32, SIZE.1 as i32);
         let tools = &mut self.tools;
-        self.surface.batch(|fb| draw(fb, tools, &mut brush, &r.scene, area, 1.0, (0.0, 0.0), &HashMap::new(), &[]));
+        let list = List::of(r.scene.clone());
+        self.surface.batch(|fb| draw(fb, tools, &mut brush, &list, area, 1.0, (0.0, 0.0), &HashMap::new(), &[]));
         let mut pixels = vec![0; SIZE.0 * SIZE.1 * 4];
         if let Err(e) = self.surface.read(&mut pixels, SIZE.0 * 4) {
             panic!("reading back: {e}");

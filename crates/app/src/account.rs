@@ -12,7 +12,11 @@ pub struct Account(Arc<AtomicUsize>);
 impl Account {
     /// Count so many bytes until what comes back goes away. None if that is too much.
     pub fn take(&self, bytes: usize) -> Option<Hold> {
-        let more = |held: usize| held.checked_add(bytes).filter(|n| *n <= MOST);
+        self.take_up_to(MOST, bytes)
+    }
+    /// The same with another end.
+    pub fn take_up_to(&self, most: usize, bytes: usize) -> Option<Hold> {
+        let more = |held: usize| held.checked_add(bytes).filter(|n| *n <= most);
         self.0.fetch_update(Ordering::AcqRel, Ordering::Acquire, more).ok()?;
         Some(Hold(self.clone(), bytes))
     }

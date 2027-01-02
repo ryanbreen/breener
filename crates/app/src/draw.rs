@@ -3,21 +3,21 @@
 //! it shows what it has: no list takes the window longer than that.
 
 use crate::account::{Account, Hold};
+use crate::letters::{is_tight, Face, Key, Made, ALL_GLYPHS, LARGE};
+use crate::list::{List, Part};
 use crate::px::{around, between, is_empty, Px};
 pub use crate::px::meet;
-use crate::shelf::{Shelf, Tile, Wake, SIDE};
+use crate::shelf::{Picture, Shelf, Tile, Wake, SIDE};
 use crate::types;
 use breener_page::scene::{Color, Item, Layer, Rect, Scene, Text};
 use libfont::GlyphLayout;
-use libgfx::blit::{blit_over, blit_over_parts, Source};
+use libgfx::blit::{blit_over, blit_over_parts, Source, Texture};
 use libgfx::surface::{Rect as Area, Surface};
-use libgfx::ttf_font::{draw_runs, CachedFont, Font, TextRun};
-use std::collections::{HashMap, HashSet};
+use libgfx::ttf_font::{draw_runs, Font, TextRun};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 type Ink4 = libgfx::color::Color;
-/// A font by its number, and whether it leans by hand.
-type Key = (u16, bool);
 
 /// A font of a page. Its kerning was looked up where it came from, in the page's own process.
 pub fn read_font(bytes: &[u8]) -> Option<Font> {
@@ -37,16 +37,16 @@ pub struct Budget {
     steps: u64,
     /// Until when it waits for a shape, and until when it goes on with new letters.
     shapes: Instant,
-    letters: Instant,
+    pub letters: Instant,
     /// Whether it drew new letters already: each frame gets on.
-    any: bool,
+    pub any: bool,
     /// Something was left for the next frame.
-    late: bool,
+    pub late: bool,
     /// How many bytes of letters the device can still take.
-    glyphs: usize,
+    pub glyphs: usize,
 }
 impl Budget {
-    fn new(patient: bool) -> Self {
+    pub fn new(patient: bool) -> Self {
         let now = Instant::now();
         let far = Duration::from_secs(120);
         let (a, b) = if patient { (far, far) } else { (SOON, LETTERS) };
@@ -54,7 +54,7 @@ impl Budget {
     }
     /// Whether there are so many steps left, which are gone then. After the first thing that is too much, nothing more
     /// is drawn, as it would cover what is missing.
-    fn spend(&mut self, steps: u64) -> bool {
+    pub fn spend(&mut self, steps: u64) -> bool {
         let left = self.steps.checked_sub(steps);
         self.steps = left.unwrap_or(0);
         left.is_some()
@@ -67,116 +67,14 @@ impl Budget {
     }
 }
 
-/// A font as the graphics device has it, and which of its letters are there, by their sizes.
-struct Face {
-    font: CachedFont,
-    there: HashMap<i32, Box<[u64; 1024]>>,
-    /// Letters above the first 65,536, and letters that BreenGL refuses.
-    high: std::collections::HashSet<(i32, char)>,
-    bad: std::collections::HashSet<(i32, char)>,
-    /// A font that a page brought, whose letters can be as hard to draw as it likes.
-    strange: bool,
-}
-/// The letters of a font that the device has at once, in all their sizes, and their bytes.
-const GLYPHS: usize = 8192;
-const GLYPH_BYTES: usize = if cfg!(target_os = "breenix") { 32 << 20 } else { 160 << 20 };
-/// The bytes of the letters of all fonts.
-const ALL_GLYPHS: usize = 2 * GLYPH_BYTES;
-impl Face {
-    fn new(font: &Font, slant: bool, strange: bool) -> Self {
-        let font = CachedFont::new(if slant { font.slanted() } else { font.clone() }, GLYPHS);
-        Self { font, there: HashMap::new(), high: Default::default(), bad: Default::default(), strange }
-    }
-    fn note(&mut self, size: i32, c: char) {
-        match c as usize {
-            n @ 0..=0xffff => self.there.entry(size).or_insert_with(|| Box::new([0; 1024]))[n / 64] |= 1 << (n % 64),
-            _ => drop(self.high.insert((size, c))),
-        }
-    }
-    /// Make room for other letters, if there are many.
-    fn clean(&mut self) {
-        let s = self.font.cache_stats();
-        if s.entries > GLYPHS * 3 / 4 || s.bytes > GLYPH_BYTES / 2 || self.there.len() > 1000 {
-            self.font.clear();
-            self.there.clear();
-            self.high.clear();
-            self.bad.clear();
-        }
-    }
-    /// The letters of a text that the device does not have yet.
-    fn missing<'a>(&'a self, text: &'a str, size: i32) -> impl Iterator<Item = char> + 'a {
-        let there = self.there.get(&size);
-        text.chars().filter(move |c| match *c as usize {
-            n @ 0..=0xffff => there.is_none_or(|t| t[n / 64] >> (n % 64) & 1 == 0),
-            _ => !self.high.contains(&(size, *c)),
-        })
-    }
-    /// Draw the letters of these texts where the device keeps them, and leave out the texts for which there is no time.
-    /// All of one size go together, as the device takes long to begin and to end. They go in the order of the text:
-    /// where a letter is kept can change the last bit of its edge.
-    fn ready(&mut self, runs: &mut Vec<TextRun>, budget: &mut Budget) {
-        fn text<'s>(r: &TextRun<'s>) -> &'s str {
-            std::str::from_utf8(r.bytes).unwrap_or_default()
-        }
-        let (mut sizes, mut places) = (Vec::<(i32, f32, Vec<char>)>::new(), HashMap::new());
-        for r in runs.iter() {
-            let Ok(size) = Font::size26(r.size) else { continue };
-            let mut missing = self.missing(text(r), size).peekable();
-            if missing.peek().is_some() {
-                let at = *places.entry(size).or_insert_with(|| {
-                    sizes.push((size, r.size, Vec::new()));
-                    sizes.len() - 1
-                });
-                sizes[at].2.extend(missing);
-            }
-        }
-        for (size26, size, missing) in sizes {
-            self.prepare(missing, size, size26, budget);
-        }
-        runs.retain(|r| Font::size26(r.size).is_ok_and(|size| {
-            self.missing(text(r), size).next().is_none() && (self.bad.is_empty() || text(r).chars().filter(|c| self.bad.contains(&(size, *c))).all(|_| budget.spend(STEPS / 30)))
-        }));
-    }
-    fn prepare(&mut self, mut missing: Vec<char>, size: f32, size26: i32, budget: &mut Budget) {
-        let mut seen = HashSet::new();
-        missing.retain(|c| seen.insert(*c));
-        // Few at once if they are large, as the clock is read between them.
-        let few = (if self.strange { 4.0 } else { 64.0 } * (32.0 / size).powi(2).min(1.0)).ceil() as usize;
-        for some in missing.chunks(few.max(1)) {
-            let before = self.font.cache_stats();
-            if before.entries + some.len() > GLYPHS || before.bytes > GLYPH_BYTES || budget.glyphs == 0 {
-                return;
-            }
-            if budget.any && Instant::now() > budget.letters {
-                budget.late = true;
-                return;
-            }
-            budget.any = true;
-            let part: String = some.iter().collect();
-            let _ = self.font.prepare(&[part.as_bytes()], size, false);
-            let after = self.font.cache_stats();
-            budget.glyphs = budget.glyphs.saturating_sub(after.bytes.saturating_sub(before.bytes));
-            if (after.misses - before.misses) as usize > after.entries.saturating_sub(before.entries) {
-                // BreenGL tries them again each time, which costs as much each time.
-                for c in some {
-                    let was = self.font.cache_stats().misses;
-                    let _ = self.font.prepare(&[c.encode_utf8(&mut [0; 4]).as_bytes()], size, false);
-                    if self.font.cache_stats().misses > was {
-                        self.bad.insert((size26, *c));
-                    }
-                }
-            }
-            some.iter().for_each(|c| self.note(size26, *c));
-        }
-    }
-}
-
 /// What one page brought with it.
 #[derive(Default)]
 pub struct Brush {
     shelf: Shelf,
     fonts: HashMap<u16, (Font, Option<Hold>)>,
     faces: HashMap<Key, Face>,
+    /// Letters that other threads had drawn, for the next frame.
+    made: Vec<Made>,
     /// Where the last frame was: letters are thrown away only when another one comes.
     last: Option<(usize, (f32, f32))>,
     /// When the fonts of the system were made ready for what it shows.
@@ -198,14 +96,17 @@ impl Brush {
         self.faces.retain(|k, _| k.0 != number);
         self.fonts.insert(number, (font, hold));
     }
-    /// Keep a picture, and give it to the graphics device at once if the page is SHOWN and there is room.
-    pub fn picture(&mut self, id: u32, w: u32, h: u32, pixels: Vec<u8>, shown: bool) {
-        if let Some(image) = crate::shelf::pack(w, h, pixels) {
-            self.put_picture(id, image, None, shown);
+    pub fn picture(&mut self, id: u32, w: u32, h: u32, pixels: Vec<u8>) {
+        if let Some(t) = crate::shelf::pack(w, h, pixels).and_then(|i| Texture::from_decoded(i).ok()) {
+            self.put_picture(id, (t, Vec::new()));
         }
     }
-    pub fn put_picture(&mut self, id: u32, image: libimg::Decoded<'static>, hold: Option<Hold>, shown: bool) {
-        self.shelf.put(id, image, hold, shown);
+    pub fn put_picture(&mut self, id: u32, picture: Picture) {
+        self.shelf.put(id, picture);
+    }
+    /// Take letters that were drawn ahead.
+    pub fn letters(&mut self, made: Vec<Made>) {
+        self.made.extend(made);
     }
     pub fn has(&self, id: u32) -> bool {
         self.shelf.has(id)
@@ -220,6 +121,7 @@ impl Brush {
     pub fn rest(&mut self) {
         self.shelf.rest();
         self.faces.clear();
+        self.made.clear();
     }
 }
 
@@ -231,6 +133,8 @@ pub struct Tools {
     faces: HashMap<Key, Face>,
     shelf: Shelf,
     losses: u64,
+    /// Counts the frames.
+    frame: u64,
     /// Whether a frame waits for all that it needs, as a picture in a file has to. A window does not.
     pub patient: bool,
     /// Whether the last frame went without something that comes with the next one.
@@ -242,7 +146,7 @@ impl Default for Tools {
     fn default() -> Self {
         let mut shelf = Shelf::default();
         shelf.at_once = true;
-        Self { fonts: HashMap::new(), turn: 0, faces: HashMap::new(), shelf, losses: 0, patient: true, late: false, steps: 0 }
+        Self { fonts: HashMap::new(), turn: 0, faces: HashMap::new(), shelf, losses: 0, frame: 0, patient: true, late: false, steps: 0 }
     }
 }
 impl Tools {
@@ -276,17 +180,37 @@ impl Tools {
         }
         let turn = types::turn();
         if std::mem::replace(&mut self.turn, turn) != turn {
-            self.fonts.retain(|n, old| {
-                let same = match (&*old, types::drawn(*n)) {
-                    (Some(a), Some(b)) => std::ptr::eq::<libfont::Font>(&**a, &*b),
-                    (None, None) => true,
-                    _ => false,
-                };
-                if !same {
-                    self.faces.retain(|k, _| k.0 != *n);
+            for (n, old) in &mut self.fonts {
+                let new = types::drawn(*n);
+                match (&*old, &new) {
+                    (Some(a), Some(b)) if std::ptr::eq::<libfont::Font>(&**a, &**b) => continue,
+                    (_, Some(b)) => self.faces.iter_mut().filter(|f| f.0.0 == *n).for_each(|(k, f)| f.renew(b, k.1)),
+                    _ => self.faces.retain(|k, _| k.0 != *n),
                 }
-                same
-            });
+                *old = new;
+            }
+        }
+    }
+    /// Take the letters that were drawn ahead, and let those go that nobody needs.
+    fn stock(&mut self, brush: &mut Brush, moved: bool) {
+        self.frame += 1;
+        let frame = self.frame;
+        for (key, case) in std::mem::take(&mut brush.made) {
+            // A picture in a file shows the same whatever came first.
+            if self.patient {
+                continue;
+            }
+            if let Some(face) = self.face(brush, key) {
+                face.add(case, frame);
+            }
+        }
+        if moved {
+            let bytes = letters(brush, self);
+            brush.faces.values_mut().chain(self.faces.values_mut()).for_each(|f| f.clean(frame, is_tight(bytes)));
+            if letters(brush, self) > ALL_GLYPHS / 4 * 3 {
+                brush.faces.clear();
+                self.faces.clear();
+            }
         }
     }
 
@@ -307,15 +231,15 @@ impl Tools {
                 out.push(pen);
                 continue;
             }
-            let g = f.font().glyph_for(c as u32);
+            let g = f.glyph_for(c as u32);
             if let Some(b) = before {
                 // The letter itself comes nearer to the one before it.
-                pen += f.font().kern26(b, g, size) as f32 / 64.0;
+                pen += f.kern26(b, g, size) as f32 / 64.0;
                 if let Some(start) = out.last_mut() {
                     *start = pen;
                 }
             }
-            pen += f.font().advance26(g, size) as f32 / 64.0 + t.spacing * scale;
+            pen += f.advance26(g, size) as f32 / 64.0 + t.spacing * scale;
             before = Some(g);
             out.push(pen);
         }
@@ -352,14 +276,30 @@ fn whole(v: f32) -> i32 {
     Px::of(v).get()
 }
 
-/// Go through a list with the place of each thing in it. PORT is where the page is on the screen, and SCROLL how far
-/// it is scrolled.
-pub fn walk<'s>(scene: &'s Scene, port: Area, scale: f32, scroll: (f32, f32), scrollers: &HashMap<u32, (f32, f32)>, mut each: impl FnMut(usize, &'s Item, &Place)) {
+/// Go through a list with the place of each thing in it, as far as it can be seen. PORT is where the page is on the
+/// screen, and SCROLL how far it is scrolled.
+pub fn walk<'s>(list: &'s List, port: Area, scale: f32, scroll: (f32, f32), scrollers: &HashMap<u32, (f32, f32)>, each: impl FnMut(usize, &'s Item, &Place)) {
+    go(list, &list.parts, port, scale, scroll, scrollers, each);
+}
+/// The same for all of it.
+pub fn walk_all<'s>(scene: &'s Scene, port: Area, scale: f32, scroll: (f32, f32), scrollers: &HashMap<u32, (f32, f32)>, each: impl FnMut(usize, &'s Item, &Place)) {
+    go(scene, &[], port, scale, scroll, scrollers, each);
+}
+fn go<'s>(scene: &'s Scene, parts: &[Part], port: Area, scale: f32, scroll: (f32, f32), scrollers: &HashMap<u32, (f32, f32)>, mut each: impl FnMut(usize, &'s Item, &Place)) {
     let (left, top) = (Px::from(port.x), Px::from(port.y));
     let first = Place { scale, off: (left - Px::of(scroll.0 * scale), top - Px::of(scroll.1 * scale)), clip: port, view: port };
     let mut now = first;
     let mut stack = Vec::new();
-    for (n, item) in scene.items.iter().enumerate() {
+    let (mut n, mut parts) = (0, parts.iter().peekable());
+    while let Some(item) = scene.items.get(n) {
+        while parts.next_if(|p| (p.from as usize) < n).is_some() {}
+        if let Some(p) = parts.next_if(|p| p.from as usize == n) {
+            let at = |y: f32| f64::from(y) * f64::from(scale) + f64::from(now.off.1.get());
+            if at(p.bottom) < f64::from(now.clip.y) - 2.0 || at(p.top) > f64::from(now.clip.y) + f64::from(now.clip.h) + 2.0 {
+                n = p.to as usize;
+                continue;
+            }
+        }
         match item {
             Item::Begin { layer } => {
                 stack.push(now);
@@ -396,6 +336,7 @@ pub fn walk<'s>(scene: &'s Scene, port: Area, scale: f32, scroll: (f32, f32), sc
         if matches!(item, Item::Begin { layer: Layer::Scroll { .. } }) {
             each(n, item, &now);
         }
+        n += 1;
     }
 }
 
@@ -492,10 +433,10 @@ impl<'s> Texts<'s> {
             let at = all.partition_point(|w| w.0 < key);
             let mut runs: Vec<TextRun<'s>> = all.drain(at..).map(|w| w.1).collect();
             let Some(f) = tools.face(brush, key) else { continue };
-            let (known, own) = (f.font.cache_stats().entries as u64, f.font.font().clone());
+            let (known, own) = (f.many() as u64, f.font.clone());
             runs.retain_mut(|r| {
                 // The pen is at the top of the line for the one who draws, and a list has the base.
-                r.y = (Px::from(r.y) - Px::from((f.font.metrics(r.size).ascender + 0.5) as i32)).get();
+                r.y = (Px::from(r.y) - Px::from((own.metrics(r.size).ascender + 0.5) as i32)).get();
                 let n = r.bytes.len() as u64;
                 // Each letter is looked for among all, may meet each other one of its text, and has pixels.
                 // A text by itself takes as long as some thirty letters.
@@ -507,16 +448,15 @@ impl<'s> Texts<'s> {
             for r in &large {
                 draw_large(fb, &mut Shapes { shelf: &mut brush.shelf, budget }, &own, key.1, r);
             }
+            let frame = tools.frame;
             let Some(f) = tools.face(brush, key).filter(|_| !runs.is_empty()) else { continue };
-            f.ready(&mut runs, budget);
-            draw_runs(fb, &mut f.font, &runs);
+            for (case, runs) in f.sort(runs, |r| (std::str::from_utf8(r.bytes).unwrap_or_default(), r.size), frame, budget, STEPS / 30) {
+                draw_runs(fb, &mut case.font, &runs);
+            }
         }
     }
 }
 
-/// From this size on, letters are shapes. The device goes over each pixel of a letter once for each line that crosses
-/// its row, in many parts that the window waits for, so the largest would hold it for a second.
-const LARGE: f32 = 300.0;
 /// Draw a text of such letters, each of which is a shape of its own.
 fn draw_large(fb: &mut Surface, shapes: &mut Shapes, font: &Font, slant: bool, r: &TextRun) {
     let (Ok(size), Ok(text)) = (Font::size26(r.size), std::str::from_utf8(r.bytes)) else { return };
@@ -559,18 +499,13 @@ fn ink(c: Color) -> Ink4 {
 }
 
 /// Draw a page into its place on the screen.
-pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scene, port: Area, scale: f32, scroll: (f32, f32), scrollers: &HashMap<u32, (f32, f32)>, marks: &[Mark]) {
+pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &List, port: Area, scale: f32, scroll: (f32, f32), scrollers: &HashMap<u32, (f32, f32)>, marks: &[Mark]) {
     let mut budget = Budget::new(tools.patient);
     brush.shelf.begin();
     tools.renew(brush, scene);
     let now = (scene.items.as_ptr() as usize, scroll);
-    if brush.last.replace(now) != Some(now) {
-        brush.faces.values_mut().chain(tools.faces.values_mut()).for_each(Face::clean);
-        if letters(brush, tools) > ALL_GLYPHS / 4 * 3 {
-            brush.faces.clear();
-            tools.faces.clear();
-        }
-    }
+    let moved = brush.last.replace(now) != Some(now);
+    tools.stock(brush, moved);
     budget.glyphs = ALL_GLYPHS.saturating_sub(letters(brush, tools));
     fb.push_clip(port);
     fb.clear(ink(scene.canvas));
@@ -708,7 +643,7 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
                 let origin = (place.x(first[0]), place.y(first[1]));
                 let one = step.0 <= 0.0 && step.1 <= 0.0;
                 let Shapes { shelf, budget } = shapes;
-                if let Some(t) = shelf.picture(*id, &mut |bytes| budget.upload(bytes)) {
+                if let Some(t) = shelf.picture(*id) {
                     fb.push_clip(room);
                     if one {
                         blit_over(fb, t, origin.0, origin.1);
@@ -757,7 +692,7 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
 }
 /// The bytes of all letters that the device has.
 fn letters(brush: &Brush, tools: &Tools) -> usize {
-    brush.faces.values().chain(tools.faces.values()).map(|f| f.font.cache_stats().bytes).sum()
+    brush.faces.values().chain(tools.faces.values()).map(Face::bytes).sum()
 }
 /// How far a shadow goes beyond its box.
 fn soft(blur: f32, scale: f32) -> i32 {

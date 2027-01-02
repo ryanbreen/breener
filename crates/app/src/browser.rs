@@ -7,6 +7,7 @@
 use crate::account::Hold;
 use crate::child::{self, File, Heard, Inbox, News, Process};
 use crate::draw::Brush;
+use crate::list::List;
 use breener_net::{may, FromNet, Mode, Space, ToNet, Who, LONGEST};
 use breener_page::scene::{FromPage, Item, Scene, ToPage, View, Want};
 use breener_url::Url;
@@ -15,13 +16,14 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::io::PipeReader;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// What a browser is started with.
 #[derive(Clone, Default)]
 pub struct Options {
+    /// Somebody looks at a window: what the next frames need is made ready beside them.
+    pub window: bool,
     pub cache: Option<PathBuf>,
     pub save: Option<PathBuf>,
     pub saved: Option<PathBuf>,
@@ -82,10 +84,12 @@ struct Load {
     mode: Mode,
     /// Where to scroll as soon as the page is that long.
     wanted: Option<f32>,
+    /// Whether the page knows that it is seen.
+    shown: bool,
 }
 impl Load {
     fn empty() -> Self {
-        Self { number: 0, page: None, url: None, who: Who::Person, begun: false, space: Space::Public, asked: HashMap::new(), came: 0, mode: Mode::Usual, wanted: None }
+        Self { number: 0, page: None, url: None, who: Who::Person, begun: false, space: Space::Public, asked: HashMap::new(), came: 0, mode: Mode::Usual, wanted: None, shown: true }
     }
     /// For whom it asks.
     fn who(&self) -> Who {
@@ -94,6 +98,12 @@ impl Load {
     fn say(&self, m: ToPage) {
         if let Some(p) = &self.page {
             p.say(m);
+        }
+    }
+    /// Tell the page whether it is seen now, if that is new.
+    fn show(&mut self, now: bool) {
+        if std::mem::replace(&mut self.shown, now) != now {
+            self.say(ToPage::Shown { now });
         }
     }
 }
@@ -113,7 +123,7 @@ pub struct Tab {
     pub history: Vec<Entry>,
     pub at: usize,
     pub title: String,
-    pub scene: Rc<Scene>,
+    pub scene: Arc<List>,
     _scene: Option<Hold>,
     /// Whether nothing more of this page is on its way.
     pub done: bool,
@@ -267,9 +277,9 @@ impl Browser {
     pub fn tab_mut(&mut self) -> Option<&mut Tab> {
         self.tabs.get_mut(self.shown)
     }
-    fn blank(&self) -> Rc<Scene> {
+    fn blank(&self) -> Arc<List> {
         let canvas = if self.dark { [28, 28, 30, 255] } else { [255; 4] };
-        Rc::new(Scene { w: 0.0, h: 0.0, canvas, items: Vec::new(), links: Vec::new(), done: true, boxes: 0, nodes: 0 })
+        Arc::new(List::of(Scene { w: 0.0, h: 0.0, canvas, items: Vec::new(), links: Vec::new(), done: true, boxes: 0, nodes: 0 }))
     }
     /// Open a tab behind the one that is seen, at an address that somebody chose. Without one it is empty.
     pub fn open(&mut self, url: Option<Url>, show: bool) {
@@ -449,7 +459,12 @@ impl Browser {
         let mut brush = Brush::default();
         let failed = started.is_none();
         if let Some((number, page)) = started {
+            page.ahead().look(view.scale, 0.0, view.h, self.options.window && at == self.shown);
             page.say(ToPage::Open { url: url.to_string(), view });
+            load.shown = at == self.shown;
+            if !load.shown {
+                page.say(ToPage::Shown { now: false });
+            }
             let inbox = self.inbox.clone();
             brush = Brush::of(page.account().clone(), Arc::new(move || inbox.put(News::Ready(number))));
             (load.number, load.page) = (number, Some(page));
@@ -466,7 +481,7 @@ impl Browser {
     }
     /// The page that was on its way is the one that is seen from now on, with its address and its title. It has a
     /// SCENE, or shows nothing yet.
-    fn arrive(&mut self, at: usize, scene: Option<(Scene, Hold)>) {
+    fn arrive(&mut self, at: usize, scene: Option<(Arc<List>, Hold)>) {
         let Some(Coming { load, step, title, brush, times }) = self.tabs[at].next.take() else { return };
         self.leave(at);
         let blank = self.blank();
@@ -493,7 +508,7 @@ impl Browser {
         (tab.gone, tab.notice, tab.loading, tab.told, tab.scroll) = (false, None, true, 0.0, (0.0, 0.0));
         tab.scrollers.clear();
         (tab.scene, tab._scene) = match scene {
-            Some((s, h)) => (Rc::new(s), Some(h)),
+            Some((s, h)) => (s, Some(h)),
             None => (blank, None),
         };
         tab.done = tab.scene.done;
@@ -526,11 +541,33 @@ impl Browser {
     /// Only the page that is shown has anything on the graphics device.
     pub fn rest_others(&mut self) {
         let shown = self.shown;
+        for (n, t) in self.tabs.iter_mut().enumerate() {
+            let (scale, high, own) = (self.scale * t.zoom, self.size.1 / t.zoom, n == shown && self.options.window);
+            t.now.show(n == shown);
+            if let Some(next) = &mut t.next {
+                next.load.show(n == shown);
+            }
+            if let Some(p) = &t.now.page {
+                if p.ahead().look(scale, t.scroll.1, high, own) {
+                    p.letters();
+                }
+            }
+            if let Some(p) = t.next.as_ref().and_then(|n| n.load.page.as_ref()) {
+                p.ahead().look(scale, 0.0, high, own);
+            }
+        }
         self.tabs.iter_mut().enumerate().filter(|t| t.0 != shown).for_each(|t| t.1.brush.rest());
     }
     /// The graphics device was lost, and every picture that it had.
     pub fn again(&mut self) {
-        self.tabs.iter_mut().for_each(|t| t.brush.rest());
+        for t in &mut self.tabs {
+            t.brush.rest();
+            t.now.say(ToPage::Shown { now: t.now.shown });
+            if let Some(n) = &mut t.next {
+                n.brush.rest();
+                n.load.say(ToPage::Shown { now: n.load.shown });
+            }
+        }
     }
     fn tell_view(&self, at: usize) {
         let tab = &self.tabs[at];
@@ -566,6 +603,9 @@ impl Browser {
         let y = y.clamp(0.0, (tab.scene.h - room.1).max(0.0));
         let moved = y != tab.scroll.1;
         tab.scroll.1 = y;
+        if let Some(p) = tab.now.page.as_ref().filter(|p| moved && p.ahead().is_far(y)) {
+            p.letters();
+        }
         if (y - tab.told).abs() > room.1 / 4.0 {
             tab.told = y;
             tab.now.say(ToPage::Scroll { y });
@@ -641,6 +681,12 @@ impl Browser {
                 true
             }
             News::Ready(load) => self.tab().is_some_and(|t| t.now.number == load),
+            News::Letters(load, made) => {
+                if let Some((at, false)) = self.of_load(load).filter(|t| t.0 == self.shown) {
+                    self.tabs[at].brush.letters(made);
+                }
+                false
+            }
             News::Page(load, m, _door) => {
                 // The one that waits asks for fonts before it has a page.
                 let Some((at, next)) = self.of_load(load) else { return false };
@@ -711,10 +757,11 @@ impl Browser {
         };
         let m = match m {
             Heard::Say(m) => m,
-            Heard::Picture(id, image, hold) => {
-                match image {
-                    Some(i) => brush.put_picture(id, i, Some(hold), shown),
-                    None => brush.forget(id),
+            Heard::Picture(id, picture) => {
+                match picture {
+                    // A tab behind has none, and gets them when it is seen.
+                    Some(p) if at == self.shown => brush.put_picture(id, p),
+                    _ => brush.forget(id),
                 }
                 return shown;
             }
@@ -724,9 +771,10 @@ impl Browser {
                 }
                 return shown;
             }
-            Heard::Scene(scene, types, hold) => {
+            Heard::Scene(scene, types, letters, hold) => {
                 brush.types = types;
-                return self.hear_scene(at, next, *scene, hold);
+                brush.letters(letters);
+                return self.hear_scene(at, next, scene, hold);
             }
         };
         match m {
@@ -773,12 +821,17 @@ impl Browser {
             FromPage::Scene { .. } | FromPage::Picture { .. } | FromPage::OwnFont { .. } | FromPage::Font { .. } => false,
         }
     }
-    fn hear_scene(&mut self, at: usize, next: bool, scene: Scene, hold: Hold) -> bool {
+    fn hear_scene(&mut self, at: usize, next: bool, scene: Arc<List>, hold: Hold) -> bool {
         if next {
             self.arrive(at, Some((scene, hold)));
         } else {
             let tab = &mut self.tabs[at];
-            (tab.scene, tab._scene) = (Rc::new(scene), Some(hold));
+            let old = std::mem::replace(&mut tab.scene, scene);
+            tab._scene = Some(hold);
+            // A long one takes long to take apart.
+            if old.items.len() > 10_000 {
+                std::thread::spawn(move || drop(old));
+            }
             tab.turn += 1;
         }
         let tab = &mut self.tabs[at];

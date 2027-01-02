@@ -117,6 +117,9 @@ wire! {
         Press { what: u32 } = 9,
         /// Say where each element stands.
         Places = 10,
+        /// Whether somebody sees the page now. One that is not seen sends no pictures. The window has none of them when
+        /// this comes.
+        Shown { now: bool } = 11,
     }
 }
 wire! {

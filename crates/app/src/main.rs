@@ -67,6 +67,7 @@ fn main() {
     }
     if job.top.is_some() || job.middle.is_some() || job.measure {
         job.url = addresses.pop().unwrap_or_default();
+        options.window = job.top.is_none() && job.middle.is_none();
         if let Err(e) = picture::run(&job, options) {
             eprintln!("breener: {e}");
             std::process::exit(1);
@@ -76,6 +77,7 @@ fn main() {
     if options.cache.is_none() {
         options.cache = cache();
     }
+    options.window = script.is_none();
     let done = match script {
         Some(path) => script::run(&path, options, &addresses),
         None if remote => window::run_remote(options, &addresses, job.size),

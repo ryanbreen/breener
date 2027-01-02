@@ -13,10 +13,14 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
-/// How many things of a page may be on the graphics device at once, and how many bytes of them. Breenix gives a program
+/// How many shapes of a page may be on the graphics device at once, and how many bytes of them. Breenix gives a program
 /// 256 things there and 192 MB, and letters need their part of it.
-const THINGS: usize = if cfg!(target_os = "breenix") { 160 } else { 1000 };
-const BYTES: usize = if cfg!(target_os = "breenix") { 80 << 20 } else { 240 << 20 };
+const THINGS: usize = if cfg!(target_os = "breenix") { 60 } else { 1000 };
+const BYTES: usize = if cfg!(target_os = "breenix") { 24 << 20 } else { 160 << 20 };
+/// The same for its pictures, which are nowhere else. A page sends no more than that by itself.
+pub const PICTURES: usize = breener_page::TOGETHER;
+/// What a small one counts for, so that there are not too many.
+pub const LEAST: usize = PICTURES / breener_page::MANY;
 /// How many shapes a page may have that are ready to be drawn, and their bytes.
 const SHAPES: usize = 2000;
 const SHAPE_BYTES: usize = 160 << 20;
@@ -235,11 +239,12 @@ impl Drop for Worker {
 }
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// A number of a picture of the page, or of a shape above all of those.
-const SHAPE: u64 = 1 << 32;
+/// A picture on the device, and what it counts for.
+pub type Picture = (Texture, Vec<Hold>);
 
 #[derive(Default)]
 pub struct Shelf {
+    pictures: HashMap<u32, Picture>,
     things: HashMap<u64, Thing>,
     /// What is on the device, the one that was not drawn for the longest time first.
     order: BTreeMap<u64, u64>,
@@ -284,17 +289,11 @@ impl Shelf {
         })
     }
 
-    pub fn put(&mut self, id: u32, image: Decoded<'static>, hold: Option<Hold>, soon: bool) {
-        let id = u64::from(id);
-        self.remove(id);
-        let bytes = image.pixels().len();
-        self.things.insert(id, Thing { image: Some(image), bytes, texture: None, refused: false, used: 0, frame: 0, _hold: hold });
-        if soon && self.order.len() <= THINGS / 2 && self.bytes + bytes <= BYTES / 2 {
-            self.ready(id, &mut |_| true);
-        }
+    pub fn put(&mut self, id: u32, picture: Picture) {
+        self.pictures.insert(id, picture);
     }
     pub fn forget(&mut self, id: u32) {
-        self.remove(id.into());
+        self.pictures.remove(&id);
     }
     fn remove(&mut self, id: u64) {
         self.unload(id);
@@ -308,10 +307,11 @@ impl Shelf {
         }
     }
     pub fn has(&self, id: u32) -> bool {
-        self.things.contains_key(&id.into())
+        self.pictures.contains_key(&id)
     }
-    /// Leave the graphics device, or start anew after it was lost.
+    /// Leave the graphics device, or start anew after it was lost. The page sends its pictures again when it is asked.
     pub fn rest(&mut self) {
+        self.pictures.clear();
         for t in self.things.values_mut() {
             (t.texture, t.refused) = (None, false);
         }
@@ -319,7 +319,7 @@ impl Shelf {
         self.bytes = 0;
     }
 
-    /// A picture on the device. Those that were not drawn for the longest time go when there is no room for it. MAY says
+    /// A shape on the device. Those that were not drawn for the longest time go when there is no room for it. MAY says
     /// whether so many bytes can still go there in this frame.
     fn ready(&mut self, id: u64, may: &mut dyn FnMut(usize) -> bool) -> Option<&Texture> {
         self.clock += 1;
@@ -348,8 +348,8 @@ impl Shelf {
         self.order.insert(self.clock, id);
         t.texture.as_ref()
     }
-    pub fn picture(&mut self, id: u32, may: &mut dyn FnMut(usize) -> bool) -> Option<&Texture> {
-        self.ready(id.into(), may)
+    pub fn picture(&self, id: u32) -> Option<&Texture> {
+        self.pictures.get(&id).map(|p| &p.0)
     }
 
     /// A shape on the device. None if it is not ready by UNTIL, or if there is no room for it beside all others of this
@@ -390,7 +390,7 @@ impl Shelf {
             None => None,
         };
         self.last += 1;
-        let id = SHAPE + self.last;
+        let id = self.last;
         let mut image = None;
         // A small one is made here in less time than it takes to wake somebody else, as long as there is time.
         if self.at_once || tile.steps() <= SMALL && Instant::now() < until {

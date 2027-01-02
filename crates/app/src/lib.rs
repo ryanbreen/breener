@@ -6,6 +6,8 @@ pub mod browser;
 pub mod child;
 pub mod draw;
 mod icons;
+pub mod letters;
+pub mod list;
 mod px;
 mod shelf;
 pub mod picture;

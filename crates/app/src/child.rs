@@ -4,12 +4,14 @@
 //! made ready by the thread that reads it, and is counted in the page's account before it is there.
 
 use crate::account::{Account, Gate, Hold, Ticket, MOST};
+use crate::letters::{Ahead, Made};
+use crate::list::List;
 use crate::{draw, shelf, types};
 use breener_net::{FromNet, ToNet};
-use breener_page::scene::{FromPage, Scene, ToPage};
+use breener_page::scene::{FromPage, ToPage};
 use breener_wire::{body, length, receive, send, Bytes, Wire};
 use libgfx::ttf_font::Font;
-use libimg::Decoded;
+use libgfx::blit::Texture;
 use std::collections::VecDeque;
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::path::PathBuf;
@@ -22,9 +24,9 @@ use std::time::{Duration, Instant};
 /// What a page said, ready for the window.
 pub enum Heard {
     Say(FromPage),
-    /// With the fonts of the system ready for it, and when they were.
-    Scene(Box<Scene>, u64, Hold),
-    Picture(u32, Option<Decoded<'static>>, Hold),
+    /// With the fonts of the system ready for it, when they were, and the letters that are seen.
+    Scene(Arc<List>, u64, Vec<Made>, Hold),
+    Picture(u32, Option<shelf::Picture>),
     Font(u16, Option<Font>, Hold),
 }
 /// A part of a file of this computer.
@@ -45,6 +47,8 @@ pub enum News {
     File(u64, u32, File),
     /// Something is ready that the last frame of a page went without.
     Ready(u64),
+    /// Letters of a page that were drawn ahead.
+    Letters(u64, Vec<Made>),
     /// A line from the program that started this one.
     Told(String),
 }
@@ -95,6 +99,7 @@ struct Way<T> {
     account: Account,
     inbox: Inbox,
     number: u64,
+    ahead: Arc<Ahead>,
 }
 impl<T> Process<T> {
     pub fn pid(&self) -> u32 {
@@ -103,6 +108,17 @@ impl<T> Process<T> {
     pub fn account(&self) -> &Account {
         &self.way.account
     }
+    pub fn ahead(&self) -> &Arc<Ahead> {
+        &self.way.ahead
+    }
+    /// Have the letters drawn that are near to what is seen now.
+    pub fn letters(&self) {
+        letters(&self.way.ahead, self.way.number, &self.way.inbox);
+    }
+}
+fn letters(ahead: &Arc<Ahead>, number: u64, inbox: &Inbox) {
+    let inbox = inbox.clone();
+    ahead.rest(move |made| inbox.put(News::Letters(number, made)));
 }
 impl Process<ToNet> {
     pub fn say(&self, m: ToNet) {
@@ -182,13 +198,14 @@ pub fn talk(number: u64, inbox: &Inbox, child: Option<Child>, to: impl Write + S
     let (tell, told) = channel();
     std::thread::spawn(move || write(told, to));
     let (account, own) = (Account::default(), inbox.clone());
-    let way = Arc::new(Way { to: tell, account: account.clone(), inbox: inbox.clone(), number });
+    let ahead = Arc::new(Ahead::default());
+    let way = Arc::new(Way { to: tell, account: account.clone(), inbox: inbox.clone(), number, ahead: ahead.clone() });
     // The way ends with the process, and not with whoever listens to it.
     let back = Arc::downgrade(&way);
     std::thread::spawn(move || {
-        let door = Gate::new(AT_THE_DOOR);
+        let (door, device) = (Gate::new(AT_THE_DOOR), Account::default());
         let why = loop {
-            match hear(&mut from, &account) {
+            match hear(&mut from, &account, &device, &ahead) {
                 // The page waits for this, and the window need not know.
                 Ok(Some(Heard::Say(FromPage::Font { number, much }))) => {
                     let bytes = types::answer(number, &much).map(Bytes);
@@ -198,7 +215,11 @@ pub fn talk(number: u64, inbox: &Inbox, child: Option<Child>, to: impl Write + S
                 }
                 Ok(Some(m)) => {
                     let ticket = door.enter(1);
+                    let list = matches!(m, Heard::Scene(..));
                     own.put(News::Page(number, m, ticket));
+                    if list {
+                        letters(&ahead, number, &own);
+                    }
                 }
                 Ok(None) => break None,
                 Err(why) => break Some(why),
@@ -212,24 +233,24 @@ pub fn talk(number: u64, inbox: &Inbox, child: Option<Child>, to: impl Write + S
 const AT_THE_DOOR: usize = 64;
 
 /// Count so much. What the page took back just now goes as soon as the window hears of it, so this waits a moment.
-fn room_for(account: &Account, bytes: usize) -> Result<Hold, &'static str> {
+fn room_for(account: &Account, most: usize, bytes: usize) -> Result<Hold, &'static str> {
     let start = Instant::now();
     loop {
-        match account.take(bytes) {
+        match account.take_up_to(most, bytes) {
             Some(hold) => return Ok(hold),
-            None if start.elapsed() > Duration::from_secs(2) || bytes > MOST => return Err(TOO_MUCH),
+            None if start.elapsed() > Duration::from_secs(2) || bytes > most => return Err(TOO_MUCH),
             None => std::thread::sleep(Duration::from_millis(5)),
         }
     }
 }
 /// The next message of a page, made ready. None at the end of the talk, and the reason if the window ends it.
-fn hear(from: &mut impl Read, account: &Account) -> Result<Option<Heard>, &'static str> {
+fn hear(from: &mut impl Read, account: &Account, device: &Account, ahead: &Ahead) -> Result<Option<Heard>, &'static str> {
     let Ok(n) = length(from) else { return Ok(None) };
     let Some(n) = n else { return Ok(None) };
     // The bytes as they came, and what is made of them.
-    let raw = room_for(account, n)?;
+    let raw = room_for(account, MOST, n)?;
     // What is made of them is about as long.
-    drop(room_for(account, n)?);
+    drop(room_for(account, MOST, n)?);
     let room = account.free();
     let (m, size) = match body::<FromPage>(from, n, room) {
         Ok(m) => m,
@@ -237,20 +258,32 @@ fn hear(from: &mut impl Read, account: &Account) -> Result<Option<Heard>, &'stat
         Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(NO_SENSE),
         Err(_) => return Ok(None),
     };
-    let mut hold = room_for(account, size)?;
+    let mut hold = room_for(account, MOST, size)?;
     drop(raw);
     Ok(Some(match m {
         FromPage::Picture { id, w, h, pixels, .. } => {
             let size = pixels.0.len();
-            let _meanwhile = room_for(account, 2 * size)?;
-            let image = shelf::pack(w, h, pixels.0);
-            hold.shrink(if image.is_some() { size } else { 0 });
-            Heard::Picture(id, image, hold)
+            let _meanwhile = room_for(account, MOST, 2 * size)?;
+            let there = room_for(device, shelf::PICTURES, size.max(shelf::LEAST));
+            let texture = there.ok().and_then(|there| {
+                let own = Texture::from_decoded(shelf::pack(w, h, pixels.0)?).ok()?;
+                hold.shrink(size);
+                Some((own, vec![there, hold]))
+            });
+            Heard::Picture(id, texture)
         }
-        FromPage::OwnFont { number, bytes } => Heard::Font(number, draw::read_font(&bytes.0), hold),
+        FromPage::OwnFont { number, bytes } => {
+            let font = draw::read_font(&bytes.0);
+            if let Some(f) = &font {
+                ahead.font(number, f);
+            }
+            Heard::Font(number, font, hold)
+        }
         FromPage::Scene { scene } => {
             let ready = types::prepare(&scene);
-            Heard::Scene(Box::new(scene), ready, hold)
+            let list = Arc::new(List::of(scene));
+            let letters = ahead.first(&list);
+            Heard::Scene(list, ready, letters, hold)
         }
         FromPage::Title { text } => Heard::Say(FromPage::Title { text: text.chars().take(1000).collect() }),
         other => Heard::Say(other),
@@ -269,7 +302,7 @@ pub fn net(arguments: &[String], inbox: &Inbox) -> io::Result<Process<ToNet>> {
         }
         own.put(News::NetGone);
     });
-    Ok(Process { child: Some(child), way: Arc::new(Way { to: tell, account: Account::default(), inbox: inbox.clone(), number: 0 }) })
+    Ok(Process { child: Some(child), way: Arc::new(Way { to: tell, account: Account::default(), inbox: inbox.clone(), number: 0, ahead: Arc::default() }) })
 }
 
 /// How much of a file of this computer is on its way to a page at once, and how long one may be.

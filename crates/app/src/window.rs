@@ -3,10 +3,11 @@
 use crate::browser::{Browser, Options};
 use crate::draw::{self, Mark, Place, Tools};
 use crate::icons;
+use crate::list::List;
 use crate::picture;
 use crate::remote::{self, Remote};
 use crate::words::Words;
-use breener_page::scene::{Item, Layer, Scene};
+use breener_page::scene::{Item, Layer};
 use breener_url::Url;
 use breengel::app::{self, App, Ui, UiEvent};
 use breengel::tree::{Flag, Node, Role, Tree};
@@ -29,6 +30,7 @@ use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The window's size at first, in logical units.
 pub const SIZE: (i32, i32) = (1180, 820);
@@ -412,11 +414,16 @@ impl Window {
 
     // ---- The page under the pointer ----
 
-    fn walk<'s>(&self, scene: &'s Scene, each: impl FnMut(usize, &'s Item, &Place)) {
+    /// What can be seen of the list.
+    fn walk<'s>(&self, scene: &'s List, each: impl FnMut(usize, &'s Item, &Place)) {
         let Some(t) = self.b.tab() else { return };
         draw::walk(scene, self.port(), self.page_scale(), t.scroll, &t.scrollers, each);
     }
-    fn scene(&self) -> Option<Rc<Scene>> {
+    fn walk_all<'s>(&self, scene: &'s List, each: impl FnMut(usize, &'s Item, &Place)) {
+        let Some(t) = self.b.tab() else { return };
+        draw::walk_all(scene, self.port(), self.page_scale(), t.scroll, &t.scrollers, each);
+    }
+    fn scene(&self) -> Option<Arc<List>> {
         self.b.tab().map(|t| t.scene.clone())
     }
     fn hit(&self, x: i32, y: i32) -> Hit {
@@ -572,7 +579,7 @@ impl Window {
         let Some(scene) = self.scene() else { return };
         let mut y = None;
         // Where it is seen now: what sticks to the window is not where the page has it.
-        self.walk(&scene, |n, item, place| {
+        self.walk_all(&scene, |n, item, place| {
             if let Item::Text { text } = item {
                 if n == at {
                     y = Some(place.y(text.y));
@@ -592,7 +599,7 @@ impl Window {
         let next = match self.stop {
             None => {
                 let (port, mut first) = (self.port(), None);
-                self.walk(&scene, |n, item, place| {
+                self.walk_all(&scene, |n, item, place| {
                     if let Some((at, _)) = stop_of(item) {
                         let a = place.area(at);
                         let seen = a.y >= port.y && a.y < port.y + port.h && draw::meet(a, place.clip).w > 0;
@@ -616,7 +623,7 @@ impl Window {
             return self.set_focus(Focus::Address);
         };
         let mut y = None;
-        self.walk(&scene, |n, item, place| if let (Some((at, _)), true) = (stop_of(item), n == next) { y = Some(place.y(at[1])) });
+        self.walk_all(&scene, |n, item, place| if let (Some((at, _)), true) = (stop_of(item), n == next) { y = Some(place.y(at[1])) });
         self.bring(y);
         self.hover = self.link(&Hit { link: to(next).and_then(|t| t.ok()).map(|t| t as usize), ..Hit::default() });
     }
@@ -633,7 +640,7 @@ impl Window {
         let (Some(stop), Some(scene)) = (self.stop, self.scene()) else { return Vec::new() };
         let Some((_, own)) = scene.items.get(stop).and_then(stop_of) else { return Vec::new() };
         let (mut out, mut ended) = (Vec::new(), false);
-        self.walk(&scene, |n, item, place| if let Some((at, to)) = stop_of(item) {
+        self.walk_all(&scene, |n, item, place| if let Some((at, to)) = stop_of(item) {
             ended |= n > stop && to != own;
             if n >= stop && !ended {
                 let a = place.area(at);

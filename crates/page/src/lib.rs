@@ -26,6 +26,7 @@ use breener_layout::{build, Frag, Layout, Source, Tree};
 use breener_text::{unpack, Ask, Fonts};
 use breener_url::Url;
 use gallery::Pictures;
+pub use gallery::{MANY, TOGETHER};
 use paint::Gallery;
 use scene::{FromPage, Scene, ToPage, View, Want};
 use std::cell::RefCell;
@@ -345,6 +346,10 @@ impl Page {
             ToPage::Anchor { name } => {
                 self.anchor = Some(name);
                 self.go_to_anchor();
+            }
+            ToPage::Shown { now } => {
+                self.pictures.show(now);
+                self.turned |= now;
             }
         }
     }
