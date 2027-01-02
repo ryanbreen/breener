@@ -1,0 +1,18 @@
+[package]
+name = "breener-layout"
+description = "The boxes of a page and where each of them stands"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+breener-css = { path = "../css" }
+breener-dom = { path = "../dom" }
+breener-text = { path = "../text" }
+
+[dev-dependencies]
+breener-html = { path = "../html" }

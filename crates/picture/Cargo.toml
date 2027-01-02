@@ -1,0 +1,19 @@
+[package]
+name = "breener-picture"
+description = "PNG, JPEG, GIF, and WebP pictures, and drawings in SVG"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+breener-css = { path = "../css" }
+breener-dom = { path = "../dom" }
+breener-html = { path = "../html" }
+breener-text = { path = "../text" }
+bu-crc = { path = "../../deps/userland/crates/bu-crc" }
+bu-flate = { path = "../../deps/userland/crates/bu-flate" }
+bu-sys = { path = "../../deps/userland/crates/bu-sys" }

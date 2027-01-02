@@ -1,0 +1,25 @@
+[package]
+name = "breener-suite"
+description = "Breener against the tests of others, and against damage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+breener-dom = { path = "../dom" }
+breener-html = { path = "../html" }
+breener = { path = "../app" }
+breener-net = { path = "../net" }
+breener-page = { path = "../page" }
+breener-picture = { path = "../picture" }
+breener-css = { path = "../css" }
+breener-url = { path = "../url" }
+breener-wire = { path = "../wire" }
+libgfx = { path = "../../deps/libs/libgfx" }
+libimg = { path = "../../deps/libs/libimg" }
+libimg-encode = { path = "../../deps/libs/libimg-encode" }
+libjson = { path = "../../deps/libs/libjson" }
