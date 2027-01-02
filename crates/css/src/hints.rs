@@ -246,6 +246,11 @@ pub(crate) fn hints(doc: &Document, id: NodeId, e: &Element, page: &Page, resolv
             put(Prop::FieldWidth, vec![Token::Dim(count(a::COLS, 20) * 0.61 + 0.4, "em".into())]);
             put(Prop::Height, vec![Token::Dim(count(a::ROWS, 2) * 1.2 + 0.4, "em".into())]);
         }
+        a::LEGEND => {
+            if let Some(how) = get(a::ALIGN).map(str::to_ascii_lowercase).filter(|a| matches!(&**a, "left" | "center" | "right")) {
+                put(Prop::JustifySelf, vec![Token::Ident(how.into())]);
+            }
+        }
         a::HR => {
             if let Some(l) = length(a::WIDTH) {
                 put(Prop::Width, vec![l]);

@@ -38,6 +38,8 @@ pub enum What {
     Check { round: bool, on: bool },
     /// A bar and how much of it is full, from 0 to 1.
     Bar(f32),
+    /// The sign beside the summary of details.
+    Turn { open: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +78,8 @@ pub struct LBox {
     pub children: Vec<Child>,
     /// The sign of a list's item, when it stands beside the text.
     pub marker: Option<Marker>,
+    /// The `legend` of a `fieldset`, which stands in its border.
+    pub legend: Option<BoxId>,
     /// The box around it in the tree. For the box at the top, itself.
     pub parent: BoxId,
     /// How many columns and rows a cell spans, or a column.
@@ -174,7 +178,7 @@ fn blank(c: char) -> bool {
 
 impl<'a> Builder<'a> {
     fn add(&mut self, node: Option<NodeId>, style: Rc<Style>, kind: Kind, parent: BoxId) -> BoxId {
-        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, parent, span: (1, 1), made: false });
+        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, legend: None, parent, span: (1, 1), made: false });
         (self.boxes.len() - 1) as BoxId
     }
     fn style(&self, id: BoxId) -> &Rc<Style> {
@@ -368,6 +372,14 @@ impl<'a> Builder<'a> {
     fn nodes(&mut self, f: &mut Filling, parent: NodeId) {
         let doc = self.src.doc;
         let mut here = doc.first(parent);
+        if doc.is(parent, a::DETAILS) && doc.el(parent).is_some_and(|e| e.attr(a::OPEN).is_none()) {
+            // Only its summary is there.
+            while here.is_some_and(|n| !doc.is(n, a::SUMMARY)) {
+                here = here.and_then(|n| doc.next(n));
+            }
+            here.into_iter().for_each(|n| self.node(f, n));
+            return;
+        }
         while let Some(n) = here {
             self.node(f, n);
             here = doc.next(n);
@@ -659,7 +671,17 @@ impl<'a> Builder<'a> {
             self.nodes(&mut inside, n);
         }
         self.pseudo(&mut inside, n, c, Pseudo::After);
-        let children = self.finish(inside);
+        let mut children = self.finish(inside);
+        if e.is(a::FIELDSET) {
+            let doc = self.src.doc;
+            let is_legend = |c: &Child| matches!(c, Child::Block(b) if self.boxes[*b as usize].node.is_some_and(|n| doc.is(n, a::LEGEND)) && self.style(*b).float == Float::None && !self.style(*b).is_placed());
+            if let Some(Child::Block(b)) = children.iter().position(is_legend).map(|n| children.remove(n)) {
+                self.boxes[own as usize].legend = Some(b);
+            }
+            if c.style.display == Display::Block {
+                self.boxes[own as usize].style = Rc::new(Style { display: Display::FlowRoot, ..(*c.style).clone() });
+            }
+        }
         let number = |name: Atom, most: u32, least: u32| e.attr(name).and_then(|v| v.trim().parse::<u32>().ok()).map_or(1, |v| v.clamp(least, most));
         if matches!(e.name, a::TD | a::TH) && e.ns == Ns::Html {
             self.boxes[own as usize].span = (number(a::COLSPAN, 1000, 1), number(a::ROWSPAN, 65534, 0));
@@ -883,6 +905,19 @@ impl<'a> Builder<'a> {
             f.run.items.push(Item::Open(p, true));
             if let Some(u) = image {
                 self.picture(f, u, p);
+            }
+            if let (ListStyle::Name(name), Content::Normal) = (&c.style.list_style, &self.style(p).content) {
+                if matches!(&**name, "disclosure-open" | "disclosure-closed") {
+                    let size = Some(c.style.font_size * 0.64);
+                    let what = Replaced { what: What::Turn { open: &**name == "disclosure-open" }, natural: Natural { width: size, height: size, ratio: None } };
+                    let mut look = self.style(p).anonymous(Display::InlineBlock);
+                    look.margin[1] = breener_css::Len::Px(c.style.font_size * 0.416);
+                    look.margin[2] = breener_css::Len::Px(c.style.font_size * 0.06);
+                    let own = self.add(None, Rc::new(look), Kind::Replaced(what), p);
+                    f.run.items.push(Item::Atom(own));
+                    f.run.text.push('\u{fffc}');
+                    text.clear();
+                }
             }
             let text: String = text.into_iter().collect();
             self.text(f, &text, p);

@@ -3,7 +3,7 @@
 @namespace svg "http://www.w3.org/2000/svg";
 @namespace m "http://www.w3.org/1998/Math/MathML";
 
-area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title, source, track, audio:not([controls]) {
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title, audio:not([controls]) {
   display: none;
 }
 [hidden]:not([hidden=until-found i]):not(embed) { display: none; }

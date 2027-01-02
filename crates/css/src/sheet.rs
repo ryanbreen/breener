@@ -511,6 +511,10 @@ fn ranges(t: &[Token]) -> Vec<(u32, u32)> {
     }).collect()
 }
 
+/// What a page can say of the fine look of its letters. Fonts are drawn here as they are by themselves, and a page that
+/// asks whether these are known has nothing better to offer if they are not.
+const DETAILS: &[&str] = &["font-variant-numeric", "font-variant-ligatures", "font-variant-east-asian", "font-variant-position", "font-feature-settings", "font-kerning", "font-optical-sizing", "text-rendering"];
+
 fn supports(t: &[Token], reader: &Reader) -> Option<bool> {
     match t {
         [Token::Function(f), inside @ ..] => {
@@ -524,7 +528,7 @@ fn supports(t: &[Token], reader: &Reader) -> Option<bool> {
         [Token::Ident(_), ..] => {
             let mut out = Block::new();
             declaration(t, &mut out);
-            Some(!out.is_empty())
+            Some(!out.is_empty() || matches!(t, [Token::Ident(name), Token::Colon, _, ..] if DETAILS.contains(&&**name)))
         }
         _ => Some(false),
     }

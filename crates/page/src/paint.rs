@@ -756,7 +756,9 @@ impl<'a> Painter<'a> {
             return;
         }
         if s.visibility == Visibility::Visible && !(s.display == Display::Cell && s.empty_cells == EmptyCells::Hide && s.border_collapse == BorderCollapse::Separate && f.children.is_empty()) {
-            let at = self.snapped(x, y, f.w, f.h);
+            // The border of a box with a legend goes through the middle of that.
+            let down = f.notch.as_ref().map_or(0.0, |n| n[0]);
+            let at = self.snapped(x, y + down, f.w, f.h - down);
             let mut r = self.radii(s, f.w, f.h);
             if matches!(self.tree[f.id].kind, Kind::Inline) {
                 if !f.ends.0 {
@@ -837,7 +839,15 @@ impl<'a> Painter<'a> {
                 let radius = [r[0] - edge[3].max(edge[0]), r[1] - edge[1].max(edge[0]), r[2] - edge[1].max(edge[2]), r[3] - edge[3].max(edge[2])].map(|n| n.max(0.0));
                 self.inset(sh, pad, radius, sh.color.with(s.color), env.fade);
             }
-            if f.edges.is_none() {
+            if let Some(n) = &f.notch {
+                let (x0, x1, low) = (self.snap(x + n[1]), self.snap(x + n[2]), at[1] + self.snap(f.border[0]));
+                let bottom = at[1] + at[3];
+                for part in [[at[0], at[1], x0 - at[0], at[3]], [x1, at[1], at[0] + at[2] - x1, at[3]], [x0, low, x1 - x0, bottom - low]] {
+                    if part[2] > 0.0 && part[3] > 0.0 {
+                        self.inside(&[Layer::Clip { at: part, radius: [0.0; 4] }], |p| p.border(s, at, f.border, r, env.fade));
+                    }
+                }
+            } else if f.edges.is_none() {
                 self.border(s, at, f.border, r, env.fade);
             }
             if s.outline_style != BorderStyle::None && s.outline_width > 0.0 {
@@ -1128,6 +1138,12 @@ impl<'a> Painter<'a> {
                     self.items.push(Item::Ring { at, radius, width: [1.0; 4], color: [128, 128, 128, 255] });
                 }
                 return self.link(f.id, at);
+            }
+            What::Turn { open } => {
+                let [x, y, w, h] = room;
+                let points = if *open { vec![(x, y), (x + w, y), (x + w / 2.0, y + h)] } else { vec![(x, y), (x + w, y + h / 2.0), (x, y + h)] };
+                self.items.push(Item::Shape { points, color: rgba(s.color, env.fade) });
+                return;
             }
             What::Bar(part) => {
                 let high = room[3].min(8.0);

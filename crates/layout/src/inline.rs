@@ -127,7 +127,7 @@ struct Group {
     base: f32,
 }
 
-const SMALL_CAPS: f32 = 0.8;
+const SMALL_CAPS: f32 = 0.7;
 
 impl Layout<'_> {
     pub(crate) fn rise(&self, s: &Style) -> Rise {
@@ -1096,8 +1096,11 @@ impl Layout<'_> {
             let whole = f.h + mt + mb;
             let scrolls = style.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
             let up = match (f.last, scrolls, &self.tree[l.bit.id].kind) {
+                // What stands for a mark of a form stands on the line itself.
+                (_, _, Kind::Replaced(crate::tree::Replaced { what: crate::tree::What::Check { .. } | crate::tree::What::Bar(_), .. })) => whole - mb,
                 (_, _, Kind::Replaced(_)) => whole,
-                (Some(b), false, _) => mt + if matches!(style.display, Display::InlineTable | Display::InlineFlex | Display::InlineGrid) { f.base.unwrap_or(b) } else { b },
+                (last, false, _) if f.base.or(last).is_some() && matches!(style.display, Display::InlineTable | Display::InlineFlex | Display::InlineGrid) => mt + f.base.or(last).unwrap_or(0.0),
+                (Some(b), false, _) => mt + b,
                 _ => whole,
             };
             let parent = &nodes[l.node];
@@ -1185,8 +1188,9 @@ impl Layout<'_> {
 /// How far the base of a box goes down from that of the box around it.
 fn lift(v: &VerticalAlign, up: Rise, style: &Style, (above, below): (f32, f32), (asc, desc): (f32, f32), line: f32) -> f32 {
     match v {
-        VerticalAlign::Sub => style.font_size * 0.2,
-        VerticalAlign::Super => style.font_size * -0.34,
+        // As far as other browsers move them.
+        VerticalAlign::Sub => style.font_size / 5.0 + 1.0,
+        VerticalAlign::Super => -style.font_size / 3.0 - 1.0,
         VerticalAlign::Middle => (above - below) / 2.0 - up.x / 2.0,
         VerticalAlign::TextTop => asc - up.up + (above - asc),
         VerticalAlign::TextBottom => up.down - desc - (below - desc),

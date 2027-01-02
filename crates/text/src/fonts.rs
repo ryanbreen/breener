@@ -74,8 +74,8 @@ struct Chain {
     known: RefCell<HashMap<char, Face>>,
 }
 struct Sized {
-    /// Advances in 64ths of a pixel, and glyphs, of the first 128 characters. A negative advance is not read yet.
-    ascii: [(i32, u16); 128],
+    /// Advances and glyphs of the first 128 characters. A negative advance is not read yet.
+    ascii: [(f32, u16); 128],
 }
 
 /// The number of the font that has pictures for characters. Nobody reads it as a whole.
@@ -348,19 +348,20 @@ impl Fonts {
             return text.for_each(|_| each(0.0));
         };
         let mut table = self.sized.borrow_mut();
-        let sized = table.entry((face.number, size26)).or_insert_with(|| Box::new(Sized { ascii: [(-1, 0); 128] }));
+        let sized = table.entry((face.number, size26)).or_insert_with(|| Box::new(Sized { ascii: [(-1.0, 0); 128] }));
         let mut prev: Option<u16> = None;
-        let unit = 1.0 / (64.0 * self.scale);
+        // Widths are not rounded: a line of a hundred letters would be off by a part of a pixel that decides where it breaks.
+        let unit = size / f32::from(font.units_per_em().max(1));
         for c in text {
             if crate::is_invisible(c) {
                 each(0.0);
                 continue;
             }
             let (advance, glyph) = match sized.ascii.get(c as usize) {
-                Some(&(w, g)) if w >= 0 => (w, g),
+                Some(&(w, g)) if w >= 0.0 => (w, g),
                 known => {
                     let g = font.glyph_for(c as u32);
-                    let w = font.advance26(g, size26);
+                    let w = f32::from(font.advance_units(g)) * unit;
                     if known.is_some() {
                         sized.ascii[c as usize] = (w, g);
                     }
@@ -371,8 +372,8 @@ impl Fonts {
                 each(0.0);
                 continue;
             }
-            let kern = prev.map_or(0, |p| font.kern26(p, glyph, size26));
-            each((advance + kern) as f32 * unit);
+            let kern = prev.map_or(0.0, |p| font.kern_units(p, glyph) as f32 * unit);
+            each(advance + kern);
             prev = Some(glyph);
         }
     }

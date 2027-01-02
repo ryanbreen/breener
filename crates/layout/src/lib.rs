@@ -81,6 +81,8 @@ pub struct Frag {
     pub padding: [f32; 4],
     /// The lines that a cell shares with others, in a table whose borders collapse.
     pub edges: Option<Box<[Edge; 4]>>,
+    /// For a box with a `legend` in its border: how far below its top the border begins, and from where to where the legend is.
+    pub notch: Option<Box<[f32; 3]>>,
     /// How far `position: relative` moves it.
     pub shift: (f32, f32),
 }
@@ -134,6 +136,7 @@ impl Frag {
             border: [0.0; 4],
             padding: [0.0; 4],
             edges: None,
+            notch: None,
             shift: (0.0, 0.0),
         }
     }
@@ -510,12 +513,16 @@ impl<'a> Layout<'a> {
             return (w, w);
         }
         self.depth.set(self.depth.get() + 1);
-        let out = match s.display {
+        let mut out = match s.display {
             Display::Table | Display::InlineTable => self.table_widths(id),
             Display::Flex | Display::InlineFlex => self.flex_widths(id),
             Display::Grid | Display::InlineGrid => self.grid_widths(id),
             _ => self.flow_widths(id),
         };
+        if let Some(l) = self.tree[id].legend {
+            let own = self.widths_with_margins(l);
+            out = (out.0.max(own.0), out.1.max(own.1));
+        }
         self.depth.set(self.depth.get() - 1);
         match (s.column_count, s.column_width) {
             (None, None) => out,
@@ -594,10 +601,18 @@ impl<'a> Layout<'a> {
         frag.w = w;
         let inner_w = (w - ax).max(0.0);
         let plain = matches!(s.display, Display::Block | Display::FlowRoot | Display::ListItem | Display::InlineBlock);
-        let inner_h = height.filter(|_| !(space.vague && plain)).map(|h| (h - ay).max(0.0))
+        // A legend stands in the border above, which then takes as much room as it does.
+        let mut legend = b.legend.map(|l| {
+            let mut own = Out::new();
+            let f = self.alone(l, &Space::shrink(inner_w, None), &mut own);
+            (l, f, own)
+        });
+        let high = legend.as_ref().map_or(0.0, |(l, f, _)| f.h + self.style(*l).margin[0].or_zero(inner_w) + self.style(*l).margin[2].or_zero(inner_w));
+        let spill = (high - border[0]).max(0.0);
+        let inner_h = height.filter(|_| !(space.vague && plain)).map(|h| (h - ay - spill).max(0.0))
             // A box that nobody wrote is not there for a height in percent.
             .or(space.h.filter(|_| b.node.is_none() && s.display == Display::Block && !space.vague));
-        let corner = (border[3] + padding[3], border[0] + padding[0]);
+        let corner = (border[3] + padding[3], border[0] + padding[0] + spill);
         let first = out.len();
         let mut left = below;
         let inside = match s.display {
@@ -630,7 +645,7 @@ impl<'a> Layout<'a> {
         if let Some(w) = inside.w {
             frag.w = w + ax;
         }
-        let mut natural = inside.h + ay;
+        let mut natural = inside.h + ay + spill;
         if let (None, Some((r, auto))) = (height, s.aspect_ratio) {
             // A box with a ratio grows with what is in it, unless it cuts that off.
             let by_width = if s.box_sizing == BoxSizing::Border && !auto { frag.w / r } else { (frag.w - ax) / r + ay };
@@ -647,7 +662,7 @@ impl<'a> Layout<'a> {
         }
         frag.children = inside.children.into();
         // What is left of a height can go above the content.
-        let free = frag.h - ay - inside.h;
+        let free = frag.h - ay - spill - inside.h;
         let down = match s.align_content {
             Place::Center if free > 0.0 => free / 2.0,
             Place::End | Place::FlexEnd if free > 0.0 => free,
@@ -660,6 +675,21 @@ impl<'a> Layout<'a> {
         shift(out, first, 0.0, down);
         frag.base = inside.base.map(|b| b + corner.1 + down);
         frag.last = inside.last.map(|b| b + corner.1 + down);
+        if let Some((l, mut f, mut own)) = legend.take() {
+            let m = |n: usize| self.style(l).margin[n].or_zero(inner_w);
+            let free = (inner_w - f.w - m(1) - m(3)).max(0.0);
+            let autos = (self.style(l).margin[3].is_auto(), self.style(l).margin[1].is_auto());
+            let over = match (autos, self.style(l).justify_self) {
+                ((true, true), _) | ((false, false), Place::Center) => free / 2.0,
+                ((true, false), _) | ((false, false), Place::Right | Place::End | Place::FlexEnd) => free,
+                _ => if s.is_rtl() && self.style(l).justify_self != Place::Left { free } else { 0.0 },
+            };
+            (f.x, f.y) = (corner.0 + m(3) + over, m(0) + ((border[0] - high) / 2.0).max(0.0));
+            frag.notch = Some(Box::new([(high - border[0]).max(0.0) / 2.0, f.x, f.x + f.w]));
+            shift(&mut own, 0, f.x, f.y);
+            out.extend(own);
+            frag.children.insert(0, f);
+        }
         if b.marker.is_some() {
             self.put_marker(&mut frag);
         }

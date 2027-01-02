@@ -239,7 +239,7 @@ impl Layout<'_> {
                         // A picture that has a height is not narrower than what goes with that, nor than its own width.
                         let natural = match &self.tree[id].kind {
                             Kind::Replaced(r) => self.replaced_size(id, r, &Space { loose: (true, false), open: (true, false), ..space }).0 + ax,
-                            _ => self.inner_widths(id).0 + ax,
+                            _ => by_ratio().unwrap_or_else(|| self.inner_widths(id).0 + ax),
                         };
                         let least = replaced.map_or(natural, |r| r.min(natural));
                         own_width.map_or(least, |w| least.min(w)).min(item.max)

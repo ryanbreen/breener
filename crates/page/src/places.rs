@@ -6,8 +6,9 @@
 //! inside of a drawing, of a list to choose from, or of the head is left out.
 
 use crate::after::{around, matrix};
+use breener_css::style::{Display, Float};
 use breener_dom::{a, Document, NodeId, Ns};
-use breener_layout::{BoxId, Frag, Piece, Tree};
+use breener_layout::{BoxId, Frag, Kind, Piece, Tree};
 use breener_picture::svg::{both, Matrix, SAME};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -50,7 +51,8 @@ fn owner(tree: &Tree, mut id: BoxId) -> Option<NodeId> {
     }
 }
 
-fn gather(tree: &Tree, f: &Frag, x: f32, y: f32, turned: &Matrix, all: &mut HashMap<NodeId, Found>) {
+/// Put what a fragment has into the list. ROOM is from where to where the content of the block around it goes.
+fn gather(tree: &Tree, f: &Frag, x: f32, y: f32, room: (f32, f32), turned: &Matrix, all: &mut HashMap<NodeId, Found>) {
     let (x, y) = crate::paint::corner(tree, f, x, y);
     let more = if matches!(f.piece, Piece::Box) { matrix(&tree[f.id].style, (x, y), (f.w, f.h)) } else { None };
     let turned = &more.map_or(*turned, |m| both(*turned, m));
@@ -60,22 +62,42 @@ fn gather(tree: &Tree, f: &Frag, x: f32, y: f32, turned: &Matrix, all: &mut Hash
             if let Some(n) = tree[f.id].node {
                 all.entry(n).or_default().add(own);
             }
+            // A block in a box of a line parts that box, which then is as wide as the room there.
+            let s = &tree[f.id].style;
+            let mut up = tree[f.id].parent;
+            if !s.display.is_inline() && !s.is_placed() && s.float == Float::None && *turned == SAME {
+                while matches!(tree[up].kind, Kind::Inline) && tree[up].style.display == Display::Inline {
+                    if let Some(n) = tree[up].node {
+                        all.entry(n).or_default().add([room.0, y, room.1 - room.0, f.h]);
+                    }
+                    up = tree[up].parent;
+                }
+            }
         }
         Piece::Text(ref t) => {
             if let Some(n) = owner(tree, f.id).filter(|_| f.w > 0.0 && !t.sign && !t.shown.trim().is_empty()) {
                 all.entry(n).or_default().lines.push(own);
             }
         }
-        Piece::Line => {}
+        // A table with its captions.
+        Piece::Line => {
+            if let Some(n) = tree[f.id].node.filter(|_| matches!(tree[f.id].style.display, Display::Table | Display::InlineTable)) {
+                all.entry(n).or_default().add(own);
+            }
+        }
     }
+    let room = match f.piece {
+        Piece::Box if !matches!(tree[f.id].kind, Kind::Inline) => (x + f.border[3] + f.padding[3], x + f.w - f.border[1] - f.padding[1]),
+        _ => room,
+    };
     for c in &f.children {
-        gather(tree, c, x, y, turned, all);
+        gather(tree, c, x, y, room, turned, all);
     }
 }
 
 pub fn list(doc: &Document, tree: &Tree, root: &Frag) -> String {
     let mut all = HashMap::new();
-    gather(tree, root, 0.0, 0.0, &SAME, &mut all);
+    gather(tree, root, 0.0, 0.0, (0.0, root.w), &SAME, &mut all);
     let mut out = String::new();
     let Some(html) = doc.html() else { return out };
     let put = |out: &mut String, r: &Rect| {
