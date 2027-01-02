@@ -14,7 +14,12 @@ was read for it. What is in this repository and was not written for it is listed
 | Classes for line breaks, directions, mirrored signs, compositions, joining, scripts, and punctuation | `crates/text/src/tables.rs`, made by `scripts/data.py` | The data files of Unicode 18.0 |
 | How outlines of the kind CFF are read | `crates/text/src/cff.rs` | Written after Adobe's Technical Notes 5176 and 5177 |
 | Which endings of names are shared by many owners | `deps/userland/crates/bu-http/data/public_suffix_list.dat` in Wonderland, read by `crates/url/src/site.rs` | The Public Suffix List, as data, under the Mozilla Public License 2.0 |
+| The cases for cookies and for the checks of forms | Not here; `scripts/cases.py` reads them from the tables of web-platform-tests | web-platform-tests, under the BSD 3-Clause license |
 | The decoders of PNG, JPEG, GIF, and WebP | `crates/picture/src` | Wonderland's `bu-picture`, by the same author, without the parts that write files |
+
+Forms were written from the HTML standard, sending from it and from the standards of URL and of multipart forms (RFC 7578), cookies from RFC 6265bis, the rest of
+the network's rules from RFC 6797, RFC 7617, RFC 7616, RFC 9110, RFC 8187, and Referrer Policy of the W3C, and the keychain from Apple's reference for Keychain
+Services. What `scripts/chance.py` expects was written from the same texts, apart from the code that it tries.
 
 `scripts/data.py FOLDER` makes the tables again from these files: `entities.json` (HTML), `encodings.json` and `indexes.json` (the Encoding
 Standard), `color4.html` (CSS Color 4), and from Unicode `LineBreak.txt`, `EastAsianWidth.txt`, `DerivedBidiClass.txt`, `BidiBrackets.txt`, `BidiMirroring.txt`,

@@ -7,9 +7,9 @@ parts that are still missing will go, and what is measured. What is real today a
 
 | Process | What it does | What it can reach |
 | --- | --- | --- |
-| The window | Controls, tabs, history, scrolling, drawing, copied text, and font files | The screen, the keyboard, files that it opens itself |
-| One for each page load | HTML, styles, layout, and pictures of one page | Its two pipes, and nothing else by what its code does |
-| The network | HTTP, TLS, redirects, and the cache in memory and on disk | The network and the folder of the cache, and no address that `may` refuses |
+| The window | Controls, tabs, history, bookmarks, questions, scrolling, drawing, copied text, and font files | The screen, the keyboard, its own folder, the system's keychain, and files that somebody chose to send |
+| One for each page load | HTML, styles, layout, forms, and pictures of one page | Its two pipes, and nothing else by what its code does |
+| The network | HTTP, TLS, redirects, cookies, logins, what sites store, downloads, and the cache in memory and on disk | The network, the folders of the cache and of cookies, and that of downloads, and no address that `may` refuses |
 
 All three are the same file, started again with `--page` or `--net`, with an empty environment and two pipes. A page starts in a
 process that was made ready before, so a new page does not wait for one. Going to another page always means another process, so
@@ -124,16 +124,100 @@ more than a small multiple of their number.
 - **Scripts** run in the page's process, in bu-js, against the table of nodes. Between two scripts the page looks at the marks and lays
   out at most once. The compiler to machine code needs memory that can be written and then run. Where that is allowed, it is a process
   of its own that hands finished code to the page as read-only memory, so that a page never has the right itself.
-- **Forms** belong to the page, which has the text and the caret. The window sends keys and the input method's text. What is sent goes
-  through the window, which asks before anything leaves over `http`. Passwords are the window's: the page gets one after a hand chose it.
-- **Storage and cookies** live in the network's process, in files for each site, divided by the site in the address line, as the cache is
-  today. A page sees only its own, by messages.
+- **What scripts need of forms and storage** is there without the glue: the value and the checks of a control (`value`, `set_value`, and `checks`
+  in `breener-form`), cookies as a script may see them (`Jar` with `script` in its question), and the areas of `localStorage` and
+  `sessionStorage` (`breener-store::web`). Messages for the last two are missing, because nobody would send them yet.
 - **Canvas** is a list of commands that the page sends, drawn by the window's side with BreenGL.
 - **Sound and video** get a process for each site that plays. It decodes, and gives pictures and sound to the window. Protected video is a
   module of somebody else with a license, and would be alone in one more process with nothing but pipes.
 - **Accessibility.** The list for the window already has the text of each line as it is read, and its links. A tree with roles and names from
   the same walk goes along with it, and the window answers VoiceOver from that, so a page that hangs can still be read.
 - **Frames** in a page are pages: another process, a list of its own, and a hole in the list around it.
+
+## Forms
+
+A control is an element of the document, and what somebody wrote or chose stands in its `State` there. `breener-form` has all that the standard
+says of controls, as functions of the document, and knows no screen: what kind a control is, which form it belongs to, its value and whether it
+is right, what a key does to its text, and what a form sends. So there is one place for each answer, and it can be tried without a page. `breener-page`
+has hands and eyes: who has the focus, where a click falls, where the caret stands, the lists and calendars that open, and the drawing of controls
+that a page did not style.
+
+- **The window sends keys,** the input method's text, and what was pasted. The page says where the caret stands, so that the window can put the
+  input method's list there. The keys for steps by word and line are those of each system.
+- **Lists, calendars, and the color field** are drawn by the page inside its own view, so they can never cover the bar.
+- **A form goes through the window.** The page says where to, how, and with what, and the window checks it like a link. Files are
+  chosen in the window, and the page gets their names and a number. Their bytes go from the disk to the network, and no page's process has them before.
+- **A pattern has 50 ms.** `pattern` is an expression of JavaScript and runs on Wonderland's `bu-js`, in the page's process. One that takes longer
+  counts as met, as the server looks again anyway.
+- **Going back gives back what was written.** The page says what somebody wrote, at most 2 MB, and the window keeps it with the place in the history, at most
+  16 MB for a tab. Only the same origin gets it again. Passwords, numbers of cards, and fields with `autocomplete="off"` are never said, and the
+  disk never has any of it. An answer to a form is asked for again only after a question.
+
+## Cookies
+
+They follow RFC 6265bis, in `breener-store::cookies`, and only the network's process has them. A page never learns of them, and the window
+knows how many there are and nothing more. Endings that many owners share are known from the [Public Suffix List](origin.md).
+
+**No cookie of a third party is kept or sent,** and there is no switch for it. A request is a third party's when its address is not of the
+site whose page asks. The standard leaves this to the browser (section 7.1). The reason is that such a cookie tells one
+company what somebody reads on the sites of many others, while most logins through another site work by visiting it, and then it is no third
+party. What is lost: widgets that know you, such as comments in a frame, and a few logins that run wholly in a frame. Breener has no frames yet.
+
+`SameSite` is `Lax` when a cookie does not say. The two minutes in which other browsers send such a cookie with a form from another
+site are not there. A cookie with the prefixes `__Secure-` and `__Host-` must keep what they promise. One site has at most 180 cookies and
+all have 3,000. The ones that go first are expired, then those of the site with too many, and then those not used for longest. None lives longer than 400 days.
+
+## What stays on the disk
+
+`breener-store` has one way for all of it. A file is a list of changes, each with its length and a sum, and a value in memory is what they come to.
+Something new is added at the end, and when the file has grown to three times its size, it is written anew beside itself and takes its own place in
+one step. A crash at any moment leaves all changes up to some point. When the disk is full, the value in memory goes on and the next change
+tries to write all of it. Only the owner can read the files and their folder. A second window finds the files taken, and keeps its own in memory.
+
+| File | Whose | Its limit |
+| --- | --- | --- |
+| `cookies` | The network | 3,000 cookies, and 180 for one site |
+| `servers`, for HSTS and HTTP/3 | The network | Ends by itself, as each server says |
+| `web`, for `localStorage` by origin | The network | 5 MB for one origin and 256 MB for all |
+| `history`, with typed addresses | The window | 20,000 places |
+| `bookmarks` | The window | 10,000 bookmarks |
+| `tabs`, for the next start | The window | The tabs that are open |
+
+"Clear Browsing Data" has a switch for each kind, and removes the last hour, the last day, the last week, or all. **A private tab**
+has its own cookies, cache, and logins in memory, shared with the other private tabs, which are gone with the last of them. It leaves nothing in the
+history. Files that somebody saves stay, and so does what HSTS said before.
+
+## Logins and passwords
+
+- **HTTP's own logins** are asked for by a dialog that names the server. Digest goes before Basic. Basic over a connection that others can read
+  needs one more question, with "Do Not Send" as the one that Return chooses. They are forgotten when Breener ends.
+- **Passwords of forms** are kept in the keychain of macOS, as internet passwords whose security domain is `Breener`. `breener-keychain` is the only
+  crate here with unsafe code, and offers texts alone. Breener asks after the login worked, as far as a page without an
+  error and without a password field says that. There is no file of ours with a password, and where a system has no keychain that Breener can use, which is so on
+  Breenix, it does not offer to keep any.
+- **A page gets one only after a hand agreed to it.** The question comes when somebody who already touched the page goes into a field for a password, and
+  with "Fill In Password" in the menu of a field. It offers only what was kept for the same origin. Until then the page does not know that there is one.
+- macOS asks before another program than the one that made an item can read it. `scripts/app.sh` signs for the Mac it runs on, so a newly built Breener
+  is another program to it, and the system asks once for each password.
+
+## Questions, and who is asking
+
+A question of Breener's hangs over the lower edge of its bar. A page has no way to draw on the bar, and everything below is dark while it is there. So
+what lies wholly inside of the page is the page's. A question takes no answer in its first 0.4 seconds, so a key that was meant for
+the page does not answer it.
+
+Breener asks before the form of a page over HTTPS goes to an address without it, also when a redirect leads there, before a form is sent twice,
+before a login goes where others can read it, before it keeps a password, and before it clears what it kept. A server that says so (HSTS, RFC 6797) is asked
+over TLS alone, and then there is no question. `Referer` follows the page's policy, and without one says no more than the
+origin to others. Frames will need `frame-ancestors` before the first of them is shown.
+
+## Downloads
+
+What a page's process cannot show, or what a server says is to be saved, goes from the network to the folder of downloads, and no page sees
+it. The name comes from a stranger: folders, signs that hide something, and names that are longer than the disk takes are changed, and a file that is
+there never loses its place. Until all of it is there the name ends in `.part`. One that was stopped goes on from
+where it is, if the server still has the same file (`If-Range`). On macOS the file gets the mark of the quarantine, so the system asks before
+it opens a program. The network's process knows the place of each file, and the window its name and how far it is.
 
 ## What is measured
 
