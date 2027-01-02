@@ -239,7 +239,8 @@ pub fn event_target_constructor(vm: &mut bu_js::Vm, c: &bu_js::Call) -> Res {
     Ok(cx.vm.new_outside(class::TARGET, id, proto).into())
 }
 pub fn event_target_add_event_listener(cx: &mut Cx, me: Target, kind: String, f: Value, options: Value) -> Res<()> {
-    let (mut capture, mut once, mut passive, mut signal) = (false, false, None, Value::Undefined);
+    let capture;
+    let (mut once, mut passive, mut signal) = (false, None, Value::Undefined);
     if options.is_object() {
         let v = cx.member(options, "capture")?;
         capture = cx.truth(v)?;

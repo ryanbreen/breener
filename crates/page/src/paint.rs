@@ -183,7 +183,7 @@ pub fn size(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
 }
 
 /// The place of a fragment inside one at X and Y, with all that moves it.
-fn corner(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
+pub fn corner(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
     let (mut x, mut y) = (x + f.x + f.shift.0, y + f.y + f.shift.1);
     if matches!(f.piece, Piece::Box) {
         let s = &tree[f.id].style;
@@ -201,7 +201,7 @@ fn corner(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
     (x, y)
 }
 
-fn is_context(s: &Style) -> bool {
+pub fn is_context(s: &Style) -> bool {
     s.opacity < 1.0 || !s.transform.is_empty() || s.translate.is_some() || s.rotate != 0.0 || s.scale != (1.0, 1.0) || !s.filter.is_empty() || s.isolation == Isolation::Isolate || matches!(s.position, Position::Fixed | Position::Sticky)
         || s.z_index.is_some()
 }
@@ -272,7 +272,8 @@ impl<'a> Painter<'a> {
             }
             if w > at[2] + 1.0 || h > at[3] + 1.0 {
                 self.scrollers += 1;
-                return Some(Layer::Scroll { id: f.id, at, size: (w.max(at[2]), h.max(at[3])) });
+                let id = self.tree[f.id].node.map_or(f.id | 1 << 31, |n| n.index() as u32);
+                return Some(Layer::Scroll { id, at, size: (w.max(at[2]), h.max(at[3])) });
             }
         }
         // The window cuts the page off by itself.

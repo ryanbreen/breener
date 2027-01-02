@@ -90,6 +90,19 @@ pub struct Marker {
 
 pub struct Tree {
     pub boxes: Vec<LBox>,
+    /// The first box of each node, by the node's place.
+    nodes: Vec<BoxId>,
+    fields: bool,
+}
+impl Tree {
+    /// Whether anything in it is a field or a button.
+    pub fn has_fields(&self) -> bool {
+        self.fields
+    }
+    /// The box of an element, if it has one.
+    pub fn box_of(&self, n: NodeId) -> Option<BoxId> {
+        self.nodes.get(n.index()).copied().filter(|b| self.boxes.get(*b as usize).is_some_and(|b| b.node == Some(n)))
+    }
 }
 impl std::ops::Index<BoxId> for Tree {
     type Output = LBox;
@@ -154,7 +167,14 @@ pub fn build(src: &Source) -> Option<Tree> {
     b.element(&mut f, html, computed);
     let children = b.finish(f);
     b.boxes[0].children = children;
-    Some(Tree { boxes: b.boxes })
+    let mut nodes = vec![BoxId::MAX; src.doc.places()];
+    for (n, own) in b.boxes.iter().enumerate().rev() {
+        if let Some(node) = own.node {
+            nodes[node.index()] = n as BoxId;
+        }
+    }
+    let fields = b.boxes.iter().any(|b| b.node.and_then(|n| src.doc.el(n)).is_some_and(|e| matches!(e.name, a::INPUT | a::SELECT | a::TEXTAREA | a::BUTTON)));
+    Some(Tree { boxes: b.boxes, nodes, fields })
 }
 
 impl Filling {
@@ -999,7 +1019,8 @@ impl<'a> Builder<'a> {
         match e.name {
             a::INPUT => {
                 let kind = e.attr(a::TYPE).unwrap_or("text").to_ascii_lowercase();
-                let value = e.attr(a::VALUE).filter(|v| !v.is_empty());
+                let own = e.state.as_ref().and_then(|s| s.value.as_deref());
+                let value = own.or_else(|| e.attr(a::VALUE)).filter(|v| !v.is_empty());
                 Some(match (&*kind, value) {
                     ("submit", None) => ("Submit".into(), false),
                     ("reset", None) => ("Reset".into(), false),
@@ -1010,12 +1031,13 @@ impl<'a> Builder<'a> {
                 })
             }
             a::TEXTAREA => {
-                let text = doc.text(n);
+                let text = e.state.as_ref().and_then(|s| s.value.as_deref()).map_or_else(|| doc.text(n), str::to_owned);
                 Some(if text.is_empty() { hint().unwrap_or((text, false)) } else { (text, false) })
             }
             a::SELECT => {
                 let options: Vec<NodeId> = doc.all(n).filter(|&o| doc.is(o, a::OPTION)).collect();
-                let chosen = options.iter().find(|&&o| doc.el(o).is_some_and(|e| e.attr(a::SELECTED).is_some())).or(options.first());
+                let said = |o: NodeId| doc.el(o).and_then(|e| e.state.as_ref()?.checked);
+                let chosen = options.iter().find(|&&o| said(o) == Some(true)).or_else(|| options.iter().find(|&&o| said(o).is_none() && doc.el(o).is_some_and(|e| e.attr(a::SELECTED).is_some()))).or(options.first());
                 let text = chosen.map(|&o| doc.text(o).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
                 Some((text + " \u{25be}", false))
             }
@@ -1073,7 +1095,7 @@ impl<'a> Builder<'a> {
                 "image" => image(e.attr(a::SRC).map(str::to_owned)),
                 kind @ ("checkbox" | "radio") => {
                     let size = Natural { width: Some(13.0), height: Some(13.0), ratio: None };
-                    Some(Replaced { what: What::Check { round: kind == "radio", on: e.attr(a::CHECKED).is_some() }, natural: size })
+                    Some(Replaced { what: What::Check { round: kind == "radio", on: e.is_checked() }, natural: size })
                 }
                 "range" => Some(Replaced { what: What::Bar(0.5), natural: Natural { width: Some(129.0), height: Some(16.0), ratio: None } }),
                 _ => None,

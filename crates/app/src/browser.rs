@@ -3,12 +3,13 @@
 
 use crate::child::{self, Inbox, News, Process};
 use crate::draw::Brush;
-use breener_net::{FromNet, Mode, ToNet};
+use breener_net::{For, FromNet, Mode, ToNet};
 use breener_page::paths;
-use breener_page::scene::{FromPage, Item, Scene, ToPage, View, Want};
+use breener_page::scene::{FromPage, How, Item, Rect, Scene, ToPage, View, Want};
+use breener_url::policy::Origin;
 use breener_url::Url;
 use breener_wire::Bytes;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::io::PipeReader;
 use std::path::PathBuf;
@@ -21,6 +22,25 @@ pub struct Options {
     pub cache: Option<PathBuf>,
     pub save: Option<PathBuf>,
     pub saved: Option<PathBuf>,
+    /// Where the lines go that pages write for those who made them.
+    pub console: Option<PathBuf>,
+    pub page: child::PageOptions,
+}
+
+/// What a page says that the window has to do something about.
+pub enum Said {
+    /// Nobody in the page wanted the key, or the turn of the wheel, that it was asked about.
+    Key(bool),
+    Wheel(bool),
+    Choose(Rect, Vec<(String, (bool, bool))>),
+    Copy(String),
+}
+/// What a page wants to hear of: the pointer and the keys, all that is typed, and the wheel before anything scrolls.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Hears {
+    pub pointer: bool,
+    pub field: bool,
+    pub wheel: bool,
 }
 
 /// A page that somebody was on.
@@ -29,6 +49,14 @@ pub struct Entry {
     pub url: Url,
     pub title: String,
     pub scroll: f32,
+    /// The load of a page that this is a step of, and which one.
+    load: u64,
+    step: u32,
+}
+impl Entry {
+    fn new(url: Url, title: String) -> Self {
+        Self { url, title, scroll: 0.0, load: 0, step: 0 }
+    }
 }
 
 /// How a page came, for the figures.
@@ -68,8 +96,38 @@ pub struct Tab {
     mode: Mode,
     /// Counts up with each scene.
     pub turn: u64,
+    pub hears: Hears,
+    /// The shape of the pointer that the page wants where it is.
+    pub cursor: String,
+    /// What a form sends along, for the first request of the next load.
+    post: Option<(String, Bytes)>,
+    /// Whether somebody looks at it, and its window has the keyboard, as the page knows it.
+    seen: Option<(bool, bool)>,
+    /// When somebody last did something in the page.
+    acted: Option<Instant>,
 }
 impl Tab {
+    /// Say something to the page.
+    fn tell(&self, m: ToPage) {
+        if let Some(p) = &self.page {
+            p.say(m);
+        }
+    }
+    /// The page has another address, which is a new step unless it takes the place of the one before. SAID is what the
+    /// page says of that: the number of the step, and whether it does.
+    fn step(&mut self, url: Url, said: Option<(u32, bool)>) {
+        let (title, scroll) = (self.title.clone(), self.scroll.1);
+        let Some(e) = self.history.get_mut(self.at) else { return };
+        if said.is_some_and(|s| s.1) {
+            e.url = url;
+            return;
+        }
+        e.scroll = scroll;
+        let (load, step) = (e.load, said.map_or(e.step + 1, |s| s.0));
+        self.history.truncate(self.at + 1);
+        self.history.push(Entry { url, title, scroll: 0.0, load, step });
+        self.at += 1;
+    }
     pub fn url(&self) -> Option<&Url> {
         self.history.get(self.at).map(|e| &e.url)
     }
@@ -97,6 +155,8 @@ pub struct Browser {
     /// A process that waits for the next page, so that it need not start then.
     spare: Option<(u64, Process<ToPage>)>,
     pub closed: Vec<Entry>,
+    pub said: VecDeque<Said>,
+    focused: bool,
 }
 
 impl Browser {
@@ -118,6 +178,8 @@ impl Browser {
             fonts: HashMap::new(),
             spare: None,
             closed: Vec::new(),
+            said: VecDeque::new(),
+            focused: true,
         };
         new.prepare();
         Ok(new)
@@ -132,7 +194,7 @@ impl Browser {
     fn prepare(&mut self) {
         if self.spare.is_none() {
             self.last += 1;
-            self.spare = child::page(self.last, &self.inbox).ok().map(|p| (self.last, p));
+            self.spare = child::page(self.last, self.options.page, &self.inbox).ok().map(|p| (self.last, p));
         }
     }
     fn net(&mut self) -> Option<&Process<ToNet>> {
@@ -179,6 +241,11 @@ impl Browser {
             asked: HashMap::new(),
             mode: Mode::Usual,
             turn: 0,
+            hears: Hears::default(),
+            cursor: String::new(),
+            post: None,
+            seen: None,
+            acted: None,
         };
         let at = if self.tabs.is_empty() { 0 } else { self.shown + 1 };
         self.tabs.insert(at, tab);
@@ -209,6 +276,9 @@ impl Browser {
                 net.say(ToNet::Stop { id });
             }
         }
+        if let Some(net) = &self.net {
+            net.say(ToNet::Gone { page: self.tabs[at].load });
+        }
         let tab = &mut self.tabs[at];
         if let Some(e) = tab.history.get_mut(tab.at) {
             e.scroll = tab.scroll.1;
@@ -221,14 +291,8 @@ impl Browser {
         if let (Some(now), Some(name)) = (tab.url(), &url.fragment) {
             if now.bare() == url.bare() && !tab.gone && tab.page.is_some() {
                 let name = name.clone();
-                let title = tab.title.clone();
-                if let Some(e) = tab.history.get_mut(tab.at) {
-                    e.scroll = tab.scroll.1;
-                }
                 if tab.url() != Some(&url) {
-                    tab.history.truncate(tab.at + 1);
-                    tab.history.push(Entry { url, title, scroll: 0.0 });
-                    tab.at += 1;
+                    tab.step(url, None);
                 }
                 if let Some(p) = &tab.page {
                     p.say(ToPage::Anchor { name });
@@ -242,22 +306,73 @@ impl Browser {
             tab.history.truncate(tab.at + 1);
             tab.at += 1;
         }
-        tab.history.push(Entry { url, title: String::new(), scroll: 0.0 });
+        tab.history.push(Entry::new(url, String::new()));
+        self.load(at, Mode::Usual, None);
+    }
+    /// A page sends somebody elsewhere. It goes where the web is, and to nothing of this computer that is not the
+    /// page's own.
+    fn send(&mut self, at: usize, url: &str, replace: bool, aside: bool, post: Option<(String, Bytes)>) {
+        let (Some(url), Some(from)) = (Url::parse(url), self.tabs[at].url()) else { return };
+        let may = match &*url.scheme {
+            "http" | "https" => true,
+            "file" | "data" => from.scheme == "file",
+            _ => false,
+        };
+        if !may {
+            return;
+        }
+        if aside {
+            // Only who just did something in a page gets another one from it.
+            if self.tabs[at].acted.is_some_and(|a| a.elapsed() < Duration::from_secs(5)) {
+                self.tabs[at].acted = None;
+                let shown = self.shown;
+                self.shown = at;
+                self.open(Some(url), at == shown);
+                if at != shown {
+                    self.shown = shown + usize::from(shown > at);
+                }
+            }
+            return;
+        }
+        if replace || post.is_some() && self.tabs[at].url().is_none() {
+            self.leave(at);
+            let tab = &mut self.tabs[at];
+            if let Some(e) = tab.history.get_mut(tab.at) {
+                *e = Entry::new(url, String::new());
+            }
+            tab.post = post;
+            return self.load(at, Mode::Usual, None);
+        }
+        if post.is_none() {
+            return self.go(at, url);
+        }
+        self.leave(at);
+        let tab = &mut self.tabs[at];
+        tab.history.truncate(tab.at + 1);
+        tab.history.push(Entry::new(url, String::new()));
+        tab.at += 1;
+        tab.post = post;
         self.load(at, Mode::Usual, None);
     }
     /// Go this far in the history.
     pub fn travel(&mut self, at: usize, by: isize) {
         let Some(tab) = self.tabs.get(at) else { return };
         let Some(to) = tab.at.checked_add_signed(by).filter(|t| *t < tab.history.len()) else { return };
-        self.leave(at);
-        let tab = &mut self.tabs[at];
-        let was = tab.url().map(Url::bare);
-        tab.at = to;
-        let (url, scroll) = (tab.history[to].url.clone(), tab.history[to].scroll);
-        if was == Some(url.bare()) && tab.page.is_some() && !tab.gone {
+        // Another step of the page that is there.
+        if tab.history[to].load == tab.load && tab.page.is_some() && !tab.gone {
+            let tab = &mut self.tabs[at];
+            if let Some(e) = tab.history.get_mut(tab.at) {
+                e.scroll = tab.scroll.1;
+            }
+            tab.at = to;
+            let (step, scroll) = (tab.history[to].step, tab.history[to].scroll);
+            tab.tell(ToPage::Step { at: step });
             self.scroll_to(at, scroll);
             return;
         }
+        self.leave(at);
+        self.tabs[at].at = to;
+        let scroll = self.tabs[at].history[to].scroll;
         self.load(at, Mode::Back, Some(scroll));
     }
     pub fn reload(&mut self, at: usize) {
@@ -290,7 +405,13 @@ impl Browser {
         let view = self.view(self.tabs[at].zoom);
         let tab = &mut self.tabs[at];
         let Some(url) = tab.url().cloned() else { return };
+        page.say(ToPage::History { before: tab.at as u32 });
         page.say(ToPage::Open { url: url.to_string(), view });
+        if let Some(e) = tab.history.get_mut(tab.at) {
+            (e.load, e.step) = (load, 0);
+        }
+        (tab.hears, tab.seen, tab.acted) = (Hears::default(), None, None);
+        tab.cursor.clear();
         // The page before stays on the screen until this one has something to show.
         (tab.page, tab.load) = (Some(page), load);
         (tab.old, tab.loading, tab.gone) = (true, true, false);
@@ -299,6 +420,31 @@ impl Browser {
         tab.times = Times { began: Some(Instant::now()), ..Times::default() };
         tab.told = 0.0;
         self.prepare();
+        self.tell_seen();
+    }
+    /// Each page knows whether somebody looks at it.
+    pub fn tell_seen(&mut self) {
+        let (shown, focused) = (self.shown, self.focused);
+        for (n, t) in self.tabs.iter_mut().enumerate() {
+            let now = (n == shown, n == shown && focused);
+            if t.seen != Some(now) {
+                t.seen = Some(now);
+                t.tell(ToPage::Seen { shown: now.0, focus: now.1 });
+            }
+        }
+    }
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+        self.tell_seen();
+    }
+    /// Somebody did something in the page that is seen.
+    pub fn act(&mut self, m: ToPage) {
+        if let Some(t) = self.tab_mut() {
+            if !matches!(m, ToPage::Pointer { what: breener_page::scene::Move::Move | breener_page::scene::Move::Leave, .. } | ToPage::Wheel { .. }) {
+                t.acted = Some(Instant::now());
+            }
+            t.tell(m);
+        }
     }
 
     pub fn resize(&mut self, size: (f32, f32), scale: f32, dark: bool) {
@@ -353,19 +499,30 @@ impl Browser {
         let y = y.clamp(0.0, (tab.scene.h - room.1).max(0.0));
         let moved = y != tab.scroll.1;
         tab.scroll.1 = y;
-        if (y - tab.told).abs() > room.1 / 4.0 {
+        // A page with scripts wants to know it exactly.
+        if (y - tab.told).abs() > if tab.hears.pointer { 0.0 } else { room.1 / 4.0 } {
             tab.told = y;
-            if let Some(p) = &tab.page {
-                p.say(ToPage::Scroll { y });
-            }
+            tab.tell(ToPage::Scroll { x: tab.scroll.0, y });
         }
         moved
+    }
+    /// Scroll a part of a page that does so by itself.
+    pub fn scroll_part(&mut self, at: usize, id: u32, to: (f32, f32)) {
+        let Some(tab) = self.tabs.get_mut(at) else { return };
+        tab.scrollers.insert(id, to);
+        if tab.hears.pointer {
+            tab.tell(ToPage::Part { id, to });
+        }
     }
     pub fn scroll_across(&mut self, at: usize, x: f32) -> bool {
         let room = self.room(at);
         let Some(tab) = self.tabs.get_mut(at) else { return false };
         let x = x.clamp(0.0, (tab.scene.w - room.0).max(0.0));
-        std::mem::replace(&mut tab.scroll.0, x) != x
+        let moved = std::mem::replace(&mut tab.scroll.0, x) != x;
+        if moved && tab.hears.pointer {
+            tab.tell(ToPage::Scroll { x, y: tab.scroll.1 });
+        }
+        moved
     }
 
     /// Take all news, and say whether the tab that is seen looks different, or the row of tabs does.
@@ -389,7 +546,7 @@ impl Browser {
                 let tab = &mut self.tabs[at];
                 let Some(own) = tab.asked.get(&id).copied() else { return false };
                 let (to, ended) = match m {
-                    FromNet::Head { url, status, kind, .. } => {
+                    FromNet::Head { url, status, kind, headers, .. } => {
                         if own == 0 {
                             // The address line says where the page is from in the end.
                             if let (Some(u), Some(e)) = (Url::parse(&url), tab.history.get_mut(tab.at)) {
@@ -397,7 +554,7 @@ impl Browser {
                                 e.url = Url { fragment, ..u };
                             }
                         }
-                        (ToPage::Head { id: own, url, status, kind }, false)
+                        (ToPage::Head { id: own, url, status, kind, headers }, false)
                     }
                     FromNet::Body { part, .. } => (ToPage::Body { id: own, part }, false),
                     FromNet::End { error, .. } => (ToPage::End { id: own, error }, true),
@@ -430,7 +587,7 @@ impl Browser {
                 match read {
                     Ok(bytes) => {
                         let kind = if id == 0 { kind_of(&url.path).to_owned() } else { String::new() };
-                        p.say(ToPage::Head { id, url: if id == 0 { url.to_string() } else { String::new() }, status: 200, kind });
+                        p.say(ToPage::Head { id, url: if id == 0 { url.to_string() } else { String::new() }, status: 200, kind, headers: Vec::new() });
                         p.say(ToPage::Body { id, part: Bytes(bytes) });
                         p.say(ToPage::End { id, error: None });
                     }
@@ -461,9 +618,81 @@ impl Browser {
     fn hear_page(&mut self, at: usize, m: FromPage) -> bool {
         let shown = at == self.shown;
         match m {
-            FromPage::Fetch { id, url, what } => {
-                self.fetch(at, id, &url, &what);
+            FromPage::Fetch { id, url, what, how } => {
+                self.fetch(at, id, &url, &what, how);
                 false
+            }
+            FromPage::Stop { id } => {
+                let ask = self.tabs[at].asked.iter().find(|a| *a.1 == id).map(|a| *a.0);
+                if let (Some(ask), Some(net)) = (ask, &self.net) {
+                    self.tabs[at].asked.remove(&ask);
+                    self.asked.remove(&ask);
+                    net.say(ToNet::Stop { id: ask });
+                }
+                false
+            }
+            FromPage::Hears { pointer, field, wheel } => {
+                self.tabs[at].hears = Hears { pointer, field, wheel };
+                false
+            }
+            FromPage::Go { url, replace, aside, post } => {
+                self.send(at, &url, replace, aside, post);
+                true
+            }
+            FromPage::Travel { by: 0 } => {
+                self.reload(at);
+                true
+            }
+            FromPage::Travel { by } => {
+                self.travel(at, by as isize);
+                true
+            }
+            FromPage::Address { url, replace, step } => {
+                let tab = &mut self.tabs[at];
+                if let (Some(to), Some(now)) = (Url::parse(&url), tab.url()) {
+                    let web = Origin::of(&to).is(&Origin::of(now));
+                    if web || to.scheme == now.scheme && to.host == now.host && to.path == now.path {
+                        tab.step(to, Some(step).filter(|_| !replace || tab.history.get(tab.at).is_some_and(|e| e.step == step)).map(|s| (s, replace)));
+                    }
+                }
+                true
+            }
+            FromPage::Say { text } => {
+                if let Some(path) = &self.options.console {
+                    use std::io::Write;
+                    let to = std::fs::OpenOptions::new().create(true).append(true).open(path);
+                    if let Ok(mut f) = to {
+                        let url = self.tabs[at].url().map(|u| u.to_string().chars().take(200).collect::<String>()).unwrap_or_default();
+                        let _ = writeln!(f, "{url}\t{}", text.replace('\n', "\n\t"));
+                    }
+                }
+                false
+            }
+            FromPage::PartTo { id, to } => {
+                self.tabs[at].scrollers.insert(id, to);
+                shown
+            }
+            FromPage::Cursor { name } => {
+                self.tabs[at].cursor = name;
+                false
+            }
+            FromPage::Taken { key, taken } => {
+                if shown {
+                    self.said.push_back(if key { Said::Key(taken) } else { Said::Wheel(taken) });
+                }
+                shown
+            }
+            FromPage::Choose { at: place, options } => {
+                if shown {
+                    self.said.push_back(Said::Choose(place, options));
+                }
+                shown
+            }
+            FromPage::Copy { text } => {
+                if shown {
+                    self.said.push_back(Said::Copy(text));
+                }
+                shown
             }
             FromPage::Font { number, part: Some((from, len)) } => {
                 let bytes = paths(usize::from(number)).iter().find_map(|p| part(p, from, len));
@@ -528,9 +757,17 @@ impl Browser {
                 self.tabs[at].brush.forget(id);
                 false
             }
-            FromPage::ScrollTo { y } => {
+            FromPage::ScrollTo { x, y } => {
+                let room = self.room(at);
                 let tab = &mut self.tabs[at];
-                if tab.wanted.is_none() {
+                // The page can be longer already than what was drawn of it.
+                if x.is_some() && y > tab.scene.h - room.1 && !tab.scene.done {
+                    tab.wanted = Some(y);
+                }
+                if let Some(x) = x {
+                    self.scroll_across(at, x);
+                    self.scroll_to(at, y);
+                } else if tab.wanted.is_none() {
                     self.scroll_to(at, y);
                 }
                 shown
@@ -552,8 +789,8 @@ impl Browser {
     }
 
     /// A page asks for a file. It gets what any page may have from the network, and files of this computer only if
-    /// it is one itself.
-    fn fetch(&mut self, at: usize, id: u32, text: &str, what: &Want) {
+    /// it is one itself. What one of another origin may be for it is for the network's process to say.
+    fn fetch(&mut self, at: usize, id: u32, text: &str, what: &Want, how: Option<How>) {
         let tab = &self.tabs[at];
         let load = tab.load;
         let refuse = |why: &str| {
@@ -567,6 +804,9 @@ impl Browser {
             return refuse("The page asked for another one\nThat is for you to do.");
         }
         if url.scheme == "file" {
+            if matches!(what, Want::Data) {
+                return refuse("A script asked for a file of this computer\nIt does not get it.");
+            }
             if top.scheme != "file" {
                 return refuse("This page asked for a file of this computer\nIt does not get it.");
             }
@@ -575,21 +815,32 @@ impl Browser {
             std::thread::spawn(move || inbox.put(News::File(load, id, std::fs::read(path))));
             return;
         }
-        let site = format!("{}://{}", top.scheme, top.authority());
+        let by = For { page: load, url: top.to_string(), opens: id == 0, runs: matches!(what, Want::Script), reads: matches!(what, Want::Data) };
         let rank = match what {
             Want::Document => 0,
-            Want::Style => 1,
-            Want::Font => 2,
+            Want::Style | Want::Script => 1,
+            Want::Font | Want::Data => 2,
             Want::Picture => 3,
         };
-        let mode = tab.mode.clone();
+        let plain = |mode: &str| breener_net::How { method: "GET".into(), headers: vec![], body: None, mode: mode.into(), credentials: "same-origin".into(), redirect: "follow".into() };
+        let how = match (how, what) {
+            (_, Want::Document) => plain("navigate"),
+            (Some(h), Want::Script | Want::Data) => breener_net::How { method: h.method, headers: h.headers, body: h.body, mode: h.mode, credentials: h.credentials, redirect: h.redirect },
+            (_, Want::Font) => plain("cors"),
+            _ => plain("no-cors"),
+        };
+        let how = match self.tabs[at].post.take().filter(|_| id == 0) {
+            Some((kind, body)) => breener_net::How { method: "POST".into(), headers: vec![("content-type".into(), kind)], body: Some(body), ..how },
+            None => how,
+        };
+        let mode = self.tabs[at].mode.clone();
         self.last_ask += 1;
         let ask = self.last_ask;
         self.asked.insert(ask, load);
         self.tabs[at].asked.insert(ask, id);
         let url = url.to_string();
         if let Some(net) = self.net() {
-            net.say(ToNet::Get { id: ask, url, site, rank, mode });
+            net.say(ToNet::Get { id: ask, url, by, how, rank, mode });
         }
     }
 }
@@ -604,6 +855,7 @@ fn kind_of(path: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
+        "js" | "mjs" => "text/javascript",
         _ => "text/plain",
     }
 }

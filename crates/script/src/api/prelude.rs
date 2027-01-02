@@ -65,7 +65,7 @@ host!(say, cx, c, {
     cx.w.say(t);
     Ok(Value::Undefined)
 });
-/// `$.load(method, url, headers, body, mode, credentials, redirect, function)`.
+// `$.load(method, url, headers, body, mode, credentials, redirect, function)`.
 host!(load, cx, c, {
     let (method, url) = (text(cx, c, 0)?, text(cx, c, 1)?);
     let list = { let v = c.arg(cx.vm, 2); cx.vm.list_of(v)? };
@@ -94,7 +94,7 @@ host!(random, cx, c, {
     Ok(cx.vm.new_array_buffer(super::window::random_bytes(n as usize)).into())
 });
 host!(now, cx, _c, Ok(cx.w.now().into()));
-/// `$.define(name, local, constructor, callbacks, names of attributes)`.
+// `$.define(name, local, constructor, callbacks, names of attributes)`.
 host!(define, cx, c, {
     let (name, local) = (text(cx, c, 0)?, text(cx, c, 1)?);
     let make = c.arg(cx.vm, 2);
@@ -108,12 +108,12 @@ host!(encode, cx, c, {
     let t = text(cx, c, 0)?;
     Ok(cx.vm.new_array_buffer(t.into_bytes()).into())
 });
-/// `$.encoding(label)`: its name, or null.
+// `$.encoding(label)`: its name, or null.
 host!(encoding, cx, c, {
     let t = text(cx, c, 0)?;
     Encoding::name(&t).map(str::to_ascii_lowercase).give(cx)
 });
-/// `$.decode(bytes, label)`: the text of all of them, in which what is no letter is U+FFFD.
+// `$.decode(bytes, label)`: the text of all of them, in which what is no letter is U+FFFD.
 host!(decode, cx, c, {
     let v = c.arg(cx.vm, 0);
     let b = data(cx, v);
@@ -124,7 +124,7 @@ host!(decode, cx, c, {
     };
     Ok(cx.vm.text(t))
 });
-/// As `decode`, for what came over the net: a mark at the beginning says more than the label.
+// As `decode`, for what came over the net: a mark at the beginning says more than the label.
 host!(decode_body, cx, c, {
     let v = c.arg(cx.vm, 0);
     let b = data(cx, v);
@@ -140,7 +140,7 @@ host!(unbase64, cx, c, {
     let t = text(cx, c, 0)?;
     Ok(crate::hash::unbase64(&t).map_or(Value::Null, |b| cx.vm.new_array_buffer(b).into()))
 });
-/// The bytes of a buffer or of a view, as a buffer of their own.
+// The bytes of a buffer or of a view, as a buffer of their own.
 host!(bytes, cx, c, {
     let v = c.arg(cx.vm, 0);
     Ok(cx.vm.bytes_of(v).map_or(Value::Null, |b| cx.vm.new_array_buffer(b).into()))
@@ -156,8 +156,8 @@ fn parts(cx: &mut Cx, u: &Record) -> Res {
     }
     Ok(cx.vm.new_array(out).into())
 }
-/// `$.url(text, base)`: the whole, the protocol, the user, the password, the host, the name of the host, the port,
-/// the path, the query, the fragment, and the origin. Null if it is no address.
+// `$.url(text, base)`: the whole, the protocol, the user, the password, the host, the name of the host, the port,
+// the path, the query, the fragment, and the origin. Null if it is no address.
 host!(url, cx, c, {
     let t = text(cx, c, 0)?;
     let base = match maybe(cx, c, 1)? {
@@ -179,7 +179,7 @@ host!(media, cx, c, {
     let t = text(cx, c, 0)?;
     Ok(cx.w.show().is_some_and(|s| s.media(&t)).into())
 });
-/// Let an event happen that Breener itself makes.
+// Let an event happen that Breener itself makes.
 host!(fire, cx, c, {
     let (t, e) = (c.arg(cx.vm, 0), c.arg(cx.vm, 1));
     let (Some(t), Some(o)) = (cx.target_of(t), e.obj()) else { return Ok(Value::Undefined) };
@@ -218,13 +218,13 @@ host!(digest, cx, c, {
     };
     Ok(cx.vm.new_array_buffer(out).into())
 });
-/// Whether the policy of the page refuses a connection.
+// Whether the policy of the page refuses a connection.
 host!(refuses, cx, c, {
     let t = text(cx, c, 0)?;
     let Some(u) = breener_url::Url::parse(&t) else { return Ok(true.into()) };
     Ok((!cx.w.scripts.borrow().policy.allows_connection(&u)).into())
 });
-/// The text of a sheet that an element brings, as scripts left it.
+// The text of a sheet that an element brings, as scripts left it.
 host!(sheet, cx, c, {
     let n = node(cx, c, 0)?;
     let v = c.arg(cx.vm, 1);
@@ -240,7 +240,7 @@ host!(sheet, cx, c, {
     cx.w.doc.borrow_mut().note(breener_dom::Change::All);
     Ok(Value::Undefined)
 });
-/// Sheets that a document or a shadow tree took over: the node, and their texts.
+// Sheets that a document or a shadow tree took over: the node, and their texts.
 host!(use_sheets, cx, c, {
     let n = node(cx, c, 0)?;
     let all = { let v = c.arg(cx.vm, 1); cx.vm.list_of(v)? };
@@ -253,7 +253,7 @@ host!(use_sheets, cx, c, {
     cx.w.doc.borrow_mut().note(breener_dom::Change::All);
     Ok(Value::Undefined)
 });
-/// The declarations of a rule as an object that scripts change: `$.styleOf(text, function)`.
+// The declarations of a rule as an object that scripts change: `$.styleOf(text, function)`.
 host!(style_of, cx, c, {
     let t = text(cx, c, 0)?;
     let f = c.arg(cx.vm, 1);
@@ -273,7 +273,7 @@ host!(set_style_text, cx, c, {
     }
     Ok(Value::Undefined)
 });
-/// What a form sends, as names and values one after the other.
+// What a form sends, as names and values one after the other.
 host!(entries, cx, c, {
     let n = node(cx, c, 0)?;
     let v = c.arg(cx.vm, 1);
@@ -294,7 +294,7 @@ host!(set_state, cx, c, {
     crate::forms::set_value(cx, n, &t);
     Ok(Value::Undefined)
 });
-/// What is wrong with a field, as the names of ValidityState.
+// What is wrong with a field, as the names of ValidityState.
 host!(wrong, cx, c, {
     let n = node(cx, c, 0)?;
     let all = crate::forms::wrong(&cx.w.doc.borrow(), n);
@@ -315,7 +315,7 @@ host!(copy_node, cx, c, {
     let new = cx.copy_node(n, true, owner);
     Ok(cx.wrap(new))
 });
-/// `$.handler(target, kind)` and `$.setHandler(target, kind, function)`: what `onload` and the like are.
+// `$.handler(target, kind)` and `$.setHandler(target, kind, function)`: what `onload` and the like are.
 host!(handler, cx, c, {
     let v = c.arg(cx.vm, 0);
     let kind = text(cx, c, 1)?;

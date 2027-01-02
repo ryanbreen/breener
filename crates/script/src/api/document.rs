@@ -385,14 +385,14 @@ pub fn document_current_script(cx: &mut Cx, me: NodeId) -> Option<NodeId> {
 pub fn document_default_view(cx: &mut Cx, me: NodeId) -> Value {
     if cx.is_page(me) { cx.vm.global().into() } else { Value::Null }
 }
-pub fn document_has_focus(_: &mut Cx, _: NodeId) -> bool {
-    true
+pub fn document_has_focus(cx: &mut Cx, _: NodeId) -> bool {
+    !cx.w.away.get()
 }
-pub fn document_hidden(_: &mut Cx, _: NodeId) -> bool {
-    false
+pub fn document_hidden(cx: &mut Cx, _: NodeId) -> bool {
+    cx.w.hidden.get()
 }
-pub fn document_visibility_state(_: &mut Cx, _: NodeId) -> &'static str {
-    "visible"
+pub fn document_visibility_state(cx: &mut Cx, _: NodeId) -> &'static str {
+    if cx.w.hidden.get() { "hidden" } else { "visible" }
 }
 pub fn document_design_mode(_: &mut Cx, _: NodeId) -> &'static str {
     "off"

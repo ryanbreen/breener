@@ -165,8 +165,35 @@ pub fn click(cx: &mut Cx, n: NodeId) {
     cx.dispatch(o, Target::Node(n), false);
 }
 
+/// Tell that a field says something else than when it got the focus.
+pub fn tell_change(cx: &mut Cx, n: NodeId) {
+    let now = value(&cx.doc(), n);
+    let changed = {
+        let mut s = cx.w.scripts.borrow_mut();
+        s.typed.as_mut().is_some_and(|t| t.0 == n && std::mem::replace(&mut t.1, now.clone()) != now)
+    };
+    if changed {
+        cx.fire(Target::Node(n), i::EVENT, "change", Mark { bubbles: true, ..Mark::default() }, &[]);
+    }
+}
+/// The enter key in a field sends the form (HTML, section 4.10.22.2).
+pub fn submit_by_key(cx: &mut Cx, n: NodeId) {
+    let (form, button, others) = {
+        let doc = cx.doc();
+        let Some(form) = form_of(&doc, n) else { return };
+        let all = fields(&doc, form);
+        let button = all.iter().copied().find(|&n| doc.el(n).is_some_and(|e| matches!(e.name, a::BUTTON | a::INPUT) && matches!(&*kind_of(e), "submit" | "image")));
+        (form, button, all.iter().filter(|&&n| is_text(&doc, n) && doc.is(n, a::INPUT)).count())
+    };
+    match button {
+        Some(b) => click(cx, b),
+        None if others <= 1 => submit(cx, form, None, true),
+        None => {}
+    }
+}
+
 /// The round buttons of which only one is chosen.
-fn group(doc: &Document, n: NodeId) -> Vec<NodeId> {
+pub fn group(doc: &Document, n: NodeId) -> Vec<NodeId> {
     let Some(name) = doc.el(n).and_then(|e| e.attr(a::NAME)).filter(|n| !n.is_empty()) else { return vec![n] };
     let (top, form) = (doc.top(n), form_of(doc, n));
     doc.all(top).filter(|&o| doc.el(o).is_some_and(|e| e.is(a::INPUT) && e.attr(a::NAME) == Some(name) && kind_of(e) == "radio") && form_of(doc, o) == form).collect()
@@ -475,7 +502,7 @@ pub fn focus(cx: &mut Cx, to: Option<NodeId>) {
         }
     }
     let view = cx.vm.global().into();
-    let mut tell = |cx: &mut Cx, n: Option<NodeId>, other: Option<NodeId>, kinds: [(&str, bool); 2]| {
+    let tell = |cx: &mut Cx, n: Option<NodeId>, other: Option<NodeId>, kinds: [(&str, bool); 2]| {
         let Some(n) = n.filter(|n| cx.doc().alive(*n).is_some()) else { return };
         for (kind, bubbles) in kinds {
             if cx.is_heard(kind, Target::Node(n)) {

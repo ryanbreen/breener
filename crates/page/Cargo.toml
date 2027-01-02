@@ -15,6 +15,8 @@ breener-dom = { path = "../dom" }
 breener-html = { path = "../html" }
 breener-layout = { path = "../layout" }
 breener-picture = { path = "../picture" }
+breener-script = { path = "../script" }
 breener-text = { path = "../text" }
 breener-url = { path = "../url" }
 breener-wire = { path = "../wire" }
+bu-js = { path = "../../deps/userland/crates/bu-js" }

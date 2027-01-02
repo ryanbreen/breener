@@ -4,7 +4,7 @@
 use crate::bind::{class, Cx, Give, Made};
 use crate::events::{Mark, Target};
 use crate::glue::{i, INTERFACES};
-use crate::policy::Policy;
+use crate::policy::{Inline, Policy};
 use crate::world::{Ask, World};
 use breener_dom::{a, Atom, Document, Kind, NodeId, Ns};
 use breener_url::Url;
@@ -394,6 +394,14 @@ impl Engine {
             });
         }
     }
+    /// Whether the document was read and its event about that is over.
+    pub fn is_open(&self) -> bool {
+        self.w.scripts.borrow().opened
+    }
+    /// Whether anything waits for the next picture.
+    pub fn has_before(&self) -> bool {
+        !self.w.scripts.borrow().before_frame.is_empty()
+    }
     pub fn is_busy(&self) -> bool {
         let s = self.w.scripts.borrow();
         s.is_busy() || !s.graphs.is_empty() || !s.opened
@@ -646,8 +654,11 @@ impl Cx<'_> {
                 if by_parser && s.sheets_wait {
                     s.blocking = Some(n);
                 } else {
+                    let was = s.in_parser;
+                    s.in_parser |= by_parser;
                     drop(s);
                     self.execute(n);
+                    w.scripts.borrow_mut().in_parser = was;
                 }
             }
             (Sort::Module, src) => {
@@ -699,8 +710,13 @@ impl Cx<'_> {
             }
             n
         };
-        w.scripts.borrow_mut().blocking = None;
+        {
+            let mut s = w.scripts.borrow_mut();
+            s.blocking = None;
+            s.in_parser = true;
+        }
         self.execute(n);
+        w.scripts.borrow_mut().in_parser = false;
         self.checkpoint();
         Pause::Go
     }

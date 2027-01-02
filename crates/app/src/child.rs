@@ -100,8 +100,20 @@ where
     Ok(Process { child, to: tell })
 }
 
-pub fn page(number: u64, inbox: &Inbox) -> io::Result<Process<ToPage>> {
-    start(&["--page".into()], inbox, move |m: FromPage| News::Page(number, m), News::PageGone(number))
+/// How the scripts of pages run.
+#[derive(Clone, Copy, Default)]
+pub struct PageOptions {
+    /// Not at all.
+    pub quiet: bool,
+    /// Write down which names they ask for in vain.
+    pub missing: bool,
+}
+
+pub fn page(number: u64, options: PageOptions, inbox: &Inbox) -> io::Result<Process<ToPage>> {
+    let mut a = vec!["--page".to_owned()];
+    a.extend(options.quiet.then(|| "--no-scripts".to_owned()));
+    a.extend(options.missing.then(|| "--missing".to_owned()));
+    start(&a, inbox, move |m: FromPage| News::Page(number, m), News::PageGone(number))
 }
 pub fn net(arguments: &[String], inbox: &Inbox) -> io::Result<Process<ToNet>> {
     let all: Vec<String> = ["--net".to_owned()].into_iter().chain(arguments.iter().cloned()).collect();
@@ -109,7 +121,8 @@ pub fn net(arguments: &[String], inbox: &Inbox) -> io::Result<Process<ToNet>> {
 }
 
 /// What the process of a page does.
-pub fn be_page() {
+pub fn be_page(options: PageOptions) {
+    let options = breener_page::Options { quiet: options.quiet, missing: options.missing };
     let (to, from) = channel();
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();
@@ -126,7 +139,7 @@ pub fn be_page() {
             if send(&mut out, &m).is_err() {
                 std::process::exit(0);
             }
-        }));
+        }), options);
     });
     if run.map(std::thread::JoinHandle::join).is_err() {
         std::process::exit(1);

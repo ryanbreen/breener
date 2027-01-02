@@ -81,9 +81,11 @@ dependencies = [
  "breener-html",
  "breener-layout",
  "breener-picture",
+ "breener-script",
  "breener-text",
  "breener-url",
  "breener-wire",
+ "bu-js",
 ]
 
 [[package]]

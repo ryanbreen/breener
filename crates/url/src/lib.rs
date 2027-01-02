@@ -1,6 +1,8 @@
 //! Addresses after the URL standard of the WHATWG, as far as a browser that opens `https`, `http`, `data`, `file`,
 //! and `about` needs them.
 
+pub mod policy;
+
 use std::fmt;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]

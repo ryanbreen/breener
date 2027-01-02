@@ -82,6 +82,16 @@ impl Pictures {
     pub fn failed(&mut self, url: &str) {
         self.files.insert(url.into(), File::Broken);
     }
+    pub fn has_failed(&self, url: &str) -> bool {
+        matches!(self.files.get(url), Some(File::Broken))
+    }
+    /// Whether the picture of an address is there.
+    pub fn is_here(&self, url: &str) -> bool {
+        matches!(self.files.get(url), Some(File::Pixels(..) | File::Drawing(..)))
+    }
+    pub fn is_waiting(&self) -> bool {
+        self.files.values().any(|f| matches!(f, File::Waiting))
+    }
     fn want(&mut self, url: &Rc<str>) {
         if !self.files.contains_key(url) {
             self.files.insert(url.clone(), File::Waiting);

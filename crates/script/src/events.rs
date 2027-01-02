@@ -1,5 +1,6 @@
 //! Events: who hears them, and the way that one goes through the tree (DOM, section 2).
 
+use crate::policy::Inline;
 use crate::bind::{class, init_of, slot, Cx};
 use crate::forms;
 use crate::glue::i;

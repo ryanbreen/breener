@@ -532,9 +532,22 @@ const FOLDED: &[&str] = &[
     "valign", "valuetype", "vlink",
 ];
 
+/// What is different about some elements without being in the document.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Seen {
+    pub target: Option<NodeId>,
+    pub hover: Option<NodeId>,
+    pub active: Option<NodeId>,
+    pub focus: Option<NodeId>,
+}
+
 impl<'a> Matcher<'a> {
     pub fn new(doc: &'a Document, target: Option<NodeId>) -> Self {
-        Self { doc, target, scope: None, hover: None, active: None, focus: None, places: Default::default(), directions: RefCell::default() }
+        Self::with(doc, &Seen { target, ..Seen::default() })
+    }
+    pub fn with(doc: &'a Document, seen: &Seen) -> Self {
+        let Seen { target, hover, active, focus } = *seen;
+        Self { doc, target, scope: None, hover, active, focus, places: Default::default(), directions: RefCell::default() }
     }
 
     pub fn matches(&self, s: &Selector, id: NodeId) -> bool {

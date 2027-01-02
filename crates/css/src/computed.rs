@@ -467,9 +467,11 @@ fn said_all(block: &Block) -> Vec<Said> {
 }
 /// The declarations of a text, where a later one takes the place of an earlier one.
 pub fn read(text: &str) -> Vec<Said> {
-    let t = tokens(text);
+    let text = &text.replace("\r\n", "\n").replace(['\r', '\x0c'], "\n");
+    let (all, places) = crate::syntax::tokens_at(text);
+    let place = |t: &Token| places[(std::ptr::from_ref(t) as usize - all.as_ptr() as usize) / size_of::<Token>()];
     let mut out: Vec<Said> = vec![];
-    crate::sheet::each_declaration(&t, &mut |t| {
+    crate::sheet::each_declaration(&all, &mut |t| {
         let Some((Token::Ident(name), rest)) = t.split_first() else { return };
         let Some(colon) = rest.iter().position(|t| *t != Token::Space).filter(|&n| rest[n] == Token::Colon) else { return };
         let name: Rc<str> = if name.starts_with("--") { name.clone() } else { name.to_ascii_lowercase().into() };
@@ -482,7 +484,13 @@ pub fn read(text: &str) -> Vec<Said> {
                 value = trim(&before[..before.len() - 1]);
             }
         }
-        for s in said(&name, value, important) {
+        for mut s in said(&name, value, important) {
+            // What somebody wrote for a property of their own comes back letter by letter.
+            if let (true, Some(first)) = (name.starts_with("--"), value.first()) {
+                let from = place(first);
+                let n = places.partition_point(|p| *p <= from) - 1 + value.len();
+                s.value = text[from..places[n]].trim_end().to_owned();
+            }
             if out.iter().any(|o| o.name == s.name && o.important && !s.important) {
                 continue;
             }

@@ -3,7 +3,7 @@
 use crate::hints;
 use crate::media::Env;
 use crate::properties::{expand, set};
-use crate::selector::{Comb, Matcher, Part, Pseudo, Selector};
+use crate::selector::{Comb, Matcher, Part, Pseudo, Seen, Selector};
 use crate::sheet::{parse, parse_inline, Block, Decl, FontFace, Resolve, Sheet, Value, What};
 use crate::style::*;
 use crate::syntax::{past_block, trim, Token};
@@ -150,6 +150,30 @@ pub struct Cascade {
     buckets: Buckets,
     pub fonts: Vec<FontFace>,
     env: Env,
+    /// Which states of elements any selector asks for.
+    pub uses: Uses,
+}
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Uses {
+    pub hover: bool,
+    pub active: bool,
+    pub focus: bool,
+}
+impl Uses {
+    fn note(&mut self, s: &Selector) {
+        for (parts, _) in &s.parts {
+            for p in parts.iter() {
+                match p {
+                    Part::Hover => self.hover = true,
+                    Part::Active => self.active = true,
+                    Part::Focus | Part::FocusWithin => self.focus = true,
+                    Part::Not(l) | Part::Is(l, _) | Part::Nth { of: Some(l), .. } => l.iter().for_each(|s| self.note(s)),
+                    Part::Has(l) => l.iter().for_each(|s| self.note(&s.1)),
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 thread_local!(static BROWSER: [Rc<Sheet>; 3] = {
@@ -239,7 +263,7 @@ impl Cascade {
             flat.add(&tree.sheet, &tree.imports, Origin::Page, &[], &env, 0);
         }
         let ranks = flat.ranks();
-        let mut own = Self { entries: Vec::new(), buckets: Buckets::default(), fonts: flat.fonts, env };
+        let mut own = Self { entries: Vec::new(), buckets: Buckets::default(), fonts: flat.fonts, env, uses: Uses::default() };
         for (order, (sheet, n, origin, layer)) in flat.rules.iter().enumerate() {
             let rule = &sheet.rules[*n];
             let important = rule.block.iter().any(|d| d.important);
@@ -248,6 +272,7 @@ impl Cascade {
                     continue;
                 }
                 let at = own.entries.len() as u32;
+                own.uses.note(selector);
                 own.entries.push(Entry {
                     selectors: rule.selectors.clone(),
                     n,
@@ -284,8 +309,8 @@ impl Cascade {
     }
 
     /// The styles of all elements of a document.
-    pub fn styles(&self, doc: &Document, target: Option<NodeId>, measure: Measure, resolve: Resolve) -> Styles {
-        let matcher = Matcher::new(doc, target);
+    pub fn styles(&self, doc: &Document, seen: &Seen, measure: Measure, resolve: Resolve) -> Styles {
+        let matcher = Matcher::with(doc, seen);
         let page = hints::Page::new(doc);
         let mut out = Styles { all: Vec::new() };
         out.all.resize_with(doc.places(), || None);
@@ -818,7 +843,7 @@ mod tests {
         let text = doc.create(Kind::Text("t".into()));
         doc.append(at, text);
         let sheet = Rc::new(Tree::new(parse(css, &|u| u.into())));
-        let styles = Cascade::new(&[sheet], Env::default(), Quirks::No).styles(&doc, None, &|_| (0.5, 0.5), &|u| u.into());
+        let styles = Cascade::new(&[sheet], Env::default(), Quirks::No).styles(&doc, &Seen::default(), &|_| (0.5, 0.5), &|u| u.into());
         (*styles.of(at).expect("a style").style).clone()
     }
     fn color(css: &str) -> [u8; 4] {

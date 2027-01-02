@@ -132,9 +132,9 @@ impl Pool {
         Self { ways: Mutex::default(), change: Condvar::new(), known: Arc::new(Known::new(dir)) }
     }
 
-    pub fn ask(&self, url: &Url, extra: &[(&str, String)], stop: &AtomicBool) -> Result<Answer<'_>, Broken> {
+    pub fn ask(&self, url: &Url, method: &str, extra: &[(&str, String)], body: Option<&[u8]>, stop: &AtomicBool) -> Result<Answer<'_>, Broken> {
         let bad = |_| Broken::new("This address makes no sense", "It has signs in it that no server could read.");
-        let mut r = Request::new(b"GET", url.authority().as_bytes(), url.target().as_bytes()).map_err(bad)?;
+        let mut r = Request::new(method.as_bytes(), url.authority().as_bytes(), url.target().as_bytes()).map_err(bad)?;
         let usual: [(&[u8], &[u8]); 3] = [(b"User-Agent", AGENT), (b"Accept", ACCEPT), (b"Accept-Encoding", b"gzip, deflate, br, zstd")];
         for (name, value) in usual {
             r.set(name, value).map_err(bad)?;
@@ -143,14 +143,23 @@ impl Pool {
             r.set(name.as_bytes(), value.as_bytes()).map_err(bad)?;
         }
         let mut head = Vec::new();
-        r.send(&mut head, None).map_err(bad)?;
+        r.send(&mut head, body).map_err(bad)?;
+        let bare = method == "HEAD";
+        if body.is_some() {
+            // What a server takes in is sent once, and over a connection of its own.
+            let broke = |e: io::Error| Broken::new("The server did not answer", &format!("{} took the question, and then: {e}.", url.shown_host()));
+            return match self.connect(url, true)? {
+                Made::One(one) => self.try_once(Carrier::One(one, (false, String::new(), 0)), &head, bare).map_err(broke),
+                Made::Many(hub) => self.try_once(Carrier::Many(hub), &head, bare).map_err(broke),
+            };
+        }
         let mut last = io::Error::from(ErrorKind::ConnectionReset);
         // A connection can end just as a question goes out. To ask for a file twice does no harm.
         for _ in 0..4 {
             if stop.load(Relaxed) {
                 return Err(Broken(String::new()));
             }
-            match self.try_once(self.way(url)?, &head) {
+            match self.try_once(self.way(url)?, &head, bare) {
                 Ok(a) => return Ok(a),
                 Err(e) => last = e,
             }
@@ -160,11 +169,11 @@ impl Pool {
         }
         Err(Broken::new("The server did not answer", &format!("{} took the question, and then: {last}.", url.shown_host())))
     }
-    fn try_once(&self, way: Carrier, head: &[u8]) -> io::Result<Answer<'_>> {
+    fn try_once(&self, way: Carrier, head: &[u8], bare: bool) -> io::Result<Answer<'_>> {
         let mut raw = Vec::new();
         let (response, body) = match way {
             Carrier::One(mut one, key) => {
-                let read = one.get_mut().write_all(head).and_then(|()| one.get_mut().flush()).and_then(|()| Response::read_raw(&mut one, false, &mut raw));
+                let read = one.get_mut().write_all(head).and_then(|()| one.get_mut().flush()).and_then(|()| Response::read_raw(&mut one, bare, &mut raw));
                 match read {
                     Ok(r) => (r, Body::One(one, key, self)),
                     Err(e) => {
@@ -179,7 +188,7 @@ impl Pool {
                 hub.ask.send(Question { head: head.to_vec(), answer }).map_err(|_| gone())?;
                 let mut parts = Parts { from, part: Vec::new(), at: 0, ended: false };
                 let read = if hub.third { Response::read_three } else { Response::read_two };
-                (read(&mut parts, false, &mut raw)?, Body::Many(parts))
+                (read(&mut parts, bare, &mut raw)?, Body::Many(parts))
             }
         };
         let mut headers = Vec::new();
@@ -210,7 +219,7 @@ impl Pool {
                     if *count < AT_ONCE {
                         *count += 1;
                         drop(ways);
-                        return match self.connect(url) {
+                        return match self.connect(url, false) {
                             Ok(Made::One(one)) => Ok(Carrier::One(one, key)),
                             // It speaks of something newer than it did before.
                             Ok(Made::Many(hub)) => Ok(Carrier::Many(hub)),
@@ -227,7 +236,7 @@ impl Pool {
                 _ => {
                     ways.insert(key.clone(), Way::Connecting);
                     drop(ways);
-                    let made = self.connect(url);
+                    let made = self.connect(url, false);
                     let mut ways = lock(&self.ways);
                     let (way, out) = match made {
                         Ok(Made::Many(hub)) => (Way::Many(hub.clone()), Ok(Carrier::Many(hub))),
@@ -253,7 +262,8 @@ impl Pool {
         self.change.notify_all();
     }
 
-    fn connect(&self, url: &Url) -> Result<Made, Broken> {
+    /// Connect. SINGLE asks for the oldest way, which carries one question at a time.
+    fn connect(&self, url: &Url, single: bool) -> Result<Made, Broken> {
         let host = url.host.trim_matches(['[', ']']);
         let shown = url.shown_host();
         let addresses = bu_inet::endpoints(host.as_bytes(), url.port()).map_err(|e| match bu_inet::lookup_reason(&e) {
@@ -261,7 +271,7 @@ impl Pool {
             _ => Broken::new("There is no such place", &format!("Nobody knows the name {shown}. Is it written correctly?")),
         })?;
         let addresses = Family::Any.order(&addresses);
-        if url.scheme == "https" {
+        if url.scheme == "https" && !single {
             if let Some(port) = self.known.third(url) {
                 match third(&addresses, port, host) {
                     Ok(hub) => return Ok(Made::Many(hub)),
@@ -280,7 +290,8 @@ impl Pool {
         if url.scheme != "https" {
             return Ok(Made::One(BufReader::new(Box::new(tcp))));
         }
-        let settings = Settings { protocols: &[b"h2", b"http/1.1"], ..Settings::default() };
+        let protocols: &[&[u8]] = if single { &[b"http/1.1"] } else { &[b"h2", b"http/1.1"] };
+        let settings = Settings { protocols, ..Settings::default() };
         let tls = Client::connect(tcp, host.as_bytes(), &settings).map_err(|e| untrusted(&shown, &e))?;
         if tls.protocol() == Some(b"h2") {
             tls.get_ref().set_read_timeout(Some(TICK)).map_err(broke)?;

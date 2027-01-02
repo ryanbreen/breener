@@ -1,5 +1,6 @@
 //! Window, as far as it is not written in JavaScript (HTML, sections 7 and 8; CSSOM View, section 4), and History.
 
+use crate::policy::Inline;
 use super::element::{scroll_place, scroll_to};
 use crate::bind::{class, slot, Cx};
 use crate::events::{Mark, Target};
@@ -370,6 +371,26 @@ impl Cx<'_> {
         let w = Waiting::Scroll(n);
         if !s.before_frame.contains(&w) {
             s.before_frame.push(w);
+        }
+    }
+    pub fn soon_resized(&mut self) {
+        let mut s = self.w.scripts.borrow_mut();
+        if !s.before_frame.contains(&Waiting::Resize) {
+            s.before_frame.push(Waiting::Resize);
+        }
+    }
+    /// Those who watch sizes look whether any is another one. Whether somebody was told is given back.
+    pub fn look_at_sizes(&mut self) -> bool {
+        let f = self.w.stored(self.vm, "sizes");
+        if !self.vm.is_callable(f) {
+            return false;
+        }
+        match self.vm.call(f, Value::Undefined, &[]) {
+            Ok(v) => self.vm.truthy(v),
+            Err(e) => {
+                self.report(e);
+                false
+            }
         }
     }
     pub fn soon_close(&mut self, me: NodeId) {

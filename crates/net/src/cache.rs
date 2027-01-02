@@ -27,7 +27,7 @@ wire! {
     }
 }
 
-/// The fields that are kept. All others say nothing about a later use.
+/// The fields that a server says anew when its file is still the same.
 const FIELDS: [&str; 10] = ["content-type", "location", "cache-control", "expires", "date", "age", "last-modified", "etag", "vary", "pragma"];
 
 /// The name of a file for an address, as one site uses it.
@@ -46,7 +46,7 @@ fn parts(field: &str) -> impl Iterator<Item = (String, Option<&str>)> {
 
 impl Kept {
     pub fn new(url: &str, answer: &Answer, asked: i64, came: i64) -> Self {
-        let headers = answer.headers.iter().filter(|h| FIELDS.contains(&&*h.0)).cloned().collect();
+        let headers = answer.headers.iter().filter(|h| !matches!(&*h.0, "set-cookie" | "set-cookie2" | "connection" | "keep-alive" | "transfer-encoding")).cloned().collect();
         Self { url: url.to_owned(), status: answer.status, headers, asked: asked.max(0) as u64, came: came.max(0) as u64, body: Bytes::default() }
     }
     pub fn header(&self, name: &str) -> Option<&str> {

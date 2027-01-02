@@ -184,6 +184,9 @@ pub struct World {
     pub name: RefCell<String>,
     pub referrer: RefCell<String>,
     pub modified: RefCell<String>,
+    /// Nobody sees the page now, or its window does not have the keyboard.
+    pub hidden: Cell<bool>,
+    pub away: Cell<bool>,
     /// `document.open` began the page anew, and nobody closed it yet.
     pub reopened: Cell<bool>,
     /// How often a name was asked for that stands in an ID or a name somewhere: for the variables that elements are.
@@ -240,6 +243,8 @@ impl World {
             name: RefCell::default(),
             referrer: RefCell::default(),
             modified: RefCell::default(),
+            hidden: Cell::default(),
+            away: Cell::default(),
             reopened: Cell::default(),
             names: RefCell::new((u64::MAX, HashSet::new())),
         }
@@ -261,6 +266,16 @@ impl World {
             own.0 = doc.version();
         }
         own.1.contains(name)
+    }
+    /// Whether anybody hears the wheel who can refuse it.
+    pub fn has_active_wheel(&self) -> bool {
+        let wheel = Atom::new("wheel");
+        if self.heard.borrow().get(&wheel).is_none_or(|n| *n == 0) {
+            return false;
+        }
+        let doc = self.doc.borrow();
+        let wide = |n: &Name| *n == crate::events::Target::Window.name() || [Some(doc.root()), doc.html(), doc.body()].into_iter().flatten().any(|d| *n == crate::events::Target::Node(d).name());
+        self.listeners.borrow().iter().any(|(n, all)| all.iter().any(|l| l.kind == wheel && !l.passive.unwrap_or_else(|| wide(n))))
     }
     pub fn ask(&self, what: Ask) {
         self.asks.borrow_mut().push(what);
