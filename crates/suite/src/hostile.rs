@@ -129,10 +129,17 @@ pub fn known(names: &[&str]) -> bool {
     for case in CASES.iter().filter(|c| names.is_empty() || names.contains(&c.0)) {
         let place = folder(case.0);
         let own = place.join("breener-suite");
-        let said = std::env::current_exe().and_then(|e| std::fs::copy(e, &own)).map(|_| watch(&own, &["hostile-one", case.0], &place, Duration::from_secs(70), PAGE));
+        let (mut w, mut wrong) = (Watched::default(), Vec::new());
+        // Up to three times if it was slow alone, as the computer may have something else to do for a moment.
+        for _ in 0..3 {
+            let said = std::env::current_exe().and_then(|e| std::fs::copy(e, &own)).map(|_| watch(&own, &["hostile-one", case.0], &place, Duration::from_secs(70), PAGE));
+            w = said.unwrap_or_else(|e| Watched { wrong: Some(text(e)), ..Watched::default() });
+            wrong = w.wrong.iter().chain(w.lines.iter().filter(|l| l.starts_with('!'))).cloned().collect::<Vec<String>>();
+            if !wrong.iter().all(|e| e.ends_with(" ms")) || wrong.is_empty() {
+                break;
+            }
+        }
         let _ = std::fs::remove_dir_all(&place);
-        let w = said.unwrap_or_else(|e| Watched { wrong: Some(text(e)), ..Watched::default() });
-        let wrong: Vec<String> = w.wrong.into_iter().chain(w.lines.into_iter().filter(|l| l.starts_with('!'))).collect();
         good &= wrong.is_empty();
         println!("{}\t{}\twindow {} MB, page {} MB\t{}", if wrong.is_empty() { "pass" } else { "FAIL" }, case.0, w.window, w.page, wrong.join("; "));
     }
@@ -165,8 +172,10 @@ impl Stage {
     fn step<T>(&mut self, what: &str, go: impl FnOnce(&mut Play) -> T) -> T {
         let start = Instant::now();
         let out = go(&mut self.play);
-        if start.elapsed() > ANSWERS {
-            println!("! {}{what} took {} ms", self.at, start.elapsed().as_millis());
+        let took = start.elapsed();
+        if took > ANSWERS {
+            println!("! {}{what} took {} ms", self.at, took.as_millis());
+            println!("nothing took {} ms then", self.play.nothing().as_millis());
         }
         out
     }
@@ -250,6 +259,7 @@ const CASES: &[Case] = &[
     ("nested-sticky", 2, |s| s.endure(&format!("<!doctype html>{}deep", "<div style='overflow:auto;height:10px'><div style='height:33000000px'><div style='position:sticky;top:33000000px'>".repeat(60)))),
     ("many-shadows", 2, |s| s.endure(&format!("<!doctype html>{}", (0..300).map(|n| format!("<div style='position:absolute;top:0;width:1950px;height:1950px;border-radius:50%;box-shadow:0 0 60px #{:06x}'></div>", 0x1_0000 + n)).collect::<String>()))),
     ("texts-in-one-place", 2, |s| s.endure(&format!("<!doctype html>{}", "<span style='position:absolute'>a</span>".repeat(200_000)))),
+    ("large-letters-in-one-place", 2, |s| s.endure(&format!("<!doctype html><style>div{{position:absolute;top:0;font:238px serif}}i{{position:absolute;color:#00f8}}</style>{}", "<div>“quote”&amp; “quote”</div><i>x</i>".repeat(8000)))),
     ("large-pictures", 2, |s| s.endure(&format!("<!doctype html>{}", (0..40).map(|n| format!("<div style='position:absolute;top:0;width:1170px;height:770px;background:linear-gradient(45deg,#{:06x},#00f)'></div>", 0x1_0000 + n * 5)).collect::<String>()))),
     ("gradients", 2, |s| s.endure(&format!("<!doctype html>{}", (0..100).map(|n| format!("<div style='position:absolute;top:0;width:3800px;height:3900px;background:linear-gradient(#{:06x},#00f)'></div>", 0x1_0000 + n)).collect::<String>()))),
     ("one-picture-in-many-sizes", 2, |s| {

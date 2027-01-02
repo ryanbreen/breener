@@ -110,10 +110,10 @@ fn figures(b: &mut Browser, tools: &mut Tools, surface: &mut Surface) -> Result<
         if !b.scroll_to(0, y) {
             break;
         }
+        let start = Instant::now();
         b.listen();
         let Some(t) = b.tab_mut() else { break };
         let scene = t.scene.clone();
-        let start = Instant::now();
         surface.batch(|fb| draw::draw(fb, tools, &mut t.brush, &scene, Area::new(0, 0, w, h), scale, t.scroll, &t.scrollers, &[], false));
         sent.push(start.elapsed().as_secs_f64() * 1e3);
         steps = steps.max(tools.steps);
