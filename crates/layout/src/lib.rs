@@ -376,6 +376,37 @@ impl<'a> Layout<'a> {
         (rw, rh)
     }
 
+    /// The borders and the padding above and below.
+    fn around(&self, id: BoxId) -> f32 {
+        let (border, padding) = self.edges(id, 0.0);
+        border[0] + border[2] + padding[0] + padding[2]
+    }
+
+    /// The height in which a box stands, if the sheets alone say it. A picture as high as that has its width from there.
+    fn room_above(&self, id: BoxId, deep: usize) -> Option<f32> {
+        let p = self.tree[id].parent;
+        if p == id || deep > 24 || self.style(id).is_placed() {
+            return None;
+        }
+        let (b, s) = (&self.tree[p], self.style(p));
+        if matches!(b.kind, Kind::Inline) || b.node.is_none() && s.height.is_auto() && s.display == Display::Block {
+            return self.room_above(p, deep + 1);
+        }
+        let around = self.around(p);
+        let over = if s.height.is_auto() || s.height.has_part() { self.room_above(p, deep + 1) } else { None };
+        let h = if s.height.is_auto() { self.stretched(p, over?)? } else { Self::outer(s, s.height.of(over), around)? };
+        let h = Self::outer(s, s.max_height.of(over), around).map_or(h, |m| h.min(m));
+        Some((Self::outer(s, s.min_height.of(over), around).map_or(h, |m| h.max(m)) - around).max(0.0))
+    }
+
+    /// The height of a box that fills a row of boxes, of which H is the height.
+    fn stretched(&self, id: BoxId, h: f32) -> Option<f32> {
+        let (s, over) = (self.style(id), self.style(self.tree[id].parent));
+        let row = matches!(over.display, Display::Flex | Display::InlineFlex) && matches!(over.flex_direction, FlexDirection::Row | FlexDirection::RowReverse) && over.flex_wrap == FlexWrap::NoWrap;
+        let fills = row && s.height.is_auto() && !s.margin[0].is_auto() && !s.margin[2].is_auto() && Self::place_of(s, over, true) == Place::Stretch;
+        fills.then(|| (h - s.margin[0].or_zero(0.0) - s.margin[2].or_zero(0.0)).max(0.0))
+    }
+
     /// The smallest and the largest width that a box asks for by what is in it, border and all.
     fn widths(&self, id: BoxId) -> (f32, f32) {
         if let Some(&w) = self.widths.borrow().get(&id) {
@@ -388,7 +419,9 @@ impl<'a> Layout<'a> {
         let own = Self::outer(s, s.width.of(None), around);
         let inner = || {
             if let Kind::Replaced(r) = &b.kind {
-                let (w, _) = self.replaced_size(id, r, &Space::new(f32::INFINITY, None));
+                let tall = self.room_above(id, 0);
+                let fills = tall.filter(|_| s.height.is_auto()).and_then(|h| self.stretched(id, h));
+                let (w, _) = self.replaced_size(id, r, &Space { fixed: (None, fills), ..Space::new(f32::INFINITY, tall) });
                 let w = if w.is_finite() { w } else { r.natural.width.unwrap_or(0.0) };
                 let w = w + around;
                 // One that is a part of its room can become as narrow as that is.
@@ -398,9 +431,13 @@ impl<'a> Layout<'a> {
                 let w = self.math_width(id);
                 return (w, w);
             }
-            if let (Some(h), Some((ratio, _))) = (s.height.of(None), s.aspect_ratio) {
-                let w = h * ratio + around;
-                return (w, w);
+            if let Some((ratio, _)) = s.aspect_ratio {
+                let (inside, h) = (self.around(id), if s.height.is_auto() || s.height.has_part() { self.room_above(id, 0) } else { None });
+                let h = if s.height.is_auto() { h.and_then(|h| self.stretched(id, h)) } else { Self::outer(s, s.height.of(h), inside) };
+                if let Some(h) = h {
+                    let w = if s.box_sizing == BoxSizing::Border { (h * ratio).max(around) } else { (h - inside).max(0.0) * ratio + around };
+                    return (w, w);
+                }
             }
             let (min, max) = self.inner_widths(id);
             (min + around, max.max(min) + around)
