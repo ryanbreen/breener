@@ -338,6 +338,10 @@ impl<'a> Painter<'a> {
     /// Draw a box that is drawn as one: a stacking context if REAL, or a float or another box whose inside comes before
     /// what is behind it in the text.
     fn one(&mut self, f: &Frag, x: f32, y: f32, env: &Env, real: bool) {
+        // The rest would be cut off.
+        if self.items.len() > crate::LIST / size_of::<Item>() {
+            return;
+        }
         let s = self.style(f.id);
         let (x, y) = self.corner(f, x, y);
         // Pages lay a box that cannot be seen over what opens and closes.

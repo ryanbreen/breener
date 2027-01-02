@@ -10,7 +10,7 @@ use breener_page::scene::{Color, Item, Layer, Rect, Scene, Text};
 use libgfx::blit::{blit_over, blit_over_parts, Source};
 use libgfx::surface::{Rect as Area, Surface};
 use libgfx::ttf_font::{draw_runs, CachedFont, Font, TextRun};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 type Ink4 = libgfx::color::Color;
@@ -27,7 +27,7 @@ pub fn bytes(number: u16) -> Option<Vec<u8>> {
 }
 
 /// How many steps a frame has. One is about what it takes to compare two places. The busiest of the pages that
-/// docs/tests.md names takes a tenth of them.
+/// docs/tests.md names takes a twentieth of them.
 pub const STEPS: u64 = 60_000_000;
 /// How long a frame waits for shapes that are being made, and how long it draws letters that it has not drawn before.
 /// What is late comes with the next frame.
@@ -107,31 +107,48 @@ impl Face {
             self.bad.clear();
         }
     }
-    /// Draw the letters of a text where the device keeps them, those that are not there yet. Whether all are.
-    fn prepare(&mut self, text: &str, size: f32, budget: &mut Budget) -> bool {
-        let Ok(size26) = Font::size26(size) else { return false };
-        if !self.bad.is_empty() && !text.chars().filter(|c| self.bad.contains(&(size26, *c))).all(|_| budget.spend(STEPS / 30)) {
-            return false;
+    /// The letters of a text that the device does not have yet.
+    fn missing<'a>(&'a self, text: &'a str, size: i32) -> impl Iterator<Item = char> + 'a {
+        let there = self.there.get(&size);
+        text.chars().filter(move |c| match *c as usize {
+            n @ 0..=0xffff => there.is_none_or(|t| t[n / 64] >> (n % 64) & 1 == 0),
+            _ => !self.high.contains(&(size, *c)),
+        })
+    }
+    /// Draw the letters of these texts where the device keeps them, and leave out the texts for which there is no time.
+    /// All of one size go together, as the device takes long to begin and to end.
+    fn ready(&mut self, runs: &mut Vec<TextRun>, budget: &mut Budget) {
+        fn text<'s>(r: &TextRun<'s>) -> &'s str {
+            std::str::from_utf8(r.bytes).unwrap_or_default()
         }
-        let there = self.there.get(&size26);
-        let is_there = |c: &char| match *c as usize {
-            n @ 0..=0xffff => there.is_some_and(|t| t[n / 64] >> (n % 64) & 1 == 1),
-            _ => self.high.contains(&(size26, *c)),
-        };
-        let mut missing: Vec<char> = text.chars().filter(|c| !is_there(c)).collect();
-        if missing.is_empty() {
-            return true;
+        let mut sizes: BTreeMap<i32, (f32, Vec<char>)> = BTreeMap::new();
+        for r in runs.iter() {
+            let Ok(size) = Font::size26(r.size) else { continue };
+            let mut missing = self.missing(text(r), size).peekable();
+            if missing.peek().is_some() {
+                sizes.entry(size).or_insert((r.size, Vec::new())).1.extend(missing);
+            }
         }
+        for (size26, (size, missing)) in sizes {
+            self.prepare(missing, size, size26, budget);
+        }
+        runs.retain(|r| Font::size26(r.size).is_ok_and(|size| {
+            self.missing(text(r), size).next().is_none() && (self.bad.is_empty() || text(r).chars().filter(|c| self.bad.contains(&(size, *c))).all(|_| budget.spend(STEPS / 30)))
+        }));
+    }
+    fn prepare(&mut self, mut missing: Vec<char>, size: f32, size26: i32, budget: &mut Budget) {
         missing.sort_unstable();
         missing.dedup();
-        for some in missing.chunks(if self.strange { 4 } else { 64 }) {
+        // Few at once if they are large, as the clock is read between them.
+        let few = (if self.strange { 4.0 } else { 64.0 } * (32.0 / size).powi(2).min(1.0)).ceil() as usize;
+        for some in missing.chunks(few.max(1)) {
             let before = self.font.cache_stats();
             if before.entries + some.len() > GLYPHS || before.bytes > GLYPH_BYTES || budget.glyphs == 0 {
-                return false;
+                return;
             }
             if budget.any && Instant::now() > budget.letters {
                 budget.late = true;
-                return false;
+                return;
             }
             budget.any = true;
             let part: String = some.iter().collect();
@@ -150,7 +167,6 @@ impl Face {
             }
             some.iter().for_each(|c| self.note(size26, *c));
         }
-        true
     }
 }
 
@@ -472,8 +488,9 @@ impl<'s> Texts<'s> {
                 r.y = (Px::from(r.y) - Px::from((f.font.metrics(r.size).ascender + 0.5) as i32)).get();
                 let n = r.bytes.len() as u64;
                 // Each letter is looked for among all, and may meet each other one of its text.
-                budget.spend(n * (16 + known / 4 + colors) + n * n / 4) && std::str::from_utf8(r.bytes).is_ok_and(|t| f.prepare(t, r.size, budget))
+                std::str::from_utf8(r.bytes).is_ok() && budget.spend(n * (16 + known / 4 + colors) + n * n / 4)
             });
+            f.ready(&mut runs, budget);
             draw_runs(fb, &mut f.font, &runs);
         }
     }

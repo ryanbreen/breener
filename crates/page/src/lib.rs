@@ -7,7 +7,7 @@ pub use breener_wire as wire;
 /// How many bytes one picture can have on its way to the window.
 pub const PICTURE: usize = 96 << 20;
 /// How much memory the list of a page can take in the window. What is more is left out at its end.
-const LIST: usize = 96 << 20;
+pub(crate) const LIST: usize = 96 << 20;
 
 pub use breener_text::{font, PICTURES};
 mod after;
@@ -41,8 +41,15 @@ pub struct Line {
     to: Box<dyn FnMut(FromPage)>,
     /// What came while something else was waited for.
     held: VecDeque<ToPage>,
+    /// How long it took until the window had what was said, which is no work of the page.
+    saying: Duration,
 }
 impl Line {
+    fn say(&mut self, m: FromPage) {
+        let start = Instant::now();
+        (self.to)(m);
+        self.saying += start.elapsed();
+    }
     fn font(&mut self, number: u16, part: Option<(u32, u32)>) -> Option<Vec<u8>> {
         (self.to)(FromPage::Font { number, part });
         loop {
@@ -116,7 +123,7 @@ const PATIENCE: Duration = Duration::from_secs(4);
 
 /// Run a page until the window hangs up.
 pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
-    let line = Rc::new(RefCell::new(Line { from, to, held: VecDeque::new() }));
+    let line = Rc::new(RefCell::new(Line { from, to, held: VecDeque::new(), saying: Duration::ZERO }));
     let other = line.clone();
     let fonts = Fonts::new(1.0, Box::new(move |n, part| other.borrow_mut().font(u16::try_from(n).ok()?, part)));
     let blank = Url::parse("about:blank").unwrap_or_else(|| unreachable!("this is an address"));
@@ -196,7 +203,7 @@ fn escaped(text: &str) -> String {
 
 impl Page {
     fn say(&self, m: FromPage) {
-        (self.line.borrow_mut().to)(m);
+        self.line.borrow_mut().say(m);
     }
     fn doc(&self) -> Option<&Document> {
         match &self.body {
@@ -477,8 +484,9 @@ impl Page {
                     self.dirty = false;
                     self.repaint = false;
                     let start = Instant::now();
+                    self.line.borrow_mut().saying = Duration::ZERO;
                     self.lay_out(doc, &sheets, matches!(body, Body::Done(_)));
-                    self.took = start.elapsed();
+                    self.took = start.elapsed().saturating_sub(self.line.borrow().saying);
                     self.shown = Some(Instant::now());
                 }
             } else if self.repaint {
@@ -740,7 +748,7 @@ impl Page {
         let took = start.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
         scene::shorten(&mut items, &mut links, LIST);
         let line = &self.line;
-        self.pictures.settle(doc, &self.fonts, |id, image| (line.borrow_mut().to)(match image {
+        self.pictures.settle(doc, &self.fonts, |id, image| line.borrow_mut().say(match image {
             Some(i) => FromPage::Picture { id, w: i.w, h: i.h, opaque: i.opaque, pixels: Bytes(i.pixels.into_flattened()) },
             None => FromPage::Forget { id },
         }));

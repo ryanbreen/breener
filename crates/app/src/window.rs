@@ -760,7 +760,8 @@ impl Window {
             return None;
         }
         let high = (page.h as f32 * room / t.scene.h).max(36.0).min(page.h as f32 - 4.0);
-        let y = (page.h as f32 - 4.0 - high) * t.scroll.1 / (t.scene.h - room);
+        // The part comes first, as a page can be so long that nothing may be multiplied with it.
+        let y = (page.h as f32 - 4.0 - high) * (t.scroll.1 / (t.scene.h - room)).clamp(0.0, 1.0);
         Some(Rect::new(page.right() - 10, page.y + 2 + y as i32, 8, high as i32))
     }
     fn drag_thumb(&mut self, y: i32, held: f32) {
