@@ -557,6 +557,29 @@ fn grow(columns: &mut [Column], want: f32, get: impl Fn(&Column) -> f32, set: im
     if add <= 0.0 {
         return;
     }
+    // A column that is a part of the table takes that part of the cell, and the others share the rest.
+    let parts: f32 = columns.iter().map(|c| c.part).sum();
+    if parts > 0.0 && columns.iter().any(|c| c.part == 0.0) {
+        let rest: f32 = columns.iter().filter(|c| c.part == 0.0).map(&get).sum();
+        let left = ((1.0 - parts).max(0.0) * want).max(rest);
+        let scale = (want - left).max(0.0) / parts;
+        let others = columns.iter().filter(|c| c.part == 0.0).count() as f32;
+        for c in columns.iter_mut() {
+            let own = if c.part > 0.0 { c.part * scale } else if rest > 0.0 { get(c) * left / rest } else { left / others };
+            if own > get(c) {
+                set(c, own);
+            }
+        }
+        let have: f32 = columns.iter().map(&get).sum();
+        if have + 0.01 >= want {
+            return;
+        }
+        return grow_by(columns, want - have, get, set);
+    }
+    grow_by(columns, add, get, set)
+}
+
+fn grow_by(columns: &mut [Column], add: f32, get: impl Fn(&Column) -> f32, set: impl Fn(&mut Column, f32)) {
     // Columns without a width of their own grow first.
     let open = columns.iter().any(|c| !c.fixed && c.part == 0.0);
     let takes = |c: &Column| !open || !c.fixed && c.part == 0.0;

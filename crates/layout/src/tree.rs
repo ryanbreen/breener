@@ -721,7 +721,10 @@ impl<'a> Builder<'a> {
         let (mut here, doc) = (Some(id), self.src.doc);
         let node = std::iter::from_fn(|| { let b = here?; here = Some(self.boxes[b as usize].parent).filter(|p| *p != b); Some(b) }).take(600).find_map(|b| self.boxes[b as usize].node);
         let lang = node.and_then(|n| std::iter::once(n).chain(doc.ancestors(n)).find_map(|n| doc.el(n)?.any_attr(a::LANG))).unwrap_or("");
-        lang.split('-').next().unwrap_or("").to_ascii_lowercase()
+        let mut parts = lang.split('-');
+        let first = parts.next().unwrap_or("").to_ascii_lowercase();
+        // Written in another script than its own, a language has no rules of its own here.
+        if parts.any(|p| p.len() == 4 && p.is_ascii() && !p.eq_ignore_ascii_case("latn") && !(first == "el" && p.eq_ignore_ascii_case("grek"))) { String::new() } else { first }
     }
 
     fn text(&mut self, f: &mut Filling, text: &str, id: BoxId) {

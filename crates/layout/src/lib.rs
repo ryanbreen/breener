@@ -407,6 +407,8 @@ impl<'a> Layout<'a> {
         };
         let (mut min, mut max) = match (own, &s.width) {
             (Some(w), _) if matches!(b.kind, Kind::Replaced(_)) && s.max_width.has_part() => (around.min(w), w),
+            // A table is never more narrow than what is in it.
+            (Some(w), _) if matches!(s.display, Display::Table | Display::InlineTable) => { let w = w.max(inner().0); (w, w) }
             (Some(w), _) => (w, w),
             (None, Len::MinContent) => { let w = inner(); (w.0, w.0) }
             (None, Len::MaxContent) => { let w = inner(); (w.1, w.1) }

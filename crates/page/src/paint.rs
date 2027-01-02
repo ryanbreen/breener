@@ -722,6 +722,33 @@ impl<'a> Painter<'a> {
         r
     }
 
+    /// A shadow that falls into the box AT. A soft one is a few rings, one inside the other, of a part of the color each.
+    fn inset(&mut self, sh: &Shadow, at: Rect, radius: [f32; 4], color: Rgba, fade: f32) {
+        const DEPTHS: [f32; 8] = [-0.77, -0.44, -0.24, -0.08, 0.08, 0.24, 0.44, 0.77];
+        let soft = sh.blur > 0.5;
+        let depths = if soft { &DEPTHS[..] } else { &[0.0][..] };
+        let mut color = rgba(color, fade);
+        if soft {
+            let part = 1.0 - (1.0 - f32::from(color[3]) / 255.0).max(0.0).powf(1.0 / DEPTHS.len() as f32);
+            color[3] = (part * 255.0).round() as u8;
+        }
+        if color[3] == 0 || at[2] <= 0.0 || at[3] <= 0.0 {
+            return;
+        }
+        for depth in depths {
+            let d = sh.spread + depth * sh.blur;
+            let width = [d + sh.y, d - sh.x, d - sh.y, d + sh.x].map(|n| n.max(0.0));
+            if width == [0.0; 4] {
+                continue;
+            }
+            self.items.push(if width[0] + width[2] >= at[3] || width[1] + width[3] >= at[2] {
+                Item::Round { at, radius, color }
+            } else {
+                Item::Ring { at, radius, width, color }
+            });
+        }
+    }
+
     /// The background, the shadow, and the border of a box.
     fn decorate(&mut self, f: &Frag, x: f32, y: f32, env: &Env) {
         let s = self.style(f.id);
@@ -803,6 +830,12 @@ impl<'a> Painter<'a> {
                     let pad = self.part(f, at, BoxPart::Padding);
                     self.pictures(s, at, pad, r, [f.padding[0], f.padding[1], f.padding[2], f.padding[3]], env);
                 }
+            }
+            for sh in s.shadows.iter().rev().filter(|sh| sh.inset) {
+                let pad = self.part(f, at, BoxPart::Padding);
+                let edge = [pad[1] - at[1], at[0] + at[2] - pad[0] - pad[2], at[1] + at[3] - pad[1] - pad[3], pad[0] - at[0]];
+                let radius = [r[0] - edge[3].max(edge[0]), r[1] - edge[1].max(edge[0]), r[2] - edge[1].max(edge[2]), r[3] - edge[3].max(edge[2])].map(|n| n.max(0.0));
+                self.inset(sh, pad, radius, sh.color.with(s.color), env.fade);
             }
             if f.edges.is_none() {
                 self.border(s, at, f.border, r, env.fade);
