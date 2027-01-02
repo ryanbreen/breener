@@ -131,11 +131,12 @@ pub fn reset(doc: &mut Document, index: &Index, form: NodeId) {
     for &n in index.fields(form) {
         for n in options(doc, n).into_iter().chain([n]) {
             if let Some(s) = doc.el_mut(n).and_then(|e| e.state.as_mut()) {
-                (s.value, s.checked, s.indeterminate, s.chosen, s.tried) = (None, None, false, None, false);
+                (s.value, s.written, s.checked, s.indeterminate, s.chosen, s.tried) = (None, false, None, false, None, false);
                 s.files.clear();
             }
         }
     }
+    crate::settle(doc, index);
 }
 /// A number, a date, or a slider goes so many steps up or down. Whether it says something else is given back.
 pub fn step(doc: &mut Document, n: NodeId, by: f64) -> bool {

@@ -485,6 +485,8 @@ impl<'a> Layout<'a> {
             (Some(w), _) => (w, w),
             (None, Len::MinContent) => { let w = inner(); (w.0, w.0) }
             (None, Len::MaxContent) => { let w = inner(); (w.1, w.1) }
+            // A control that is a part of its room can become as narrow as that is.
+            _ if s.control && s.width.has_part() => (around, inner().1),
             _ => inner(),
         };
         let word = |len: &Len| match len {
@@ -644,7 +646,8 @@ impl<'a> Layout<'a> {
         }
         frag.h = match height {
             Some(h) if table || s.display == Display::Cell => h.max(natural),
-            Some(h) => h,
+            // What a legend takes beyond the border comes off the height.
+            Some(h) => if b.legend.is_some() { h.max(ay) } else { h },
             None => self.clamp_height(id, natural, space, ay),
         };
         if frag.h != natural {
@@ -655,11 +658,21 @@ impl<'a> Layout<'a> {
         // What is left of a height can go above the content.
         let free = frag.h - ay - inside.h;
         let down = match s.align_content {
+            Place::Normal if s.inside > 0 && free > 0.0 => free / 2.0,
             Place::Center if free > 0.0 => free / 2.0,
             Place::End | Place::FlexEnd if free > 0.0 => free,
             _ => 0.0,
         };
-        let down = if matches!(s.display, Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot) { down } else { 0.0 };
+        let down = match s.display {
+            Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot => down,
+            // The row can add more of the same.
+            Display::Cell => match s.vertical_align {
+                VerticalAlign::Middle => free.max(0.0) / 2.0,
+                VerticalAlign::Bottom => free.max(0.0),
+                _ => 0.0,
+            },
+            _ => 0.0,
+        };
         for c in frag.children.iter_mut() {
             c.move_by(corner.0, corner.1 + down);
         }
@@ -690,11 +703,13 @@ impl<'a> Layout<'a> {
         let m = |n: usize| s.margin[n].of(Some(w));
         let first = out.len();
         let mut f = self.alone(id, &Space::shrink(w, None), out);
-        let (top, high) = (m(0).unwrap_or(0.0), f.h + m(0).unwrap_or(0.0) + m(2).unwrap_or(0.0));
         f.x = border[3] + padding[3] + self.across(group, m(3), m(1), f.w, w);
-        f.y = top + ((border[0] - high) / 2.0).max(0.0);
+        // Its middle and that of the border are one line, and what goes over at the top makes the group higher.
+        let over = (m(0).unwrap_or(0.0) + (f.h - border[0]) / 2.0).max(0.0);
+        f.y = over + (border[0] - f.h) / 2.0;
         shift(out, first, f.x, f.y);
-        (f, (high - border[0]).max(0.0), out.len() - first)
+        let low = (f.y + f.h + m(2).unwrap_or(0.0)).max(over + border[0]);
+        (f, (low - border[0]).max(0.0), out.len() - first)
     }
 
     /// A table with its captions, which stand outside of its border.

@@ -397,7 +397,7 @@ impl Page {
             let bytes_url: Rc<str> = self.url.bare().to_string().into();
             self.pictures.wanted.borrow_mut().retain(|u| *u != bytes_url);
             parser.feed(&text);
-            self.body = Body::Done(Box::new(parser.end()));
+            self.body = Body::Done(Box::new(breener_form::settled(parser.end())));
             self.dirty = true;
             return;
         }
@@ -408,7 +408,7 @@ impl Page {
             let (doc, bad) = breener_html::xml::parse(&text);
             let is_known = doc.html().and_then(|h| doc.el(h)).is_some_and(|e| matches!(e.name, a::HTML | a::SVG));
             if is_known && (bad.is_none() || doc.body().is_some()) {
-                self.body = Body::Done(Box::new(doc));
+                self.body = Body::Done(Box::new(breener_form::settled(doc)));
                 self.dirty = true;
                 return;
             }
@@ -439,7 +439,7 @@ impl Page {
         self.body = match std::mem::replace(&mut self.body, Body::Unread(Vec::new())) {
             Body::Reading(mut p, mut d) => {
                 p.feed(&d.decode(&[], true));
-                Body::Done(Box::new(p.end()))
+                Body::Done(Box::new(breener_form::settled(p.end())))
             }
             other => other,
         };
@@ -456,7 +456,7 @@ impl Page {
             escaped(rest).replace('\n', "</p><p>"),
             escaped(&self.url.to_string())
         );
-        self.body = Body::Done(Box::new(breener_html::parse(&text)));
+        self.body = Body::Done(Box::new(breener_form::settled(breener_html::parse(&text))));
         self.first = Some(Instant::now());
         self.dirty = true;
     }

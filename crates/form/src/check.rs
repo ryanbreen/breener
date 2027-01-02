@@ -64,7 +64,7 @@ pub fn range(e: &Element, kind: Kind) -> Range {
         min = min.or(Some(0.0));
         max = max.or(Some(100.0));
     }
-    Range { kind, min, max, step, base: if kind == Kind::Range && !has(e, names::min()) { first().unwrap_or(0.0).min(0.0).max(0.0) } else { base } }
+    Range { kind, min, max, step, base }
 }
 impl Range {
     /// Whether time runs over midnight between its ends.
@@ -158,7 +158,9 @@ pub fn wrong(doc: &Document, index: &Index, n: NodeId) -> Vec<Wrong> {
         Kind::Radio => {
             let all = index.group(doc, &n);
             let asked = all.iter().any(|o| doc.el(*o).is_some_and(|e| has(e, names::required())));
-            missing(&mut out, asked && !all.iter().any(|o| doc.el(*o).is_some_and(Element::is_checked)));
+            // One without a name is in no group, and nobody can answer for it.
+            let named = e.attr(a::NAME).is_some_and(|n| !n.is_empty());
+            missing(&mut out, named && asked && !all.iter().any(|o| doc.el(*o).is_some_and(Element::is_checked)));
         }
         Kind::File => missing(&mut out, required && e.state.as_ref().is_none_or(|s| s.files.is_empty())),
         Kind::Select => {
@@ -219,8 +221,8 @@ fn words(e: &Element, kind: Kind, v: &str, out: &mut Vec<Wrong>) {
             }
         }
     }
-    // What the page itself wrote may be of any length.
-    if e.state.as_ref().is_none_or(|s| s.value.is_none()) {
+    // What the page itself wrote may be of any length, and what its scripts wrote.
+    if e.state.as_ref().is_none_or(|s| s.value.is_none() || !s.written) {
         return;
     }
     let count = v.encode_utf16().count() as i64;
@@ -286,7 +288,7 @@ mod tests {
         let mut doc = page(text);
         let n = by_id(&doc, "x");
         if let Some(t) = typed {
-            crate::set_value(&mut doc, n, t);
+            crate::write(&mut doc, n, t);
         }
         let out = wrong(&doc, &Index::new(&doc), n);
         for w in &out {

@@ -1,6 +1,7 @@
 //! Breener against the tests of others, and against damage. The tests themselves are not here: docs/tests.md says
 //! where they come from and how many pass.
 
+mod cases;
 mod damage;
 mod hostile;
 mod html;
@@ -14,6 +15,8 @@ breener-suite tree FOLDER [--show]        web-platform-tests, html/syntax/parsin
 breener-suite reftest ROOT OUT FOLDER...  web-platform-tests: all tests in these folders of ROOT that are compared with
                                           another page, and a line on each in the file OUT
 breener-suite pairs ROOT OUT TEST...      tests as OUT/N-test.png and OUT/N-ref.png, with a line on each
+breener-suite cases FILE                  what has to come of cookies and of fields, as scripts/cases.py and
+                                          scripts/chance.py write it down
 breener-suite random COUNT [FIRST]        pages made by chance, from number FIRST on
 breener-suite page NUMBER                 the text of one of them
 breener-suite least NUMBER                that page cut down to what it takes to fail
@@ -39,6 +42,7 @@ fn main() {
         ["tree", folder] => html::construction(Path::new(folder), show),
         ["reftest", root, out, ref folders @ ..] => reftest::run(Path::new(root), Path::new(out), folders),
         ["pairs", root, out, ref tests @ ..] => tests.iter().enumerate().for_each(|(n, t)| reftest::pair(Path::new(root), &format!("{out}/{n}"), t)),
+        ["cases", file] => end(cases::run(Path::new(file))),
         ["random", count, ref first @ ..] => end(damage::pages(first.first().map_or(0, |n| number(n)), number(count))),
         ["page", n] => println!("{}", damage::page(number(n))),
         ["least", n] => damage::least(number(n)),

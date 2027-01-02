@@ -14,7 +14,7 @@ pub use act::{click, details_of, found, label_of, label_target, neighbor, order,
 pub use check::{email, is_barred, message, range, wrong, Range, Wrong};
 pub use edit::{around, next, prev, word_end, word_start, Past};
 pub use pattern::fits;
-pub use send::{entries, form_encoded, multipart, plain, submission, Encode, Entry, Given, Method, Part, Sent};
+pub use send::{boundary, entries, form_encoded, multipart, plain, submission, Encode, Entry, Given, Method, Part, Sent};
 
 use breener_dom::{a, Atom, Document, Element, Kind as NodeKind, NodeId, Ns};
 use std::collections::HashMap;
@@ -203,6 +203,24 @@ impl Index {
     }
 }
 
+/// A document that was just read, where of several round buttons of one group that the page wants to be on the last one is.
+pub fn settled(mut doc: Document) -> Document {
+    let index = Index::new(&doc);
+    settle(&mut doc, &index);
+    doc
+}
+pub(crate) fn settle(doc: &mut Document, index: &Index) {
+    for group in index.groups.values() {
+        let is_on = |doc: &Document, n: NodeId| doc.el(n).is_some_and(Element::is_checked);
+        let Some(last) = group.iter().copied().rfind(|n| is_on(doc, *n)) else { continue };
+        for &n in group.iter().filter(|n| **n != last) {
+            if let Some(e) = doc.el_mut(n).filter(|e| e.is_checked()) {
+                e.state().checked = Some(false);
+            }
+        }
+    }
+}
+
 /// Whether nobody can use it, by its own word or by that of a `fieldset` around it, whose first `legend` is free.
 pub fn is_disabled(doc: &Document, n: NodeId) -> bool {
     let Some(e) = doc.el(n).filter(|e| e.ns == Ns::Html) else { return false };
@@ -373,7 +391,14 @@ pub fn choose(doc: &mut Document, n: NodeId, these: &[NodeId]) {
     }
 }
 
-/// Say something else in a field, as a person or a script does it. The caret goes to the end.
+/// Say something else in a field, as a person does it. The caret goes to the end.
+pub fn write(doc: &mut Document, n: NodeId, text: &str) {
+    set_value(doc, n, text);
+    if let Some(e) = doc.el_mut(n) {
+        e.state().written = true;
+    }
+}
+/// The same as a page's script does it, which can say what is too long for a person.
 pub fn set_value(doc: &mut Document, n: NodeId, text: &str) {
     match kind(doc, n) {
         Some(Kind::Select) => {
@@ -390,7 +415,7 @@ pub fn set_value(doc: &mut Document, n: NodeId, text: &str) {
             let end = text.chars().count() as u32;
             if let Some(e) = doc.el_mut(n) {
                 let s = e.state();
-                (s.value, s.chosen) = (Some(text.into()), Some((end, end)));
+                (s.value, s.chosen, s.written) = (Some(text.into()), Some((end, end)), false);
             }
         }
         _ => {}
@@ -478,9 +503,9 @@ mod tests {
             ("<input id=x type=datetime-local value='2024-02-03 04:05:00'>", "2024-02-03T04:05"),
             ("<input id=x type=range>", "50"),
             ("<input id=x type=range min=10 max=5>", "10"),
-            ("<input id=x type=range value=7 step=5>", "5"),
-            ("<input id=x type=range value=7.5 step=5>", "10"),
-            ("<input id=x type=range max=12 step=5 value=12>", "10"),
+            ("<input id=x type=range value=7 step=5>", "7"),
+            ("<input id=x type=range min=0 value=7.5 step=5>", "10"),
+            ("<input id=x type=range min=0 max=12 step=5 value=12>", "10"),
             ("<input id=x type=range step=any value=12.25>", "12.25"),
             ("<input id=x type=color value='#ABCDEF'>", "#abcdef"),
             ("<input id=x type=color value=red>", "#000000"),

@@ -95,7 +95,7 @@ impl Layout<'_> {
     /// Whether the height that a box is given changes what is in it.
     pub(crate) fn wants_height(&self, id: BoxId) -> bool {
         let s = self.style(id);
-        !matches!(s.display, Display::Block | Display::FlowRoot | Display::ListItem | Display::InlineBlock) || s.align_content != Place::Normal || s.column_count.is_some() || s.column_width.is_some()
+        !matches!(s.display, Display::Block | Display::FlowRoot | Display::ListItem | Display::InlineBlock) || s.align_content != Place::Normal || s.inside > 0 || s.column_count.is_some() || s.column_width.is_some()
             || matches!(self.tree[id].kind, Kind::Replaced(_))
             || self.parts_inside(id)
             || s.position != Position::Static

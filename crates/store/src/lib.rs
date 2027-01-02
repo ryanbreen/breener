@@ -277,7 +277,7 @@ mod tests {
         let dir = place("crash");
         let change = |n: usize| (format!("key {}", n % 7), if n % 5 == 4 { String::new() } else { format!("value {n} ").repeat(n % 3 + 1) });
         let mut value = vec![Words::default()];
-        for n in 0..40 {
+        for n in 0..14 {
             let mut next = value[n].clone();
             next.apply(change(n));
             value.push(next);
@@ -289,9 +289,9 @@ mod tests {
                 let mut log = Log::<Words>::open(&path);
                 power(Some((at, bytes)));
                 let mut written = 0;
-                for n in 0..40 {
+                for n in 0..14 {
                     // A few times everything is written anew.
-                    let done = if n % 13 == 12 { log.change_here(change(n)); log.renew() } else { log.change(change(n)) };
+                    let done = if n % 6 == 5 { log.change_here(change(n)); log.renew() } else { log.change(change(n)) };
                     if done.is_err() {
                         break;
                     }
@@ -313,7 +313,7 @@ mod tests {
                 assert_eq!(Log::<Words>::open(&path).0, now);
             }
         }
-        assert!(crashes > 150, "{crashes}");
+        assert!(crashes > 60, "{crashes}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

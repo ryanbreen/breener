@@ -323,7 +323,7 @@ impl Page {
             let Some((field, n)) = p.login(doc, n) else { return };
             for (n, text) in [(field, name), (Some(n), password)] {
                 if let Some(n) = n.filter(|n| form::is_writable(doc, *n)) {
-                    form::set_value(doc, n, text);
+                    form::write(doc, n, text);
                 }
             }
             p.hands.past = Past::default();
@@ -445,7 +445,7 @@ impl Page {
                     popup::YEAR_ON => { next = popup::month_on(shown, 12); None }
                     popup::TODAY => Some(today),
                     popup::CLEAR => {
-                        form::set_value(doc, n, "");
+                        form::write(doc, n, "");
                         self.close();
                         return self.said(doc, n);
                     }
@@ -469,14 +469,14 @@ impl Page {
                     _ => number::text(Kind::Date, (day * DAY) as f64),
                 };
                 if let Some(t) = text {
-                    form::set_value(doc, n, &t);
+                    form::write(doc, n, &t);
                 }
                 self.close();
                 self.said(doc, n);
             }
             What::Colors { .. } => {
                 let Some(c) = popup::color(cell as usize) else { return };
-                form::set_value(doc, n, &format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]));
+                form::write(doc, n, &format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]));
                 self.close();
                 self.said(doc, n);
             }
@@ -586,7 +586,7 @@ impl Page {
                 }
                 if let Some(c) = form::color(&format!("#{typed}")) {
                     (*chosen, *typed) = (c, String::new());
-                    form::set_value(doc, n, &format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]));
+                    form::write(doc, n, &format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]));
                 }
                 self.hands.popup = Some(p);
                 self.repaint = true;
@@ -684,7 +684,7 @@ impl Page {
             let Some(kind) = form::kind(doc, n).filter(|_| form::is_writable(doc, n)) else { return };
             if kind.is_dated() {
                 if let Some(t) = parts::pasted(kind, text) {
-                    form::set_value(doc, n, &t);
+                    form::write(doc, n, &t);
                     p.said(doc, n);
                 }
             } else if kind.is_typed() {
@@ -1011,7 +1011,8 @@ impl Page {
         let text = if parts::is_begun(&text) { text } else { String::new() };
         if text != raw {
             if let Some(e) = doc.el_mut(n) {
-                e.state().value = Some(text.into());
+                let s = e.state();
+                (s.value, s.written) = (Some(text.into()), true);
             }
             self.said(doc, n);
         }
@@ -1283,7 +1284,7 @@ impl Page {
         let (low, high) = (r.min.unwrap_or(0.0), r.max.unwrap_or(100.0));
         let to = r.nearest(low + (high - low).max(0.0) * part).map(number::shown);
         if let Some(t) = to.filter(|t| *t != form::value(doc, n)) {
-            form::set_value(doc, n, &t);
+            form::write(doc, n, &t);
             self.said(doc, n);
         }
     }

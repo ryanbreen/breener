@@ -243,7 +243,8 @@ impl Painter<'_> {
             self.items.push(Item::Round { at: [from, bar[1], to - from, bar[3]], radius: [2.0; 4], color: accent(s).faded(fade).0 });
         }
         for (v, _) in form::offers(self.doc, n).iter().take(200) {
-            if let Some(v) = form::number::strict(v).filter(|v| (low..=high).contains(v)) {
+            let fits = |v: &f64| (low..=high).contains(v) && r.step.is_none_or(|s| ((v - r.base) / s - ((v - r.base) / s).round()).abs() < 1e-6);
+            if let Some(v) = form::number::strict(v).filter(fits) {
                 let line = self.snapped(x(part(v)) - 0.5, middle + 5.0, 1.0, 3.0);
                 self.rect(line, s.color, fade * 0.6);
             }
@@ -257,9 +258,10 @@ impl Painter<'_> {
     /// How far something has come, or how much of something there is.
     fn gauge(&mut self, n: NodeId, room: Rect, s: &Style, fade: f32) {
         let Some(e) = self.doc.el(n) else { return };
-        let high = (room[3] * 0.55).clamp(4.0, 24.0).min(room[3]);
+        let plain = s.appearance != Appearance::Auto;
+        let high = if plain { room[3] } else { (room[3] * 0.55).clamp(4.0, 24.0).min(room[3]) };
         let at = self.snapped(room[0], room[1] + (room[3] - high) / 2.0, room[2], high);
-        let radius = [(at[3] / 2.0).min(4.0); 4];
+        let radius = [if plain { 0.0 } else { (at[3] / 2.0).min(4.0) }; 4];
         self.items.push(Item::Round { at, radius, color: Rgba([128, 128, 128, 80]).faded(fade).0 });
         let (from, part, color) = match form::gauge(e) {
             // Nobody knows how far it is.
@@ -298,6 +300,11 @@ impl Painter<'_> {
             room[2] -= wide;
             let at = if style.is_rtl() { room[0] += wide; room[0] - wide } else { room[0] + room[2] };
             view.sign = Some([at, all[1], wide, all[3]]);
+        }
+        // The indent of the page is before the first letter.
+        let indent = if area { 0.0 } else { style.text_indent.or_zero(room[2]) };
+        if indent != 0.0 {
+            (room[0], room[2]) = (room[0] + if style.is_rtl() { 0.0 } else { indent }, (room[2] - indent).max(0.0));
         }
         view.room = room;
 
@@ -357,15 +364,26 @@ impl Painter<'_> {
         old.extend(last);
         view.known = old;
 
+        // Whoever does not write in it sees three dots where a line goes on.
+        let mut cut = None;
+        if let (false, true, false, [(text, w)]) = (own, style.ellipsis, area, &view.known[..]) {
+            if let Some(r) = w.rows.first().filter(|r| r.w > room[2]) {
+                let dots = write(self.fonts, &looks, &['\u{2026}'], None).rows.first().map_or(0.0, |r| r.w);
+                let fits = r.edges.iter().position(|e| if w.rtl { r.w - e.0.min(e.1) } else { e.0.max(e.1) } > room[2] - dots).unwrap_or(0).min(text.len());
+                let less: Vec<char> = text[..fits].iter().copied().chain(['\u{2026}']).collect();
+                cut = Some((less.clone(), Rc::new(write(self.fonts, &looks, &less, None))));
+            }
+        }
         let (line, up) = view.known.first().map_or((0.0, 0.0), |k| (k.1.line, k.1.up));
         view.line = line;
         let mut y = if area { room[1] } else { first_line(f, top).map_or(room[1] + (room[3] - line) / 2.0, |(y, h)| y + (h - line) / 2.0) };
         view.rows.clear();
         let mut from = 0;
         let mut widest = 0.0f32;
-        for (text, w) in &view.known {
+        for (text, w) in cut.as_ref().map_or(&view.known[..], std::slice::from_ref) {
             for (k, r) in w.rows.iter().enumerate() {
-                let left = room[2] - r.w;
+                let (own, hangs) = (r.w - r.hangs, if w.rtl { r.hangs } else { 0.0 });
+                let left = room[2] - own;
                 let x = match style.text_align {
                     TextAlign::Center | TextAlign::BlockCenter => left / 2.0,
                     TextAlign::Right | TextAlign::BlockRight => left,
@@ -373,8 +391,8 @@ impl Painter<'_> {
                     TextAlign::End => if w.rtl { 0.0 } else { left },
                     _ => if w.rtl { left } else { 0.0 },
                 };
-                widest = widest.max(r.w);
-                view.rows.push(Row { from: from + r.from, to: from + r.to, x: room[0] + if r.w > room[2] && !w.rtl { 0.0 } else { x }, y, own: (w.clone(), k) });
+                widest = widest.max(if area { own } else { r.w });
+                view.rows.push(Row { from: from + r.from, to: from + r.to, x: room[0] + if own > room[2] && !w.rtl { 0.0 } else { x - hangs }, y, own: (w.clone(), k) });
                 y += line;
             }
             from += text.len() + 1;

@@ -143,6 +143,8 @@ impl Layout<'_> {
             LineHeight::Times(n) => n * s.font_size,
             LineHeight::Px(px) => px,
         };
+        // A field that somebody writes in cuts off no letters.
+        let line = if s.inside == 2 { line.max(m.ascent + m.descent + m.gap) } else { line };
         let above = m.ascent + ((line - m.ascent - m.descent) / 2.0).floor();
         Rise { up: m.ascent, down: m.descent, above, below: line - above, x: m.x }
     }
@@ -1094,7 +1096,7 @@ impl Layout<'_> {
             let style = self.style(l.bit.id);
             let (mt, mb) = (style.margin[0].or_zero(w), style.margin[2].or_zero(w));
             let whole = f.h + mt + mb;
-            let scrolls = style.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
+            let scrolls = style.inside == 0 && style.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
             let up = match (f.last, scrolls, &self.tree[l.bit.id].kind) {
                 // A box to tick stands on the line of the text, and the margin below it hangs under that.
                 (_, _, Kind::Replaced(r)) if r.what == Shown::Control && r.natural.width == r.natural.height => whole - mb,

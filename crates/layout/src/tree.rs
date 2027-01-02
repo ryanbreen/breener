@@ -995,6 +995,25 @@ impl<'a> Builder<'a> {
     fn control(&mut self, f: &mut Filling, n: NodeId, e: &Element, c: &Computed) -> bool {
         let doc = self.src.doc;
         let own = f.id;
+        // Inside they stay as they are, whatever a page wants to be there.
+        let inner = match self.style(own).display {
+            Display::Flex | Display::Grid | Display::Table => Some(Display::Block),
+            Display::InlineFlex | Display::InlineGrid | Display::InlineTable => Some(Display::InlineBlock),
+            _ => None,
+        };
+        if let Some(display) = inner.filter(|_| matches!(e.name, a::INPUT | a::SELECT | a::TEXTAREA) && e.ns == Ns::Html) {
+            self.boxes[own as usize].style = Rc::new(Style { display, ..(**self.style(own)).clone() });
+        }
+        // Without its own look a box to tick is a box like any other, but as large as before.
+        if e.is(a::INPUT) && matches!(Control::of(e), Some(Control::Checkbox | Control::Radio)) && self.style(own).appearance != Appearance::Auto {
+            let mut style = (**self.style(own)).clone();
+            for side in [&mut style.width, &mut style.height] {
+                if side.is_auto() {
+                    *side = breener_css::Len::Px(13.0);
+                }
+            }
+            self.boxes[own as usize].style = Rc::new(style);
+        }
         if e.is(a::OPTION) && doc.parent(n).is_some() {
             self.text(f, &breener_form::option_label(doc, n), own);
             return true;

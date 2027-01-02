@@ -844,6 +844,7 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
         P::ColumnRuleStyle => s.rule_style = read!(BorderStyle),
         P::ColumnRuleColor => s.rule_color = color(t, c)?,
         P::Control => s.control = w? == "yes",
+        P::Inside => s.inside = match w? { "center" => 1, "line" => 2, _ => 0 },
         P::FieldWidth => s.field = Some(length(t, c)?.of(None)?),
         P::LineClamp => s.line_clamp = if w == Some("none") { None } else { Some(whole(t, c).filter(|n| *n > 0)? as u32) },
         P::Fill => s.fill = if w == Some("none") { Color::Is(Rgba::CLEAR) } else { color(t, c).or(Some(Color::Current).filter(|_| matches!(t, [Token::Url(_), ..])))? },

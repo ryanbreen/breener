@@ -51,6 +51,8 @@ pub struct Attr {
 pub struct State {
     /// What a field says now.
     pub value: Option<Box<str>>,
+    /// A person wrote that, and no script.
+    pub written: bool,
     pub checked: Option<bool>,
     pub indeterminate: bool,
     /// Where the text of a field is chosen, in characters.

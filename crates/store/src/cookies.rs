@@ -171,7 +171,8 @@ impl Jar {
 
     /// What goes behind `Cookie:`, or what a script gets to read. Empty if there is none.
     pub fn get(&mut self, ask: &Ask, now: i64) -> Vec<u8> {
-        if !ask.own && !(ask.visit && ask.safe) {
+        // To a site that somebody comes to from another one. With a form that changes something only those go that say so.
+        if !ask.own && (!ask.visit || ask.script) {
             return Vec::new();
         }
         let (host, secure) = (&ask.url.host, ask.secure());
@@ -180,7 +181,7 @@ impl Jar {
         let fits = |c: &&mut Cookie| {
             let here = if c.alone { c.domain == *host } else { is_below(host, &c.domain) };
             here && is_path_of(path, &c.path) && (secure || !c.secure) && !(ask.script && c.hidden)
-                && (ask.own || c.same != STRICT) && c.ends.is_none_or(|e| e > now)
+                && (ask.own || c.same == NONE || ask.safe && c.same != STRICT) && c.ends.is_none_or(|e| e > now)
         };
         let mut found: Vec<&mut Cookie> = list.iter_mut().filter(fits).collect();
         // The longer path comes first, and then the older cookie, which is their order already.
@@ -203,13 +204,19 @@ impl Jar {
     /// What one `Set-Cookie:` says, or a script. False if there is a reason not to keep it.
     pub fn set(&mut self, ask: &Ask, text: &[u8], now: i64) -> bool {
         let Some(cookie) = self.read(ask, text, now) else { return false };
+        // Those that are over are gone, and with them their place and their age.
+        let drop = |c: &Cookie| Change::Drop { name: c.name.clone(), domain: c.domain.clone(), alone: c.alone, path: c.path.clone() };
+        let gone: Vec<Change> = self.0.of(&cookie.domain).iter().filter(|c| c.ends.is_some_and(|e| e <= now)).map(drop).collect();
+        for c in gone {
+            let _ = self.0.change(c);
+        }
         let mut all = Vec::new();
         let over = cookie.ends.is_some_and(|e| e <= now);
         let old = self.0.place(&cookie.name.0, &cookie.domain, cookie.alone, &cookie.path).map(|n| &self.0.of(&cookie.domain)[n]);
         match old {
             Some(c) if c.hidden && ask.script => return false,
             // Whoever sets it to the past removes it. The same again is nothing new.
-            Some(c) if over => all.push(Change::Drop { name: c.name.clone(), domain: c.domain.clone(), alone: c.alone, path: c.path.clone() }),
+            Some(c) if over => all.push(drop(c)),
             None if over => return true,
             None => {
                 let own = self.0.of(&cookie.domain);
@@ -312,7 +319,7 @@ impl Jar {
         let bad = secure && !ask.secure() || hidden && ask.script || same == NONE && !secure;
         // Somebody on the way cannot put theirs over one that came in secret.
         let over = !secure && !ask.secure() && self.0.of(host).iter().any(|c| {
-            c.secure && c.name == cookie.name && is_path_of(&cookie.path, &c.path) && (is_below(&c.domain, &cookie.domain) || is_below(&cookie.domain, &c.domain))
+            c.secure && c.name == cookie.name && c.ends.is_none_or(|e| e > now) && is_path_of(&cookie.path, &c.path) && (is_below(&c.domain, &cookie.domain) || is_below(&cookie.domain, &c.domain))
         });
         let says = |sign: &[u8]| {
             let own = if name.is_empty() { value } else { name };
@@ -514,7 +521,8 @@ mod tests {
         let mut get = |own, visit, safe, script| String::from_utf8(jar.get(&Ask { url: &u, own, visit, safe, script }, NOW)).unwrap();
         assert_eq!(get(true, false, false, false), "d=1; s=1; l=1; n=1");
         assert_eq!(get(false, true, true, false), "d=1; l=1; n=1");
-        assert_eq!(get(false, true, false, false), "");
+        // A form that one site sends to another, as a shared login does.
+        assert_eq!(get(false, true, false, false), "n=1");
         assert_eq!(get(false, false, true, false), "");
         assert_eq!(get(true, false, true, true), "d=1; s=1; n=1");
         let script = Ask { url: &u, own: true, visit: false, safe: true, script: true };

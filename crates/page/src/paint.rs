@@ -303,6 +303,11 @@ impl<'a> Painter<'a> {
         let inner = |n: usize, a: usize, b: usize| (r[n] - f.border[a].max(f.border[b])).max(0.0);
         // Only one direction is cut when the other may show what goes over.
         let mut at = at;
+        // A legend stands on the border, and is not cut off with what is inside.
+        if let Some(l) = self.tree[f.id].legend.and_then(|l| f.children.iter().find(|c| c.id == l)) {
+            let up = (at[1] - self.snap(y + l.y)).max(0.0);
+            (at[1], at[3]) = (at[1] - up, at[3] + up);
+        }
         if s.overflow[0] == Overflow::Visible {
             (at[0], at[2]) = (at[0] - 10_000.0, at[2] + 20_000.0);
         }
@@ -862,8 +867,7 @@ impl<'a> Painter<'a> {
             // The border of a group runs through the middle of its legend, and not behind it.
             let legend = self.tree[f.id].legend.and_then(|l| f.children.iter().find(|c| c.id == l)).map(|l| {
                 let m = |n: usize| self.style(l.id).margin[n].of(Some(f.w)).unwrap_or(0.0);
-                let (top, high) = (l.y - m(0), l.h + m(0) + m(2));
-                ([x + l.x - m(3), y + top, l.w + m(1) + m(3), high], (top + (high - f.border[0]) / 2.0).max(0.0))
+                ([x + l.x, y + l.y - m(0), l.w, l.h + m(0) + m(2)], (l.y + (l.h - f.border[0]) / 2.0).max(0.0))
             });
             let down = legend.map_or(0.0, |l| l.1);
             let at = self.snapped(x, y + down, f.w, f.h - down);

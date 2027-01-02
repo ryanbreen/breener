@@ -18,6 +18,8 @@ breener-page = { path = "../page" }
 breener-picture = { path = "../picture" }
 breener-css = { path = "../css" }
 breener-url = { path = "../url" }
+breener-form = { path = "../form" }
+breener-store = { path = "../store" }
 breener-wire = { path = "../wire" }
 libgfx = { path = "../../deps/libs/libgfx" }
 libimg = { path = "../../deps/libs/libimg" }
