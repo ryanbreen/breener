@@ -334,6 +334,10 @@ impl Fonts {
     pub fn has_picture(&self, c: char) -> bool {
         self.colored().is_some_and(|f| f.has(c))
     }
+    /// How large the pictures of a text in this size are.
+    pub fn picture_size(size: f32) -> f32 {
+        color::Color::drawn(size)
+    }
     /// The picture of a character that no letter can show, as a file.
     pub fn picture(&self, c: char) -> Option<Rc<[u8]>> {
         self.colored()?.picture(c, &|from, len| (self.load)(COLOR.into(), Some((from, len))))
@@ -341,6 +345,11 @@ impl Fonts {
 
     fn has(&self, face: Face, c: char, size: f32) -> bool {
         self.font(self.sized(face, size).number).is_some_and(|f| f.glyph_for(c as u32) != 0)
+    }
+
+    /// Whether a font has a character.
+    pub fn holds(&self, face: Face, c: char) -> bool {
+        self.font(face.number).is_some_and(|f| f.glyph_for(c as u32) != 0)
     }
 
     /// The font that gives a line its height: the first one that is there. None if the system has no font at all.
@@ -385,7 +394,7 @@ impl Fonts {
     /// The widths of characters that stand side by side in one font, each with the kerning before it, in CSS pixels.
     pub fn widths(&self, face: Face, size: f32, text: impl Iterator<Item = char>, mut each: impl FnMut(f32)) {
         if let Some(f) = self.colored().filter(|_| face.number == COLOR) {
-            return text.for_each(|c| each(if f.has(c) { f.advance * size } else { 0.0 }));
+            return text.for_each(|c| each(if f.has(c) { f.advance * color::Color::drawn(size) } else { 0.0 }));
         }
         let (Some(font), Some(size26)) = (self.font(face.number), self.size26(size)) else {
             return text.for_each(|_| each(0.0));
@@ -468,7 +477,11 @@ impl Fonts {
         if let Some(m) = self.metrics.borrow().get(&key) {
             return *m;
         }
-        let m = match self.font(face.number) {
+        let picture = self.colored().filter(|_| face.number == COLOR).map(|f| {
+            let size = color::Color::drawn(size);
+            Metrics { ascent: (f.tall.0 * size).round(), descent: (f.tall.1 * size).round(), gap: 0.0, x: size / 2.0 }
+        });
+        let m = match self.font(face.number).filter(|_| picture.is_none()) {
             Some(font) => {
                 let m = font.metrics(size);
                 let top = font.glyph_metrics(font.glyph_for('x' as u32)).map_or(0, |g| g.y_max);
@@ -479,7 +492,7 @@ impl Fonts {
                 }
                 Metrics { ascent, descent, gap: m.line_gap.max(0.0).round(), x }
             }
-            None => Metrics { ascent: size * 0.8, descent: size * 0.2, gap: 0.0, x: size / 2.0 },
+            None => picture.unwrap_or(Metrics { ascent: size * 0.8, descent: size * 0.2, gap: 0.0, x: size / 2.0 }),
         };
         self.metrics.borrow_mut().insert(key, m);
         m

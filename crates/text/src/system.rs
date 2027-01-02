@@ -69,6 +69,7 @@ mod own {
         ("pt mono", &[("PTMono.ttc", 1, 400, false), ("PTMono.ttc", 0, 700, false)]),
         ("symbol", &[("Symbol.ttf", 0, 400, false)]),
         ("apple symbols", &[("Apple Symbols.ttf", 0, 400, false)]),
+        ("stix two math", &[("STIXTwoMath.otf", 0, 400, false)]),
         ("zapf dingbats", &[("ZapfDingbats.ttf", 0, 400, false)]),
         ("webdings", &[("Webdings.ttf", 0, 400, false)]),
         ("wingdings", &[("Wingdings.ttf", 0, 400, false)]),
@@ -165,7 +166,7 @@ mod own {
     pub const MONO: &str = "menlo";
     pub const CURSIVE: &str = "apple chancery";
     pub const FANTASY: &str = "papyrus";
-    pub const MATH: &str = "stix two text";
+    pub const MATH: &str = "stix two math";
     pub const SYSTEM: &str = ".system";
     pub const ROUNDED: &str = ".rounded";
     pub const SYSTEM_SERIF: &str = ".serif";
@@ -195,7 +196,7 @@ mod own {
         }
     }
     pub const FALLBACK: &[&str] = &[
-        "helvetica", "lucida grande", "geeza pro", "thonburi", "hiragino kaku gothic pron", "zapf dingbats", "apple symbols", "stix two text",
+        "helvetica", "lucida grande", "geeza pro", "thonburi", "hiragino kaku gothic pron", "zapf dingbats", "apple symbols", "stix two text", "stix two math",
         "kohinoor devanagari", "kohinoor bangla", "tamil sangam mn", "kohinoor telugu", "noto sans kannada", "malayalam sangam mn", "kohinoor gujarati",
         "mukta mahee", "noto sans oriya", "sinhala sangam mn", "noto sans myanmar", "khmer sangam mn", "lao sangam mn", "kailasa", "noto sans armenian", "kefa",
         "galvji", "noto sans syriac", "noto sans thaana", "noto sans mongolian", "noto sans gothic", "noto sans coptic", "noto sans egyptian hieroglyphs",

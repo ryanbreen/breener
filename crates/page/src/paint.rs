@@ -699,8 +699,9 @@ impl<'a> Painter<'a> {
             self.fonts.widths(t.face, t.size, shown.iter().copied(), |w| wide.push(w));
             for (c, w) in shown.into_iter().zip(wide) {
                 if w > 0.0 {
-                    let side = self.snap(t.size * 1.25).max(1.0);
-                    let at = [self.snap(pen + (w - side) / 2.0), self.snap(base - t.size * 1.02), side, side];
+                    let size = Fonts::picture_size(t.size);
+                    let side = self.snap(size).max(1.0);
+                    let at = [self.snap(pen + (w - side) / 2.0), self.snap(base - size * if t.size <= 16.0 { 0.86 } else { 0.9 }), side, side];
                     let px = (side * self.scale).round() as u32;
                     if let Some(id) = self.art.number(&Art::Letter(c), (px, px), self.height(y)) {
                         self.items.push(Item::Picture { id, area: at, first: at, step: (side, side) });

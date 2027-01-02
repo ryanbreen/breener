@@ -99,6 +99,28 @@ fn category(c: char, form: u16) -> Option<u16> {
     ENTRIES.iter().find(|(a, b)| a & 0x3fff <= key && key <= b & 0x3fff).map(|(a, _)| a >> 12)
 }
 
+/// The slanted letter of mathematics for a letter (MathML Core, appendix C.2).
+fn slanted(c: char) -> Option<char> {
+    let at = |from: u32, first: char| char::from_u32(from + c as u32 - first as u32);
+    match c {
+        'h' => Some('\u{210e}'),
+        'A'..='Z' => at(0x1d434, 'A'),
+        'a'..='z' => at(0x1d44e, 'a'),
+        '\u{131}' => Some('\u{1d6a4}'),
+        '\u{237}' => Some('\u{1d6a5}'),
+        '\u{391}'..='\u{3a9}' if c != '\u{3a2}' => at(0x1d6e2, '\u{391}'),
+        '\u{2207}' => Some('\u{1d6fb}'),
+        '\u{3b1}'..='\u{3c9}' => at(0x1d6fc, '\u{3b1}'),
+        '\u{2202}' => Some('\u{1d715}'),
+        '\u{3f5}' => Some('\u{1d716}'),
+        '\u{3d1}' => Some('\u{1d717}'),
+        '\u{3f0}' => Some('\u{1d718}'),
+        '\u{3d5}' => Some('\u{1d719}'),
+        '\u{3f1}' => Some('\u{1d71a}'),
+        '\u{3d6}' => Some('\u{1d71b}'),
+        _ => None,
+    }
+}
 fn is_letter(c: char) -> bool {
     c.is_ascii_alphabetic() || matches!(c, '\u{391}'..='\u{3c9}' | '\u{3d1}' | '\u{3d5}' | '\u{3d6}' | '\u{3f0}' | '\u{3f1}' | '\u{3f5}' | '\u{131}' | '\u{237}' | '\u{2202}')
 }
@@ -371,6 +393,15 @@ impl Layout<'_> {
         (out, x, up, down, lean.max(0.0))
     }
     fn token(&self, id: BoxId, m: &Math, size: f32) -> (Frag, f32) {
+        // A letter alone is the slanted one that fonts for formulas have beside the letters of texts (MathML Core, section
+        // 2.1.1).
+        if let (None, Some(_), [c]) = (m.attr("mathvariant"), m.attr("slanted"), &m.text[..]) {
+            if let Some(c) = slanted(*c).filter(|c| self.fonts.face(&Spec::of(self.style(id)), *c).is_some_and(|f| self.fonts.holds(f, *c))) {
+                let (mut text, w, up, down, lean) = self.letters(id, &[c], size, None, false);
+                text.iter_mut().for_each(|t| t.y += up);
+                return (boxed(id, text, w, up, down), lean);
+            }
+        }
         let (slanted, bold) = match (m.attr("mathvariant"), &m.text[..]) {
             (Some("normal"), _) => (Some(false), false),
             (Some("bold"), _) => (Some(false), true),
