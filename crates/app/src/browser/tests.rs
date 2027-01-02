@@ -487,7 +487,10 @@ impl World {
         let mut bytes = pack(&m);
         if self.c.is(1) {
             let at = self.c.below(bytes.len());
-            bytes[at] = self.c.next() as u8;
+            // Without its question mark what a form sent would be a part of the path, which a page writes as it likes.
+            if bytes[at] != b'?' {
+                bytes[at] = self.c.next() as u8;
+            }
         }
         let times = if self.c.is(20) { 2 } else { 1 };
         for _ in 0..times {

@@ -760,7 +760,7 @@ fn a_password_in_an_address_goes_into_no_file() {
     let dir = folder("secret");
     let (port, _) = listens(|path, _| match path.split('?').next().unwrap() {
         "/login" => (format!("301 On\r\nCache-Control: max-age=99\r\nLocation: /done?{}", path.split('?').nth(1).unwrap()), vec![]),
-        "/get" => (format!("200 OK\r\nContent-Type: application/zip\r\nETag: \"x\""), b"zip".to_vec()),
+        "/get" => ("200 OK\r\nContent-Type: application/zip\r\nETag: \"x\"".into(), b"zip".to_vec()),
         _ => ("200 OK\r\nCache-Control: max-age=99\r\nETag: \"x\"".into(), path.as_bytes().to_vec()),
     });
     let places = Places { cache: Some(dir.join("cache")), own: Some(dir.join("own")), downloads: Some(dir.join("saved")), save: Some(dir.join("save")), saved: None };
@@ -928,7 +928,7 @@ impl Chain {
         let site = |h: usize| h / 2;
         let (mut at, mut own, mut body, mut n) = (self.host, self.from.is_none_or(|f| site(f) == site(self.host)), self.post, 0);
         let page = self.need == Need::Page;
-        let (mut last, mut ends_own, mut passed) = ("plain", own, false);
+        let (mut last, mut ends_own, mut passed, mut led) = ("plain", own, false, false);
         for step in self.steps.iter().map(String::as_str) {
             let here: Vec<&String> = heard.iter().filter(|h| {
                 let rest = self.steps[n..].join("/");
@@ -966,6 +966,10 @@ impl Chain {
                 let sent = h.ends_with("WRITTEN");
                 assert!(!sent || body, "{shown}");
                 assert!(!(sent && self.bound && at != self.host), "{shown}");
+                // What is sent names the page that it comes from, and never the server that gets it. Once another site led on, it names nobody.
+                let origin = h.lines().find_map(|l| l.strip_prefix("Origin: "));
+                let named = self.from.filter(|_| !led).map_or("null", |f| &hosts[f]);
+                assert_eq!(origin, sent.then_some(named), "{shown}");
                 if sent {
                     count(if n > 0 { "sent on" } else { "sent" });
                 }
@@ -975,7 +979,9 @@ impl Chain {
             }
             n += 1;
             if let Some((code, host)) = step.strip_prefix('r').and_then(|s| s.split_once('-')) {
-                at = host.parse().unwrap();
+                let to: usize = host.parse().unwrap();
+                led |= to != at && self.from.is_some_and(|f| f != at);
+                at = to;
                 own &= self.from.is_none_or(|f| site(f) == site(at));
                 body &= matches!(code, "307" | "308");
             }
