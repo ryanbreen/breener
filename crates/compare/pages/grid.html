@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><title>Grid</title>
+<style>body{font:15px/1.4 Helvetica;margin:20px}.g{display:grid;gap:8px;margin-bottom:16px}.g>*{background:#cde;padding:8px}.a{grid-template-columns:200px 1fr 2fr}.b{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}.c{grid-template:"h h h" auto "n m m" 80px "n f f" auto/120px 1fr 1fr}.d{grid-template-columns:auto auto;justify-content:center;align-items:end}</style>
+<div class="g a"><div>200</div><div>one part</div><div>two parts</div><div style="grid-column:span 2">over two</div><div>last</div></div>
+<div class="g b"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div><div>7</div><div>8</div><div>9</div></div>
+<div class="g c"><div style=grid-area:h>head</div><div style=grid-area:n>beside</div><div style=grid-area:m>main</div><div style=grid-area:f>foot</div></div>
+<div class="g d"><div>short</div><div>a cell<br>of two lines</div><div>another longer one</div><div>x</div></div>
