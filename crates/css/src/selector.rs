@@ -15,6 +15,8 @@ pub enum Comb {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Pseudo {
+    /// The bars of a part that scrolls. No standard has it, and both of the other engines on macOS do.
+    Bar,
     Before,
     After,
     Marker,
@@ -438,6 +440,7 @@ fn element(t: &[Token]) -> Option<Pseudo> {
             "first-line" => Pseudo::FirstLine,
             "first-letter" => Pseudo::FirstLetter,
             "placeholder" => Pseudo::Placeholder,
+            "-webkit-scrollbar" => Pseudo::Bar,
             "selection" | "backdrop" | "cue" | "file-selector-button" | "target-text" | "spelling-error" | "grammar-error" | "details-content" | "checkmark"
             | "picker-icon" | "view-transition" | "scroll-marker" | "scroll-marker-group" | "column" | "search-text" => Pseudo::Other,
             other if other.starts_with("-webkit-") => Pseudo::Other,

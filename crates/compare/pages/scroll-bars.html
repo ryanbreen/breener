@@ -1,0 +1,9 @@
+<!doctype html><meta charset=utf-8><title>Bars for scrolling with a size</title>
+<style>body{font:16px/1.4 sans-serif;margin:20px;width:600px} pre{overflow:auto;background:#eee;padding:8px;margin:12px 0} .t::-webkit-scrollbar{height:10px;width:14px;background:#bcd}
+.h{height:60px;overflow:auto;border:1px solid #888;width:220px} .s{overflow:scroll;border:1px solid #888;width:220px} .n::-webkit-scrollbar{display:none}</style>
+<pre class=t>A line that is far too long for its room, and goes on and on, and on, and on, and on, until its end</pre>
+<pre class=t>A short line</pre>
+<pre class="t n">A line that is far too long for its room, and goes on and on, and on, and on, and on, until its end</pre>
+<div class="h t">Text that is higher than its box, so that it has to scroll, and the bar takes some of the width from every line of it.</div>
+<div class="h">Text that is higher than its box, so that it has to scroll, and the bar takes some of the width from every line of it.</div>
+<div class="s t">A box that always has both of its bars, whether it needs them or not.</div>

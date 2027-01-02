@@ -404,6 +404,14 @@ impl Cascade {
                     if root {
                         rem = style.font_size;
                     }
+                    if has_attr && style.overflow.iter().any(|o| matches!(o, Overflow::Auto | Overflow::Scroll)) {
+                        let list: Vec<u32> = matched.iter().copied().filter(|&n| self.entries[n as usize].selector().pseudo == Some(Pseudo::Bar)).collect();
+                        if !list.is_empty() {
+                            let bar = self.compute(&Rc::new(style.clone()), &list, &Block::new(), None, Some(rem), measure, near);
+                            let size = |l: &crate::Len| l.of(None).filter(|_| bar.display != Display::None).unwrap_or(0.0).max(0.0);
+                            style.bars = [size(&bar.width), size(&bar.height)];
+                        }
+                    }
                     let style = Rc::new(style);
                     let mut pseudos: Vec<(Pseudo, Rc<Style>)> = Vec::new();
                     if has_attr {

@@ -631,7 +631,10 @@ impl<'a> Layout<'a> {
             }
         };
         frag.w = w;
-        let inner_w = (w - ax).max(0.0);
+        let mut inner_w = (w - ax).max(0.0);
+        if s.overflow[1] == Overflow::Scroll {
+            inner_w = (inner_w - s.bars[0]).max(0.0);
+        }
         let plain = matches!(s.display, Display::Block | Display::FlowRoot | Display::ListItem | Display::InlineBlock);
         // A legend stands in the border above, which then takes as much room as it does.
         let mut legend = b.legend.map(|l| {
@@ -647,32 +650,45 @@ impl<'a> Layout<'a> {
         let corner = (border[3] + padding[3], border[0] + padding[0] + spill);
         let first = out.len();
         let mut left = below;
-        let mut inside = match s.display {
-            Display::Table | Display::InlineTable => self.table(id, inner_w, inner_h, &mut *out),
-            Display::Flex | Display::InlineFlex => self.flex(id, inner_w, inner_h, space, &mut *out),
-            Display::Grid | Display::InlineGrid => self.grid(id, inner_w, inner_h, space, &mut *out),
-            _ if s.column_count.is_some() || s.column_width.is_some() => self.columns(id, inner_w, inner_h, out),
-            _ => {
-                let open_below = height.is_none() && border[2] == 0.0 && padding[2] == 0.0;
-                match around.filter(|_| !self.apart(id)) {
-                    Some((floats, at)) => {
-                        let open_above = border[0] == 0.0 && padding[0] == 0.0;
-                        let (inside, strut) = self.flow(id, inner_w, inner_h, floats, (at.0 + corner.0, at.1 + corner.1), open_above, open_below, out);
-                        if open_below {
-                            left = strut.join(below);
+        let mut around = around.filter(|_| !self.apart(id));
+        let mut inside = loop {
+            let inside = match s.display {
+                Display::Table | Display::InlineTable => self.table(id, inner_w, inner_h, &mut *out),
+                Display::Flex | Display::InlineFlex => self.flex(id, inner_w, inner_h, space, &mut *out),
+                Display::Grid | Display::InlineGrid => self.grid(id, inner_w, inner_h, space, &mut *out),
+                _ if s.column_count.is_some() || s.column_width.is_some() => self.columns(id, inner_w, inner_h, out),
+                _ => {
+                    let open_below = height.is_none() && border[2] == 0.0 && padding[2] == 0.0;
+                    match around.as_mut() {
+                        Some((floats, at)) => {
+                            let open_above = border[0] == 0.0 && padding[0] == 0.0;
+                            let (inside, strut) = self.flow(id, inner_w, inner_h, floats, (at.0 + corner.0, at.1 + corner.1), open_above, open_below, out);
+                            if open_below {
+                                left = strut.join(below);
+                            }
+                            inside
                         }
-                        inside
-                    }
-                    None => {
-                        let mut floats = Floats::default();
-                        let (mut inside, _) = self.flow(id, inner_w, inner_h, &mut floats, (0.0, 0.0), false, false, out);
-                        // A box that is apart is as tall as the floats in it.
-                        inside.h = inside.h.max(floats.bottom());
-                        inside
+                        None => {
+                            let mut floats = Floats::default();
+                            let (mut inside, _) = self.flow(id, inner_w, inner_h, &mut floats, (0.0, 0.0), false, false, out);
+                            // A box that is apart is as tall as the floats in it.
+                            inside.h = inside.h.max(floats.bottom());
+                            inside
+                        }
                     }
                 }
+            };
+            // A bar that has to come leaves less room beside it.
+            if s.overflow[1] == Overflow::Auto && s.bars[0] > 0.0 && inner_w == (w - ax).max(0.0) && inner_h.is_some_and(|h| inside.h > h + 0.5) {
+                inner_w = (inner_w - s.bars[0]).max(0.0);
+                out.truncate(first);
+                continue;
             }
+            break inside;
         };
+        if s.bars[1] > 0.0 && (s.overflow[0] == Overflow::Scroll || s.overflow[0] == Overflow::Auto && self.right(&inside.children) > inner_w + 0.5) {
+            inside.h += s.bars[1];
+        }
         shift(out, first, corner.0, corner.1);
         if let Some(w) = inside.w {
             frag.w = w + ax;
@@ -736,6 +752,14 @@ impl<'a> Layout<'a> {
         self.relative(&mut frag, space);
         self.depth.set(self.depth.get() - 1);
         (frag, left)
+    }
+
+    /// How far to the right something goes.
+    fn right(&self, all: &[Frag]) -> f32 {
+        all.iter().map(|f| {
+            let cut = matches!(f.piece, Piece::Box) && self.style(f.id).clips();
+            f.x + if cut { f.w } else { f.w.max(self.right(&f.children)) }
+        }).fold(0.0, f32::max)
     }
 
     /// A table with its captions, which stand outside of its border.

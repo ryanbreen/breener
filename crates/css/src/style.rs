@@ -744,6 +744,8 @@ pub struct Style {
     pub field: Option<f32>,
     /// How many lines one has room for when nothing says how high it shall be.
     pub field_lines: Option<f32>,
+    /// How wide and how high its bars for scrolling are, if the page says so. They take their room from what is in it.
+    pub bars: [f32; 2],
     pub line_clamp: Option<u32>,
     /// The custom properties, which all are inherited.
     pub custom: Rc<Custom>,
@@ -929,6 +931,7 @@ impl Style {
             rule_color: Color::Current,
             field: None,
             field_lines: None,
+            bars: [0.0; 2],
             line_clamp: None,
             custom: Rc::default(),
         })
