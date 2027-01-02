@@ -221,7 +221,29 @@ pub struct Shadow {
     pub spread: f32,
     pub color: Color,
 }
-/// A step of `transform` whose effect is a place or a size. Turns are drawn when BreenGL can.
+/// A step of `filter`. What is soft or casts a shadow is drawn without it.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Filter {
+    /// Three rows for red, green, and blue, each with what is added at its end.
+    Colors([f32; 12]),
+    Opacity(f32),
+    Nothing,
+}
+impl Filter {
+    /// What becomes of a color that is not transparent.
+    pub fn of(all: &[Self], c: [u8; 4]) -> [u8; 4] {
+        let mut own = [f32::from(c[0]), f32::from(c[1]), f32::from(c[2])].map(|n| n / 255.0);
+        for f in all {
+            if let Self::Colors(m) = f {
+                own = [0, 4, 8].map(|r| (own[0] * m[r] + own[1] * m[r + 1] + own[2] * m[r + 2] + m[r + 3]).clamp(0.0, 1.0));
+            }
+        }
+        let [r, g, b] = own.map(|n| (n * 255.0 + 0.5) as u8);
+        [r, g, b, c[3]]
+    }
+}
+
+/// A step of `transform`.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Transform {
     Move(Len, Len),
@@ -311,6 +333,7 @@ properties! {
     WordBreak "word-break" yes [word_break]
     LineBreak "line-break" yes [line_break]
     Hyphens "hyphens" yes [hyphens]
+    HyphenateCharacter "hyphenate-character" yes [hyphen]
     TabSize "tab-size" yes [tab_size]
     Direction "direction" yes [direction]
     Visibility "visibility" yes [visibility]
@@ -392,6 +415,10 @@ properties! {
     Opacity "opacity" no [opacity]
     Transform "transform" no [transform]
     Translate "translate" no [translate]
+    Rotate "rotate" no [rotate]
+    Scale "scale" no [scale]
+    Filter "filter" no [filter]
+    BreakInside "break-inside" no [whole]
     TransformOrigin "transform-origin" no [transform_origin]
     BoxShadow "box-shadow" no [shadows]
     Isolation "isolation" no [isolation]
@@ -504,6 +531,8 @@ pub struct Style {
     pub word_break: WordBreak,
     pub line_break: LineBreak,
     pub hyphens: Hyphens,
+    /// What stands at the end of a line that cuts a word in two, if it is not the usual sign.
+    pub hyphen: Option<Rc<str>>,
     /// So many blanks, or so many pixels.
     pub tab_size: (f32, bool),
     pub direction: Direction,
@@ -573,6 +602,11 @@ pub struct Style {
     pub mask_size: Rc<[BgSize]>,
     pub mask_repeat: Rc<[(Repeat, Repeat)]>,
     pub opacity: f32,
+    pub rotate: f32,
+    pub scale: (f32, f32),
+    pub filter: Rc<[Filter]>,
+    /// Whether it goes to the next column rather than being cut.
+    pub whole: bool,
     pub transform: Rc<[Transform]>,
     pub translate: Option<(Len, Len)>,
     pub transform_origin: (Len, Len),
@@ -684,6 +718,7 @@ impl Style {
             word_break: WordBreak::Normal,
             line_break: LineBreak::Auto,
             hyphens: Hyphens::Manual,
+            hyphen: None,
             tab_size: (8.0, false),
             direction: Direction::Ltr,
             visibility: Visibility::Visible,
@@ -745,6 +780,10 @@ impl Style {
             mask_size: s.sizes.clone(),
             mask_repeat: s.repeats.clone(),
             opacity: 1.0,
+            rotate: 0.0,
+            scale: (1.0, 1.0),
+            filter: Rc::new([]),
+            whole: false,
             transform: Rc::new([]),
             translate: None,
             transform_origin: (Len::Part(0.5), Len::Part(0.5)),

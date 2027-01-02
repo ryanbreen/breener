@@ -453,7 +453,7 @@ impl Layout<'_> {
             let (part, _) = self.flow_some(id, &children[n..end], wide, h, &mut floats, (0.0, 0.0), (false, false), &mut own);
             n = end;
             let mut atoms = Vec::new();
-            part.children.iter().for_each(|c| whole(c, 0.0, &mut atoms));
+            part.children.iter().for_each(|c| self.whole(c, 0.0, &mut atoms));
             atoms.sort_by(|a, b| a.0.total_cmp(&b.0));
             let total = part.h.max(floats.bottom());
             // The smallest height with which everything fits.
@@ -505,19 +505,31 @@ impl Layout<'_> {
         own.sort_by_key(|b| self.style(*b).order);
         (own, placed)
     }
-}
 
-
-/// The top and the bottom of each thing in a column that is not cut.
-fn whole(f: &Frag, y: f32, out: &mut Vec<(f32, f32)>) {
-    let top = y + f.y;
-    let open = matches!(f.piece, Piece::Box) && !f.children.is_empty() && f.children.iter().all(|c| matches!(c.piece, Piece::Box | Piece::Line) || c.y >= 0.0 && matches!(c.piece, Piece::Text(_)));
-    if !open || f.edges.is_some() {
-        out.push((top, top + f.h));
-        return;
+    /// The top and the bottom of each thing in a column that is not cut.
+    fn whole(&self, f: &Frag, y: f32, out: &mut Vec<(f32, f32)>) {
+        let top = y + f.y;
+        let open = matches!(f.piece, Piece::Box) && !self.style(f.id).whole && !f.children.is_empty() && f.children.iter().all(|c| matches!(c.piece, Piece::Box | Piece::Line) || c.y >= 0.0 && matches!(c.piece, Piece::Text(_)));
+        if !open || f.edges.is_some() {
+            out.push((top, top + f.h));
+            return;
+        }
+        // At least two lines of a paragraph stay together at the end of a column, and at the top of the next one.
+        if f.children.len() > 1 && f.children.iter().all(|c| matches!(c.piece, Piece::Line)) {
+            let last = f.children.len() - 1;
+            let at = |n: usize| top + f.children[n].y;
+            let end = |n: usize| at(n) + f.children[n].h;
+            if last < 3 {
+                return out.push((at(0), end(last)));
+            }
+            out.push((at(0), end(1)));
+            out.extend((2..last - 1).map(|n| (at(n), end(n))));
+            return out.push((at(last - 1), end(last)));
+        }
+        f.children.iter().filter(|c| !matches!(c.piece, Piece::Text(_))).for_each(|c| self.whole(c, top, out));
     }
-    f.children.iter().filter(|c| !matches!(c.piece, Piece::Text(_))).for_each(|c| whole(c, top, out));
 }
+
 /// Where each column starts when none is higher than this.
 fn starts(atoms: &[(f32, f32)], high: f32) -> Vec<f32> {
     let mut out = vec![0.0f32];

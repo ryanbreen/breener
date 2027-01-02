@@ -1,5 +1,6 @@
 //! From boxes with their places to a list of things to draw, in the order of CSS 2.1, appendix E.
 
+use crate::after;
 use crate::scene::{Color, Item, Layer, Rect, Text};
 use breener_css::style::*;
 use breener_css::{Len, Rgba, Style};
@@ -25,6 +26,21 @@ pub enum Art {
     Mask(Box<Art>, Rgba),
     /// A picture without what is outside the round corners of a box, both in pixels of the picture.
     Cut(Box<Art>, [f32; 4], [f32; 4]),
+    /// A part of a picture of this size, turned.
+    Turned(Box<Art>, (u32, u32), [f32; 6], [f32; 4], (u32, u32)),
+    Filtered(Box<Art>, Rc<[Filter]>),
+    /// Words that are turned, which `Change::Words` holds.
+    Words(Box<Change>),
+}
+/// What can happen to a picture after it was put into the list.
+#[derive(Clone, Debug)]
+pub enum Change {
+    Size,
+    /// How its pixels move, the part of it that is seen, and how far it is to where it comes again.
+    Turned([f32; 6], [f32; 4], (u32, u32)),
+    Filtered(Rc<[Filter]>),
+    /// Not a picture before, but words on a line that begins at 0, 0.
+    Words { shown: Arc<str>, font: u16, slant: bool, bold: bool, size: f32, spacing: f32, color: Color, m: [f32; 6] },
 }
 /// Who has the pictures. Sizes are in pixels of the screen, and places in those of CSS.
 pub trait Gallery {
@@ -32,6 +48,8 @@ pub trait Gallery {
     /// The number of a picture in this size, which is so far down the page or always to be seen. None if it is not
     /// there yet or never will be.
     fn number(&mut self, art: &Art, size: (u32, u32), y: Option<f32>) -> Option<u32>;
+    /// The number of what becomes of a picture that has a number, in its new size.
+    fn changed(&mut self, id: u32, change: Change, size: (u32, u32), y: Option<f32>) -> Option<u32>;
 }
 
 #[derive(Clone)]
@@ -182,7 +200,7 @@ fn corner(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
 }
 
 fn is_context(s: &Style) -> bool {
-    s.opacity < 1.0 || !s.transform.is_empty() || s.translate.is_some() || s.isolation == Isolation::Isolate || matches!(s.position, Position::Fixed | Position::Sticky)
+    s.opacity < 1.0 || !s.transform.is_empty() || s.translate.is_some() || s.rotate != 0.0 || s.scale != (1.0, 1.0) || !s.filter.is_empty() || s.isolation == Isolation::Isolate || matches!(s.position, Position::Fixed | Position::Sticky)
         || s.z_index.is_some()
 }
 
@@ -300,7 +318,7 @@ impl<'a> Painter<'a> {
         if real && s.opacity <= 0.0 && matches!(self.tree[f.id].kind, Kind::Replaced(Replaced { what: What::Check { .. }, .. })) && s.visibility == Visibility::Visible {
             self.link(f.id, [x, y, f.w, f.h]);
         }
-        if real && (s.opacity <= 0.0 || s.transform.iter().any(|t| matches!(t, Transform::Scale(a, b) if *a == 0.0 || *b == 0.0))) {
+        if real && (s.opacity <= 0.0 || s.transform.iter().any(|t| matches!(t, Transform::Scale(a, b) if *a == 0.0 || *b == 0.0)) || s.scale.0 == 0.0 || s.scale.1 == 0.0) {
             return;
         }
         let (cut, gone) = self.cut(f, x, y);
@@ -309,9 +327,10 @@ impl<'a> Painter<'a> {
         }
         let mut env = env.clone();
         if real {
-            env.fade *= s.opacity;
+            env.fade *= s.opacity * s.filter.iter().map(|f| if let Filter::Opacity(n) = f { *n } else { 1.0 }).product::<f32>();
         }
         let env = self.look(f, &env);
+        let first = self.items.len();
         self.inside(cut.as_slice(), |p| {
             p.decorate(f, x, y, &env);
             p.replaced(f, x, y, &env);
@@ -336,6 +355,12 @@ impl<'a> Painter<'a> {
                 later[below..].iter().for_each(|l| p.late(l));
             });
         });
+        if real && matches!(f.piece, Piece::Box) && first < self.items.len() {
+            after::filter(&mut self.items[first..], &s.filter, self.art, self.scale);
+            if let Some(m) = after::matrix(s, (x, y), (f.w, f.h)) {
+                after::turn(&mut self.items[first..], &m, self.art, self.fonts, self.scale);
+            }
+        }
     }
     fn late(&mut self, l: &Later) {
         let stays = l.layers.iter().any(|l| matches!(l, Layer::Fixed | Layer::Sticky { .. }));

@@ -624,37 +624,61 @@ impl<'a> Drawing<'a> {
         let spec = Spec::of(&look.style);
         for c in text.chars() {
             let Some(font) = fonts.face(&spec, c).and_then(|f| fonts.font(f.number)) else { continue };
-            let g = font.glyph_for(c as u32);
-            let scale = look.style.font_size / f32::from(font.units_per_em());
-            if let Ok(outline) = font.glyph_outline(g) {
-                for c in outline.contours().filter(|c| c.len() > 1) {
-                    let at = |n: usize| { let p = &c[n % c.len()]; ((x + p.x * scale, y - p.y * scale), p.on_curve) };
-                    let half = |p: (f32, f32), q: (f32, f32)| ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0);
-                    // A contour can start between two points, neither of which is on the line.
-                    let first = (0..c.len()).find(|n| at(*n).1).unwrap_or(0);
-                    let start = if at(first).1 { at(first).0 } else { half(at(0).0, at(c.len() - 1).0) };
-                    let skip = usize::from(at(first).1);
-                    out.go(start);
-                    let mut bend: Option<(f32, f32)> = None;
-                    for n in first + skip..first + c.len() {
-                        let (p, on) = at(n);
-                        match (bend, on) {
-                            (None, true) => out.to(p),
-                            (Some(b), true) => { out.quad(b, b, p); bend = None; }
-                            (None, false) => bend = Some(p),
-                            (Some(b), false) => { out.quad(b, b, half(b, p)); bend = Some(p); }
-                        }
-                    }
-                    if let Some(b) = bend {
-                        out.quad(b, b, start);
-                    }
-                    out.close();
-                }
-            }
-            x += f32::from(font.advance_units(g)) * scale;
+            x = glyph(&font, c, look.style.font_size, (x, y), out);
         }
         x
     }
+}
+
+/// Words on a line that begins at 0, 0, moved by M.
+#[allow(clippy::too_many_arguments)]
+pub fn words(fonts: &Fonts, font: u16, text: &str, (size, spacing): (f32, f32), (slant, bold): (bool, bool), color: Rgba, m: Matrix, (w, h): (u32, u32)) -> Image {
+    let mut path = Path::default();
+    if let Some(font) = fonts.font(font) {
+        let mut x = 0.0;
+        for c in text.chars() {
+            x = glyph(&font, c, size, (x, 0.0), &mut path) + spacing;
+        }
+    }
+    let m = if slant { both(m, [1.0, 0.0, -0.2, 1.0, 0.0, 0.0]) } else { m };
+    let mut canvas = Canvas::new(w as usize, h as usize);
+    canvas.fill(&path.turned(m), Rule::Winding, &Ink::Flat(color));
+    if bold {
+        canvas.fill(&path.turned(both(m, [1.0, 0.0, 0.0, 1.0, size / 24.0, 0.0])), Rule::Winding, &Ink::Flat(color));
+    }
+    canvas.image()
+}
+
+/// The lines of one letter, which the pen begins at X and Y, and where it goes from there.
+fn glyph(font: &breener_text::Font, c: char, size: f32, (x, y): (f32, f32), out: &mut Path) -> f32 {
+    let g = font.glyph_for(c as u32);
+    let scale = size / f32::from(font.units_per_em());
+    if let Ok(outline) = font.glyph_outline(g) {
+        for c in outline.contours().filter(|c| c.len() > 1) {
+            let at = |n: usize| { let p = &c[n % c.len()]; ((x + p.x * scale, y - p.y * scale), p.on_curve) };
+            let half = |p: (f32, f32), q: (f32, f32)| ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0);
+            // A contour can start between two points, neither of which is on the line.
+            let first = (0..c.len()).find(|n| at(*n).1).unwrap_or(0);
+            let start = if at(first).1 { at(first).0 } else { half(at(0).0, at(c.len() - 1).0) };
+            let skip = usize::from(at(first).1);
+            out.go(start);
+            let mut bend: Option<(f32, f32)> = None;
+            for n in first + skip..first + c.len() {
+                let (p, on) = at(n);
+                match (bend, on) {
+                    (None, true) => out.to(p),
+                    (Some(b), true) => { out.quad(b, b, p); bend = None; }
+                    (None, false) => bend = Some(p),
+                    (Some(b), false) => { out.quad(b, b, half(b, p)); bend = Some(p); }
+                }
+            }
+            if let Some(b) = bend {
+                out.quad(b, b, start);
+            }
+            out.close();
+        }
+    }
+    x + f32::from(font.advance_units(g)) * scale
 }
 
 fn read_color(text: &str) -> Option<Rgba> {
@@ -911,7 +935,7 @@ fn transform(text: &str) -> Matrix {
     }
     m
 }
-fn invert([a, b, c, d, e, f]: Matrix) -> Option<Matrix> {
+pub fn invert([a, b, c, d, e, f]: Matrix) -> Option<Matrix> {
     let det = a * d - b * c;
     if !det.is_finite() || det.abs() < 1e-12 {
         return None;

@@ -242,7 +242,7 @@ impl<'a> Layout<'a> {
         s.position != Position::Static || Self::holds_fixed(s)
     }
     fn holds_fixed(s: &Style) -> bool {
-        !s.transform.is_empty() || s.translate.is_some()
+        !s.transform.is_empty() || s.translate.is_some() || s.rotate != 0.0 || s.scale != (1.0, 1.0) || !s.filter.is_empty()
     }
 
     fn edges(&self, id: BoxId, w: f32) -> ([f32; 4], [f32; 4]) {

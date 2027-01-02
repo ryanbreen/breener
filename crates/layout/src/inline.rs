@@ -95,12 +95,30 @@ struct Node {
     close: bool,
     x0: f32,
     x1: f32,
+    parts: Vec<Part>,
     /// Where it stands if nothing is in it: before this leaf, so far into its lead.
     place: (usize, f32),
     group: usize,
     /// Its base, down from that of its group.
     base: f32,
     rise: Rise,
+}
+/// A part of an inline box in one line. There is more than one if text that runs the other way comes between.
+#[derive(Clone, Copy)]
+struct Part {
+    /// The first and the last leaf of it, as they are seen from the left.
+    leaves: (usize, usize),
+    x0: f32,
+    x1: f32,
+    /// Whether the left and the right edge of the box are here.
+    ends: (bool, bool),
+    first: bool,
+}
+impl Part {
+    const ALL: Part = Part { leaves: (0, usize::MAX), x0: 0.0, x1: 0.0, ends: (true, true), first: true };
+    fn holds(&self, seen: usize) -> bool {
+        (self.leaves.0..=self.leaves.1).contains(&seen)
+    }
 }
 struct Group {
     top: f32,
@@ -134,6 +152,13 @@ impl Layout<'_> {
         let s = self.style(id);
         let n = if start != s.is_rtl() { 3 } else { 1 };
         (s.margin[n].or_zero(w), s.border_width[n] + s.padding[n].or_zero(w).max(0.0))
+    }
+
+    /// The same of a part of it in one line, at the left and at the right.
+    fn sides(&self, n: &Node, w: f32) -> ((f32, f32), (f32, f32)) {
+        let start = if n.open { self.side(n.id, true, w) } else { (0.0, 0.0) };
+        let end = if n.close { self.side(n.id, false, w) } else { (0.0, 0.0) };
+        if self.style(n.id).is_rtl() { (end, start) } else { (start, end) }
     }
 
     pub(crate) fn shape(&self, block: BoxId, run: &Rc<Run>) -> Rc<Shaped> {
@@ -699,10 +724,13 @@ impl Layout<'_> {
         all
     }
 
+    fn hyphen(&self, id: BoxId) -> &str {
+        self.style(id).hyphen.as_deref().unwrap_or("-")
+    }
     /// The room that the sign of a word cut in two takes, if this bit starts behind a soft hyphen.
     fn hyphen_before(&self, shaped: &Shaped, b: &Bit) -> f32 {
         match (b.from as usize).checked_sub(1).map(|n| shaped.chars[n]) {
-            Some('\u{ad}') => self.fonts.width(b.face, b.size, "-"),
+            Some('\u{ad}') => self.fonts.width(b.face, b.size, self.hyphen(b.id)),
             _ => 0.0,
         }
     }
@@ -726,7 +754,7 @@ impl Layout<'_> {
         atoms: &HashMap<BoxId, (Frag, Out)>, strut: Rise) -> Option<(Frag, Out)> {
         let s = self.style(block);
         let quirks = self.quirks == Quirks::Yes;
-        let node = |id, parent, open, place, rise| Node { id, parent, kids: Vec::new(), open, close: false, x0: f32::INFINITY, x1: f32::NEG_INFINITY, place, group: 0, base: 0.0, rise };
+        let node = |id, parent, open, place, rise| Node { id, parent, kids: Vec::new(), open, close: false, x0: f32::INFINITY, x1: f32::NEG_INFINITY, parts: Vec::new(), place, group: 0, base: 0.0, rise };
         let mut nodes = vec![node(block, 0, false, (0, 0.0), strut)];
         let mut leaves: Vec<Leaf> = Vec::new();
         let mut here = 0;
@@ -817,7 +845,7 @@ impl Layout<'_> {
         if let Some(l) = leaves.last_mut().filter(|l| l.bit.what == What::Word && !last) {
             if shaped.chars[l.bit.to as usize - 1] == '\u{ad}' {
                 l.hyphen = true;
-                let add = self.fonts.width(l.bit.face, l.bit.size, "-");
+                let add = self.fonts.width(l.bit.face, l.bit.size, self.hyphen(l.bit.id));
                 l.w += add;
                 wide += add;
             }
@@ -870,6 +898,48 @@ impl Layout<'_> {
         };
         let order: Vec<usize> = if shaped.bidi { bidi::order(&leaves.iter().map(|l| l.bit.level).collect::<Vec<_>>()) } else { (0..leaves.len()).collect() };
         let mut x = start + if rtl { 0.0 } else { indent };
+        // Where each leaf is seen, and the leaves of each box as they are seen.
+        let mut seen = vec![0; leaves.len()];
+        order.iter().enumerate().for_each(|(at, &n)| seen[n] = at);
+        let turned = shaped.bidi && nodes.len() > 1 && leaves.iter().any(|l| l.bit.level != 0);
+        let mut within: Vec<Vec<usize>> = vec![Vec::new(); if turned { nodes.len() } else { 0 }];
+        if turned {
+            for (at, l) in leaves.iter().enumerate() {
+                let mut n = l.node;
+                while n != 0 {
+                    within[n].push(seen[at]);
+                    n = nodes[n].parent;
+                }
+            }
+            within.iter_mut().for_each(|w| w.sort_unstable());
+            // The edges of the boxes stand where the boxes are seen to begin and to end.
+            leaves.iter_mut().for_each(|l| (l.lead, l.trail) = (0.0, 0.0));
+            for n in 1..nodes.len() {
+                let (l, r) = self.sides(&nodes[n], w);
+                let (l, r) = (l.0 + l.1, r.0 + r.1);
+                let mut add = |leaf: usize, left: bool, wide: f32| {
+                    let leaf = &mut leaves[leaf];
+                    if left == (leaf.bit.level % 2 == 0) { leaf.lead += wide } else { leaf.trail += wide }
+                };
+                match (within[n].first(), within[n].last()) {
+                    (Some(&a), Some(&b)) => {
+                        add(order[a], true, l);
+                        add(order[b], false, r);
+                    }
+                    _ if nodes[n].place.0 < order.len() => {
+                        let leaf = &mut leaves[nodes[n].place.0];
+                        nodes[n].place.1 = leaf.lead;
+                        leaf.lead += l + r;
+                    }
+                    _ => {
+                        nodes[n].place.1 = 0.0;
+                        if let Some(leaf) = leaves.last_mut() {
+                            leaf.trail += l + r;
+                        }
+                    }
+                }
+            }
+        }
         for n in order {
             let l = &mut leaves[n];
             let back = l.bit.level % 2 == 1;
@@ -890,10 +960,8 @@ impl Layout<'_> {
         for n in (1..nodes.len()).rev() {
             let own = &nodes[n];
             let (mut x0, mut x1) = (own.x0, own.x1);
-            let back = self.style(own.id).is_rtl();
-            let start = if own.open { self.side(own.id, true, w) } else { (0.0, 0.0) };
-            let end = if own.close { self.side(own.id, false, w) } else { (0.0, 0.0) };
-            let (l, r) = if back { (end, start) } else { (start, end) };
+            let (l, r) = self.sides(own, w);
+            let ends = if self.style(own.id).is_rtl() { (own.close, own.open) } else { (own.open, own.close) };
             if x0 > x1 {
                 x0 = place(own.place) + l.0;
                 x1 = x0 + l.1 + r.1;
@@ -901,6 +969,40 @@ impl Layout<'_> {
                 (x0, x1) = (x0 - l.1, x1 + r.1);
             }
             let parent = own.parent;
+            if let Some(within) = within.get(n).filter(|w| !w.is_empty()) {
+                let mut parts: Vec<Part> = Vec::new();
+                for &at in within {
+                    match parts.last_mut().filter(|p| p.leaves.1 + 1 == at) {
+                        Some(p) => p.leaves.1 = at,
+                        None => parts.push(Part { leaves: (at, at), x0: f32::INFINITY, x1: f32::NEG_INFINITY, ends: (false, false), first: parts.is_empty() }),
+                    }
+                }
+                for k in &own.kids {
+                    let inside: Vec<(usize, f32, f32)> = match *k {
+                        Kid::Leaf(at) => vec![(seen[at], leaves[at].x, leaves[at].x + leaves[at].w)],
+                        Kid::Node(k) => {
+                            let (l, r) = self.sides(&nodes[k], w);
+                            nodes[k].parts.iter().filter(|p| p.leaves.0 <= p.leaves.1).map(|p| (p.leaves.0, p.x0 - if p.ends.0 { l.0 } else { 0.0 }, p.x1 + if p.ends.1 { r.0 } else { 0.0 })).collect()
+                        }
+                        Kid::Placed(..) => Vec::new(),
+                    };
+                    for (at, a, b) in inside {
+                        if let Some(p) = parts.iter_mut().find(|p| p.holds(at)) {
+                            (p.x0, p.x1) = (p.x0.min(a), p.x1.max(b));
+                        }
+                    }
+                }
+                if let Some(p) = parts.first_mut() {
+                    (p.x0, p.ends.0) = (p.x0 - l.1, ends.0);
+                }
+                if let Some(p) = parts.last_mut() {
+                    (p.x1, p.ends.1) = (p.x1 + r.1, ends.1);
+                }
+                nodes[n].parts = parts;
+            } else {
+                let leaves = if within.is_empty() { (0, usize::MAX) } else { (1, 0) };
+                nodes[n].parts = vec![Part { leaves, x0, x1, ends, first: true }];
+            }
             (nodes[n].x0, nodes[n].x1) = (x0, x1);
             let up = &mut nodes[parent];
             (up.x0, up.x1) = (up.x0.min(x0 - l.0), up.x1.max(x1 + r.0));
@@ -981,8 +1083,8 @@ impl Layout<'_> {
             g.base = if g.top > g.bottom { 0.0 } else if g.at_top { -g.top } else { high - g.bottom };
         }
 
-        let drawn = Drawn { layout: self, shaped, leaves: &leaves, nodes: &nodes, groups: &groups, tops: &tops, atoms, size: (w, h), stretched, place: &place, at: (left, high) };
-        let (children, mut own) = drawn.kids(0, (0.0, 0.0));
+        let drawn = Drawn { layout: self, shaped, leaves: &leaves, nodes: &nodes, groups: &groups, tops: &tops, seen: &seen, atoms, size: (w, h), stretched, place: &place, at: (left, high) };
+        let (children, mut own) = drawn.kids(0, &Part::ALL, (0.0, 0.0));
         let mut frag = Frag::new(block, Piece::Line);
         (frag.x, frag.w, frag.h) = (left, room, high);
         (frag.base, frag.last) = (Some(-top), Some(-top));
@@ -1056,6 +1158,7 @@ struct Drawn<'a, 'b> {
     nodes: &'a [Node],
     groups: &'a [Group],
     tops: &'a HashMap<usize, (usize, f32)>,
+    seen: &'a [usize],
     atoms: &'a HashMap<BoxId, (Frag, Out)>,
     size: (f32, Option<f32>),
     stretched: bool,
@@ -1064,8 +1167,8 @@ struct Drawn<'a, 'b> {
     at: (f32, f32),
 }
 impl Drawn<'_, '_> {
-    /// What is in a node, from CORNER.
-    fn kids(&self, n: usize, corner: (f32, f32)) -> (Vec<Frag>, Out) {
+    /// What is in a part of a node, from CORNER.
+    fn kids(&self, n: usize, part: &Part, corner: (f32, f32)) -> (Vec<Frag>, Out) {
         let node = &self.nodes[n];
         let base = self.groups[node.group].base + node.base;
         let (mut frags, mut out): (Vec<Frag>, Out) = (Vec::new(), Out::new());
@@ -1073,15 +1176,19 @@ impl Drawn<'_, '_> {
         let style = self.layout.style(node.id);
         for k in &node.kids {
             match *k {
+                Kid::Placed(..) if !part.first => {}
                 // A block would begin at the edge, below what is before it in the line.
                 Kid::Placed(id, leaf, _) if !self.layout.style(id).in_line => out.push(Placed::new(id, -self.at.0 - corner.0, if leaf > 0 { self.at.1 } else { 0.0 } - corner.1, self.size.0)),
                 Kid::Placed(id, leaf, lead) => out.push(Placed::new(id, (self.place)((leaf, lead)) - corner.0, -corner.1, self.size.0)),
                 Kid::Node(k) => {
-                    let (f, own) = self.node(k, corner);
-                    frags.push(f);
-                    out.extend(own);
-                    before = None;
+                    for p in self.nodes[k].parts.iter().filter(|p| if p.leaves.0 > p.leaves.1 { part.first } else { part.holds(p.leaves.0) }) {
+                        let (f, own) = self.node(k, p, corner);
+                        frags.push(f);
+                        out.extend(own);
+                        before = None;
+                    }
                 }
+                Kid::Leaf(i) if !part.holds(self.seen[i]) => before = None,
                 Kid::Leaf(i) => {
                     let l = &self.leaves[i];
                     if l.bit.what == What::Atom {
@@ -1137,12 +1244,11 @@ impl Drawn<'_, '_> {
         (frags, out)
     }
 
-    fn node(&self, n: usize, corner: (f32, f32)) -> (Frag, Out) {
+    fn node(&self, n: usize, part: &Part, corner: (f32, f32)) -> (Frag, Out) {
         let node = &self.nodes[n];
-        let s = self.layout.style(node.id);
         let mut f = Frag::new(node.id, Piece::Box);
         let (mut border, mut padding) = self.layout.edges(node.id, self.size.0);
-        let (l, r) = if s.is_rtl() { (node.close, node.open) } else { (node.open, node.close) };
+        let (l, r) = part.ends;
         if !l {
             (border[3], padding[3]) = (0.0, 0.0);
         }
@@ -1152,11 +1258,11 @@ impl Drawn<'_, '_> {
         f.ends = (l, r);
         let base = self.groups[node.group].base + node.base;
         let top = base - node.rise.up - border[0] - padding[0];
-        (f.x, f.y) = (node.x0 - corner.0, top - corner.1);
-        (f.w, f.h) = (node.x1 - node.x0, node.rise.up + node.rise.down + border[0] + border[2] + padding[0] + padding[2]);
+        (f.x, f.y) = (part.x0 - corner.0, top - corner.1);
+        (f.w, f.h) = (part.x1 - part.x0, node.rise.up + node.rise.down + border[0] + border[2] + padding[0] + padding[2]);
         f.base = Some(node.rise.up + border[0] + padding[0]);
         (f.border, f.padding) = (border, padding);
-        let (children, mut out) = self.kids(n, (node.x0, top));
+        let (children, mut out) = self.kids(n, part, (part.x0, top));
         f.children = children;
         self.layout.keep_placed(&mut f, &mut out, 0);
         self.layout.relative(&mut f, &Space::new(self.size.0, self.size.1));
@@ -1178,7 +1284,7 @@ impl Drawn<'_, '_> {
             shown.extend(chars.iter().filter(|c| !breener_text::is_invisible(**c)));
         }
         if l.hyphen {
-            shown.push('-');
+            shown.push_str(self.layout.hyphen(b.id));
         }
         if l.dots {
             shown.push('\u{2026}');

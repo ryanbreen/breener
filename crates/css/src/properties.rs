@@ -254,7 +254,48 @@ fn transforms(t: &[Token], c: &Context) -> Option<Rc<[Transform]>> {
             "rotate" | "rotatez" => Transform::Turn(angle(x, c)?),
             "matrix" if args.len() == 6 => Transform::Matrix([n(0)?, n(1)?, n(2)?, n(3)?, n(4)?, n(5)?]),
             "translatez" | "perspective" => Transform::Move(Len::ZERO, Len::ZERO),
-            "skew" | "skewx" | "skewy" | "rotatex" | "rotatey" | "rotate3d" | "scalez" | "matrix3d" => Transform::Turn(0.0),
+            "skewx" | "skew" if y.is_none() => Transform::Matrix([1.0, 0.0, angle(x, c)?.to_radians().tan(), 1.0, 0.0, 0.0]),
+            "skewy" => Transform::Matrix([1.0, angle(x, c)?.to_radians().tan(), 0.0, 1.0, 0.0, 0.0]),
+            "skew" | "rotatex" | "rotatey" | "rotate3d" | "scalez" | "matrix3d" => Transform::Turn(0.0),
+            _ => return None,
+        })
+    }).collect::<Option<Vec<_>>>().map(Rc::from)
+}
+
+/// The steps of `filter` (Filter Effects 1, section 12.1).
+fn filters(t: &[Token], c: &Context) -> Option<Rc<[Filter]>> {
+    if is(t, "none") {
+        return Some(Rc::new([]));
+    }
+    words(t).into_iter().map(|w| {
+        if matches!(w, [Token::Url(_)]) {
+            return Some(Filter::Nothing);
+        }
+        let (name, inside) = function(w)?;
+        let n = || if trim(inside).is_empty() { Some(1.0) } else { part(inside, c).map(|n| n.max(0.0)) };
+        let same = |k: f32, add: f32| Filter::Colors([k, 0.0, 0.0, add, 0.0, k, 0.0, add, 0.0, 0.0, k, add]);
+        // Between a picture and what it becomes.
+        let blend = |to: [f32; 9], a: f32| {
+            let one = |r: usize, k: usize| to[r * 3 + k] * a + if r == k { 1.0 - a } else { 0.0 };
+            Filter::Colors([one(0, 0), one(0, 1), one(0, 2), 0.0, one(1, 0), one(1, 1), one(1, 2), 0.0, one(2, 0), one(2, 1), one(2, 2), 0.0])
+        };
+        Some(match name {
+            "brightness" => same(n()?, 0.0),
+            "contrast" => { let n = n()?; same(n, 0.5 - 0.5 * n) }
+            "invert" => { let n = n()?.min(1.0); same(1.0 - 2.0 * n, n) }
+            "opacity" => Filter::Opacity(n()?.min(1.0)),
+            "grayscale" => { let g = [0.2126, 0.7152, 0.0722]; blend([g[0], g[1], g[2], g[0], g[1], g[2], g[0], g[1], g[2]], n()?.min(1.0)) }
+            "sepia" => blend([0.393, 0.769, 0.189, 0.349, 0.686, 0.168, 0.272, 0.534, 0.131], n()?.min(1.0)),
+            "saturate" => { let g = [0.213, 0.715, 0.072]; blend([g[0], g[1], g[2], g[0], g[1], g[2], g[0], g[1], g[2]], 1.0 - n()?) }
+            "hue-rotate" => {
+                let (sin, cos) = if trim(inside).is_empty() { (0.0, 1.0) } else { angle(inside, c)?.to_radians().sin_cos() };
+                Filter::Colors([
+                    0.213 + cos * 0.787 - sin * 0.213, 0.715 - cos * 0.715 - sin * 0.715, 0.072 - cos * 0.072 + sin * 0.928, 0.0,
+                    0.213 - cos * 0.213 + sin * 0.143, 0.715 + cos * 0.285 + sin * 0.140, 0.072 - cos * 0.072 - sin * 0.283, 0.0,
+                    0.213 - cos * 0.213 - sin * 0.787, 0.715 - cos * 0.715 + sin * 0.715, 0.072 + cos * 0.928 + sin * 0.072, 0.0,
+                ])
+            }
+            "blur" | "drop-shadow" => Filter::Nothing,
             _ => return None,
         })
     }).collect::<Option<Vec<_>>>().map(Rc::from)
@@ -499,6 +540,11 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
         P::WordBreak => s.word_break = if matches!(w, Some("auto-phrase")) { WordBreak::Normal } else { read!(WordBreak) },
         P::LineBreak => s.line_break = read!(LineBreak),
         P::Hyphens => s.hyphens = read!(Hyphens),
+        P::HyphenateCharacter => s.hyphen = match t {
+            [Token::Str(own)] => Some(own.clone()),
+            _ if w == Some("auto") => None,
+            _ => return None,
+        },
         P::TabSize => s.tab_size = match number(t, c) {
             Some(n) if n >= 0.0 => (n, false),
             _ => (pixels(t, c).filter(|n| *n >= 0.0)?, true),
@@ -677,6 +723,14 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
             "scroll" | "local" => Some(false),
             _ => None,
         })?,
+        P::Filter => s.filter = filters(t, c)?,
+        P::Rotate => s.rotate = if w == Some("none") { 0.0 } else { angle(t, c).unwrap_or(0.0) },
+        P::Scale => s.scale = if w == Some("none") { (1.0, 1.0) } else {
+            let all = words(t);
+            let x = part(all.first()?, c)?;
+            (x, all.get(1).map_or(Some(x), |y| part(y, c))?)
+        },
+        P::BreakInside => s.whole = match w? { "avoid" | "avoid-column" => true, "auto" | "avoid-page" | "avoid-region" => false, _ => return None },
         P::Opacity => s.opacity = part(t, c)?.clamp(0.0, 1.0),
         P::Transform => s.transform = transforms(t, c)?,
         P::Translate => s.translate = if w == Some("none") { None } else {
@@ -1275,13 +1329,14 @@ pub fn modern(name: &str) -> &str {
         "-moz-column-width" => "column-width",
         "-moz-columns" => "columns",
         "-webkit-hyphens" | "-moz-hyphens" => "hyphens",
+        "-webkit-column-break-inside" | "page-break-inside" => "break-inside",
         "text-wrap-style" => "text-wrap",
         own => own.strip_prefix("-webkit-").filter(|rest| {
             matches!(*rest, "box-sizing" | "transform" | "border-radius" | "box-shadow" | "flex" | "flex-direction" | "flex-wrap" | "flex-flow"
                 | "flex-grow" | "flex-shrink" | "flex-basis" | "order" | "justify-content" | "align-items" | "align-self" | "align-content"
                 | "mask" | "mask-image" | "mask-size" | "mask-position" | "mask-position-x" | "mask-position-y" | "mask-repeat"
                 | "background-size" | "background-clip" | "background-origin" | "column-count" | "column-width" | "columns" | "column-gap"
-                | "column-rule" | "clip-path" | "opacity" | "transform-origin" | "text-decoration" | "text-decoration-line")
+                | "column-rule" | "clip-path" | "opacity" | "filter" | "hyphenate-character" | "transform-origin" | "text-decoration" | "text-decoration-line")
         }).unwrap_or(own),
     }
 }

@@ -1,8 +1,8 @@
 //! The pictures of a page: as files, and as the pixels that the window has of them. A file is asked for when the
 //! page needs it, and pixels are made only for what is near to what somebody sees.
 
-use crate::paint::{Art, Gallery};
-use breener_css::style::Gradient;
+use crate::paint::{Art, Change, Gallery};
+use breener_css::style::{Filter, Gradient};
 use breener_css::{Color, Len, Rgba, Style};
 use breener_dom::{Document, NodeId};
 use breener_layout::{svg_size, Natural};
@@ -32,6 +32,10 @@ enum Key {
     Gradient(String),
     Mask(Box<Key>, [u8; 4]),
     Cut(Box<Key>, [[u32; 4]; 2]),
+    Turned(Box<Key>, (u32, u32), [u32; 6], [u32; 4], (u32, u32)),
+    /// A filter or words by what they say.
+    Filtered(Box<Key>, String),
+    Words(String),
 }
 struct Slot {
     id: u32,
@@ -40,6 +44,8 @@ struct Slot {
     /// Where it is highest on the page.
     y: f32,
     used: bool,
+    /// In how many places of the list.
+    uses: u32,
     always: bool,
     sent: bool,
 }
@@ -96,7 +102,7 @@ impl Pictures {
     }
     /// Before the page is drawn again.
     pub fn start(&mut self) {
-        self.slots.values_mut().for_each(|s| s.used = false);
+        self.slots.values_mut().for_each(|s| (s.used, s.uses) = (false, 0));
     }
     /// Give the window what it needs now, and take back what is far away or gone.
     pub fn settle(&mut self, doc: &Document, fonts: &Fonts, mut send: impl FnMut(u32, Option<Image>)) {
@@ -146,6 +152,23 @@ fn make(files: &HashMap<Rc<str>, File>, art: &Art, size: (u32, u32), doc: &Docum
             round_off(&mut image, *at, *r);
             Some(image)
         }
+        Art::Turned(of, own, m, cut, step) => Some(turned(&make(files, of, *own, doc, fonts)?, m, cut, *step, size)),
+        Art::Filtered(of, filters) => {
+            let mut image = make(files, of, size, doc, fonts)?;
+            // Most pictures have few colors beside each other.
+            let mut last = ([0; 4], Filter::of(filters, [0; 4]));
+            for p in &mut image.pixels {
+                if last.0 != *p {
+                    last = (*p, Filter::of(filters, *p));
+                }
+                *p = last.1;
+            }
+            Some(image)
+        }
+        Art::Words(w) => match &**w {
+            Change::Words { shown, font, slant, bold, size: own, spacing, color, m } => Some(svg::words(fonts, *font, shown, (*own, *spacing), (*slant, *bold), Rgba(*color), *m, size)),
+            _ => None,
+        },
     }
 }
 
@@ -166,16 +189,33 @@ impl Gallery for Pictures {
         let last = &mut self.last;
         let slot = self.slots.entry((key, size)).or_insert_with(|| {
             *last += 1;
-            Slot { id: *last, art: art.clone(), size, y, used: false, always: false, sent: false }
+            Slot { id: *last, art: art.clone(), size, y, used: false, uses: 0, always: false, sent: false }
         });
         slot.y = if slot.used { slot.y.min(y) } else { y };
         slot.always = always || slot.used && slot.always;
         slot.used = true;
+        slot.uses += 1;
         // One that is drawn in several places is always near.
         if slot.used && (slot.y - y).abs() > 1.0 {
             slot.y = self.near.0.max(slot.y);
         }
         Some(slot.id)
+    }
+    fn changed(&mut self, id: u32, change: Change, size: (u32, u32), y: Option<f32>) -> Option<u32> {
+        if let Change::Words { .. } = change {
+            return self.number(&Art::Words(Box::new(change)), size, y);
+        }
+        let old = self.slots.values_mut().find(|s| s.id == id)?;
+        let (art, own, always) = (old.art.clone(), old.size, old.always);
+        // It is not seen as it was, unless it stands elsewhere too.
+        old.uses = old.uses.saturating_sub(1);
+        old.used = old.uses > 0;
+        let art = match change {
+            Change::Turned(m, cut, step) => Art::Turned(Box::new(art), own, m, cut, step),
+            Change::Filtered(f) => Art::Filtered(Box::new(art), f),
+            Change::Size | Change::Words { .. } => art,
+        };
+        self.number(&art, size, y.filter(|_| !always))
     }
 }
 
@@ -197,8 +237,51 @@ impl Pictures {
             Art::Gradient(g, c) => Key::Gradient(format!("{g:?}{c:?}")),
             Art::Mask(of, c) => Key::Mask(Box::new(self.key(of, y)?), c.0),
             Art::Cut(of, at, r) => Key::Cut(Box::new(self.key(of, y)?), [at, r].map(|n| n.map(f32::to_bits))),
+            Art::Turned(of, own, m, cut, step) => Key::Turned(Box::new(self.key(of, y)?), *own, m.map(f32::to_bits), cut.map(f32::to_bits), *step),
+            Art::Filtered(of, f) => Key::Filtered(Box::new(self.key(of, y)?), format!("{f:?}")),
+            Art::Words(w) => Key::Words(format!("{w:?}")),
         })
     }
+}
+
+/// A part of a picture, moved by M, in a picture of this size.
+fn turned(from: &Image, m: &[f32; 6], cut: &[f32; 4], step: (u32, u32), (w, h): (u32, u32)) -> Image {
+    let mut out = Image { w, h, pixels: vec![[0; 4]; w as usize * h as usize], opaque: false };
+    let Some(back) = svg::invert(*m) else { return out };
+    // What a pixel that is not in the middle of another one gets from the four around it.
+    let at = |x: i64, y: i64| -> [f32; 4] {
+        let inside = x as f32 + 0.5 >= cut[0] && y as f32 + 0.5 >= cut[1] && (x as f32 + 0.5) < cut[0] + cut[2] && (y as f32 + 0.5) < cut[1] + cut[3];
+        let (x, y) = (x.rem_euclid(i64::from(step.0.max(1))), y.rem_euclid(i64::from(step.1.max(1))));
+        if !inside || x >= i64::from(from.w) || y >= i64::from(from.h) {
+            return [0.0; 4];
+        }
+        let p = from.pixels[(y * i64::from(from.w) + x) as usize].map(f32::from);
+        let a = p[3] / 255.0;
+        [p[0] * a, p[1] * a, p[2] * a, p[3]]
+    };
+    for (n, pixel) in out.pixels.iter_mut().enumerate() {
+        let (x, y) = ((n as u32 % w) as f32 + 0.5, (n as u32 / w) as f32 + 0.5);
+        let (sx, sy) = (back[0] * x + back[2] * y + back[4] - 0.5, back[1] * x + back[3] * y + back[5] - 0.5);
+        if !(cut[0] - 1.0..=cut[0] + cut[2]).contains(&sx) || !(cut[1] - 1.0..=cut[1] + cut[3]).contains(&sy) {
+            continue;
+        }
+        // A turn by a right angle takes each pixel as it is.
+        let (sx, sy) = [sx, sy].map(|n| if (n - n.round()).abs() < 0.01 { n.round() } else { n }).into();
+        let (fx, fy) = (sx - sx.floor(), sy - sy.floor());
+        let (x0, y0) = (sx.floor() as i64, sy.floor() as i64);
+        let mut sum = [0.0f32; 4];
+        for (px, py, part) in [(x0, y0, (1.0 - fx) * (1.0 - fy)), (x0 + 1, y0, fx * (1.0 - fy)), (x0, y0 + 1, (1.0 - fx) * fy), (x0 + 1, y0 + 1, fx * fy)] {
+            if part > 0.0 {
+                let c = at(px, py);
+                (0..4).for_each(|k| sum[k] += c[k] * part);
+            }
+        }
+        if sum[3] > 0.5 {
+            let c = |k: usize| (sum[k] / sum[3] * 255.0 + 0.5) as u8;
+            *pixel = [c(0), c(1), c(2), (sum[3] + 0.5) as u8];
+        }
+    }
+    out
 }
 
 /// Take away what is outside the round corners of a box.

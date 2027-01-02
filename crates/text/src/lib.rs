@@ -12,6 +12,7 @@ mod tables;
 mod woff;
 
 pub use fonts::{catalog, Face, COLOR, Fonts, Metrics, Pinned, Spec};
+pub use libfont::Font;
 pub use kerning::kerned;
 pub use woff::unpack;
 
