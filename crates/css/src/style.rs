@@ -313,6 +313,15 @@ pub struct GridFlow {
     pub dense: bool,
 }
 
+/// Whether rules can ask for the size of a box: for its width, or for both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Container {
+    #[default]
+    No,
+    Width,
+    Both,
+}
+
 macro_rules! properties {
     ($($variant:ident $name:literal $inherited:ident [$($field:tt)*])*) => {
         /// A property that has a place of its own in a style.
@@ -370,6 +379,8 @@ properties! {
     Cursor "cursor" yes [cursor]
     PointerEvents "pointer-events" yes [pointer_events]
     Appearance "appearance" no [plain]
+    ContainerType "container-type" no [container]
+    ContainerName "container-name" no [container_name]
     ListStyleType "list-style-type" yes [list_style]
     ListStylePosition "list-style-position" yes [list_position]
     ListStyleImage "list-style-image" yes [list_image]
@@ -582,6 +593,8 @@ pub struct Style {
     pub pointer_events: PointerEvents,
     /// Whether a control of a form does without the look that it has by itself.
     pub plain: bool,
+    pub container: Container,
+    pub container_name: Rc<[Rc<str>]>,
     pub list_style: ListStyle,
     pub list_position: ListPosition,
     pub list_image: Image,
@@ -775,6 +788,8 @@ impl Style {
             cursor: Cursor::Auto,
             pointer_events: PointerEvents::Auto,
             plain: false,
+            container: Container::No,
+            container_name: Rc::new([]),
             list_style: ListStyle::Name("disc".into()),
             list_position: ListPosition::Outside,
             list_image: Image::None,

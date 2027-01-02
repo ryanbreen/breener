@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Rules that ask for the size of a box</title>
+<style>
+body { margin: 20px; font: 16px/1.4 Helvetica, Arial, sans-serif; }
+.row { display: grid; grid-template-columns: 1fr 2fr 3fr; gap: 16px; }
+.cell { container: cell / inline-size; }
+.card { padding: 20px; border: 1px solid #999; background: #eef; }
+.card p { margin: 0; }
+@container (min-width: 240px) { .card { padding: 10px; background: #efe; } }
+@container cell (width > 360px) { .card { display: flex; gap: 12px; background: #fee; } .card p { flex: 1; } }
+@container cell (inline-size < 15em) { .card p + p { display: none; } }
+.part { padding: 2cqw; font-size: max(12px, 5cqi); }
+.outer { container-type: inline-size; width: 50%; margin: 16px 0; }
+.inner { container-type: inline-size; width: 50%; }
+@container (width < 300px) { .deep { border: 4px solid #c33; } }
+@container (width < 600px) { @container (width > 100px) { .deep { background: #ffd; } } }
+.both { container-type: size; height: 120px; width: 200px; background: #ddd; }
+@container (orientation: landscape) { .both p { margin: 0; padding: 10cqh; } }
+.card { @container not (width > 200px) { color: #036; } }
+@container nobody (width > 0px) { body p { display: none; } }
+.float { float: left; container-type: inline-size; border: 2px solid #393; }
+</style>
+<h1>The size of a box</h1>
+<div class="row">
+<div class="cell"><div class="card"><p>The first one is small.</p><p>This is seen only where there is room.</p></div></div>
+<div class="cell"><div class="card"><p>The second one is wider.</p><p>This is seen only where there is room.</p></div></div>
+<div class="cell"><div class="card"><p>The third one is the widest of them all.</p><p>This is seen only where there is room.</p></div></div>
+</div>
+<div class="outer"><div class="part">Letters that grow with the box.</div><div class="inner"><div class="deep">A box in a box in a box.</div></div></div>
+<div class="both"><p>A box whose height counts too, whatever is in it. This goes on below its end.</p></div>
+<p style="clear: both; padding-top: 40px"><span class="float">Unseen</span>A box that floats has no width of its own.</p>
+</html>

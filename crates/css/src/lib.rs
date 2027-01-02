@@ -10,7 +10,7 @@ pub mod style;
 pub mod syntax;
 pub mod values;
 
-pub use cascade::{is_hidden_kind, Cascade, Computed, Measure, Styles, Tree};
+pub use cascade::{is_hidden_kind, Cascade, Computed, Measure, Sizes, Styles, Tree};
 pub use media::{Env, Media};
 pub use selector::{is_link, level, Matcher, Pseudo, Reader, Selector};
 pub use sheet::{DRAWN, parse, parse_inline, parse_with, FontFace, Resolve, Sheet};

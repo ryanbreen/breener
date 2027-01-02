@@ -512,6 +512,10 @@ impl<'a> Layout<'a> {
         if let Some(w) = s.field {
             return (w, w);
         }
+        // What is in a box whose width can be asked for has no say in that.
+        if s.container != Container::No && !matches!(s.display, Display::Table | Display::InlineTable) {
+            return (0.0, 0.0);
+        }
         self.depth.set(self.depth.get() + 1);
         let mut out = match s.display {
             Display::Table | Display::InlineTable => self.table_widths(id),
@@ -645,7 +649,7 @@ impl<'a> Layout<'a> {
         if let Some(w) = inside.w {
             frag.w = w + ax;
         }
-        let mut natural = inside.h + ay + spill;
+        let mut natural = if s.container == Container::Both && !table { 0.0 } else { inside.h } + ay + spill;
         if let (None, Some((r, auto))) = (height, s.aspect_ratio) {
             // A box with a ratio grows with what is in it, unless it cuts that off.
             let by_width = if s.box_sizing == BoxSizing::Border && !auto { frag.w / r } else { (frag.w - ax) / r + ay };

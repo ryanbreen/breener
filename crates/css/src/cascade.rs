@@ -1,7 +1,7 @@
 //! Which declarations an element gets, and its style from them (CSS Cascade 5).
 
 use crate::hints;
-use crate::media::Env;
+use crate::media::{Around, Env};
 use crate::properties::{expand, set};
 use crate::selector::{Comb, Matcher, Part, Pseudo, Selector};
 use crate::sheet::{parse, parse_inline, Block, Decl, FontFace, Resolve, Sheet, Value, What};
@@ -27,6 +27,10 @@ impl Tree {
     }
 }
 
+/// The room in boxes that rules may ask for, by their elements.
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct Sizes(pub HashMap<NodeId, (f32, f32)>);
+
 /// Who says it: the browser, an old attribute, or the page. Later ones win.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 enum Origin {
@@ -48,6 +52,8 @@ struct Entry {
     /// What has to be somewhere above an element for the selector to match.
     above: Filter,
     important: bool,
+    /// What it asks of the boxes around: its sheet, and the place there.
+    around: Option<(Rc<Sheet>, usize)>,
 }
 impl Entry {
     fn selector(&self) -> &Selector {
@@ -257,6 +263,7 @@ impl Cascade {
                     order: order as u32,
                     above: Filter::needed(selector),
                     important,
+                    around: rule.around.map(|n| (sheet.clone(), n)),
                 });
                 own.buckets.put(&selector.parts[0].0, at, 0);
             }
@@ -283,8 +290,13 @@ impl Cascade {
         out.dedup();
     }
 
-    /// The styles of all elements of a document.
-    pub fn styles(&self, doc: &Document, target: Option<NodeId>, measure: Measure, resolve: Resolve) -> Styles {
+    /// Whether some rule asks for the size of a box around.
+    pub fn asks_sizes(&self) -> bool {
+        self.entries.iter().any(|e| e.around.is_some())
+    }
+
+    /// The styles of all elements of a document. SIZES are those of a layout before this one, if there was any.
+    pub fn styles(&self, doc: &Document, target: Option<NodeId>, measure: Measure, resolve: Resolve, sizes: &Sizes) -> Styles {
         let matcher = Matcher::new(doc, target);
         let page = hints::Page::new(doc);
         let mut out = Styles { all: Vec::new() };
@@ -297,8 +309,10 @@ impl Cascade {
             filter: Filter,
             /// How the nearest box around lays out what is in it.
             container: Display,
+            /// The room in the nearest box whose size can be asked for.
+            near: (f32, f32),
         }
-        type Key = (*const Style, Display, Vec<u32>, String);
+        type Key = (*const Style, Display, Vec<u32>, String, [u32; 2]);
         let mut cache: HashMap<Key, (Rc<Style>, Computed)> = HashMap::new();
         let mut inline: HashMap<Box<str>, Rc<Block>> = HashMap::new();
         let mut stack: Vec<Level> = Vec::new();
@@ -316,17 +330,38 @@ impl Cascade {
             while stack.last().is_some_and(|l| Some(l.node) != parent) {
                 stack.pop();
             }
-            let (above, filter, container) = match stack.last() {
-                Some(l) => (l.computed.style.clone(), l.filter, l.container),
-                None => (first.clone(), Filter::default(), Display::Block),
+            let (above, filter, container, near) = match stack.last() {
+                Some(l) => (l.computed.style.clone(), l.filter, l.container, l.near),
+                None => (first.clone(), Filter::default(), Display::Block, self.env.viewport),
             };
             let script = e.any_attr(a::LANG).map(Script::of).filter(|s| *s != above.script);
             let above = script.map_or(above.clone(), |script| Rc::new(Style { script, ..(*above).clone() }));
             self.candidates(e, &mut found);
             matched.clear();
+            let size = |name: Option<&str>, kind: Container| stack.iter().rev().find_map(|l| {
+                let s = &l.computed.style;
+                let fits = name.is_none_or(|n| s.container_name.iter().any(|own| **own == *n)) && match kind {
+                    Container::No => true,
+                    Container::Width => s.container != Container::No,
+                    Container::Both => s.container == Container::Both,
+                };
+                // One that was not laid out yet can say nothing.
+                fits.then(|| if kind == Container::No { Some((0.0, 0.0)) } else { sizes.0.get(&l.node).copied() }.map(|wh| (wh, s.font_size)))
+            }).flatten();
+            let holds = |around: &Option<(Rc<Sheet>, usize)>| {
+                let Some((sheet, n)) = around else { return true };
+                let mut at = Some(*n);
+                while let Some((own, next)) = at.and_then(|n| sheet.around.get(n)) {
+                    if !Around::holds(own, &size) {
+                        return false;
+                    }
+                    at = *next;
+                }
+                true
+            };
             for &n in &found {
                 let entry = &self.entries[n as usize];
-                if filter.has(&entry.above) && matcher.matches(entry.selector(), id) {
+                if filter.has(&entry.above) && matcher.matches(entry.selector(), id) && holds(&entry.around) {
                     matched.push(n);
                 }
             }
@@ -343,7 +378,7 @@ impl Cascade {
                 key.push('\u{1}');
             }
             let has_attr = matched.iter().any(|&n| self.entries[n as usize].selector().pseudo.is_some());
-            let key = (Rc::as_ptr(&above), container, matched.clone(), key);
+            let key = (Rc::as_ptr(&above), container, matched.clone(), key, [near.0.to_bits(), near.1.to_bits()]);
             let computed = match cache.get(&key) {
                 Some((_, c)) => c.clone(),
                 None => {
@@ -351,7 +386,7 @@ impl Cascade {
                     let own = style_attr.map(|s| inline.entry(s.into()).or_insert_with(|| Rc::new(parse_inline(s, resolve))).clone());
                     let plain: Vec<u32> = matched.iter().copied().filter(|&n| self.entries[n as usize].selector().pseudo.is_none()).collect();
                     let root = id == html;
-                    let mut style = self.compute(&above, &plain, &hinted, own.as_deref(), if root { None } else { Some(rem) }, measure);
+                    let mut style = self.compute(&above, &plain, &hinted, own.as_deref(), if root { None } else { Some(rem) }, measure, near);
                     adjust(&mut style, container, root);
                     if asks && style.display == Display::Inline {
                         style.display = Display::InlineBlock;
@@ -372,7 +407,7 @@ impl Cascade {
                         for which in [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::FirstLine, Pseudo::FirstLetter, Pseudo::Placeholder] {
                             let list: Vec<u32> = matched.iter().copied().filter(|&n| self.entries[n as usize].selector().pseudo == Some(which)).collect();
                             if !list.is_empty() {
-                                let mut own = self.compute(&style, &list, &Block::new(), None, Some(rem), measure);
+                                let mut own = self.compute(&style, &list, &Block::new(), None, Some(rem), measure, near);
                                 let around = if matches!(which, Pseudo::FirstLine | Pseudo::FirstLetter) { Display::Block } else if style.display == Display::Contents { container } else { style.display };
                                 adjust(&mut own, around, false);
                                 pseudos.push((which, Rc::new(own)));
@@ -391,7 +426,12 @@ impl Cascade {
                 continue;
             }
             let container = if display == Display::Contents { container } else { display };
-            stack.push(Level { node: id, computed, filter: filter.element(e), container });
+            let near = match (computed.style.container, sizes.0.get(&id)) {
+                (Container::Width, Some(s)) => (s.0, near.1),
+                (Container::Both, Some(s)) => *s,
+                _ => near,
+            };
+            stack.push(Level { node: id, computed, filter: filter.element(e), container, near });
             here = doc.following(id, html);
         }
         out
@@ -403,7 +443,7 @@ impl Cascade {
     }
 
     /// The style from the rules that match, from the weakest to the strongest one.
-    fn compute(&self, parent: &Rc<Style>, matched: &[u32], hinted: &Block, inline: Option<&Block>, rem: Option<f32>, measure: Measure) -> Style {
+    fn compute(&self, parent: &Rc<Style>, matched: &[u32], hinted: &Block, inline: Option<&Block>, rem: Option<f32>, measure: Measure, near: (f32, f32)) -> Style {
         // All declarations from the strongest on, each with its origin and its layer.
         let mut all: Vec<(&Decl, Origin, u32)> = Vec::new();
         let entries = || matched.iter().rev().map(|&n| &self.entries[n as usize]);
@@ -478,7 +518,7 @@ impl Cascade {
             }
             won
         };
-        let mut c = Context { em: parent.font_size, viewport: self.env.viewport, dark: false, ..Context::default() };
+        let mut c = Context { em: parent.font_size, viewport: self.env.viewport, near, dark: false, ..Context::default() };
         c.rem = rem.unwrap_or(16.0);
         let won = pick(false, Some(Prop::Direction));
         let initial = Style::initial(false);
@@ -750,6 +790,9 @@ fn adjust(s: &mut Style, container: Display, root: bool) {
     if s.old_box && s.line_clamp.is_some() {
         s.display = if s.display == Display::InlineFlex { Display::InlineBlock } else { Display::FlowRoot };
     }
+    if s.container != Container::No && s.display == Display::Block {
+        s.display = Display::FlowRoot;
+    }
     let item = matches!(container, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
     if s.display != Display::None && s.display != Display::Contents && (root || item || s.is_placed() || s.float != Float::None) {
         s.in_line = s.display.is_inline();
@@ -828,7 +871,7 @@ mod tests {
         let text = doc.create(Kind::Text("t".into()));
         doc.append(at, text);
         let sheet = Rc::new(Tree::new(parse(css, &|u| u.into())));
-        let styles = Cascade::new(&[sheet], Env::default(), Quirks::No).styles(&doc, None, &|_| (0.5, 0.5, 1.2), &|u| u.into());
+        let styles = Cascade::new(&[sheet], Env::default(), Quirks::No).styles(&doc, None, &|_| (0.5, 0.5, 1.2), &|u| u.into(), &Sizes::default());
         (*styles.of(at).expect("a style").style).clone()
     }
     fn color(css: &str) -> [u8; 4] {

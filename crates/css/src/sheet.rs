@@ -1,7 +1,7 @@
 //! A style sheet as rules. Blocks inside blocks are taken apart here, so that the cascade sees one flat list:
 //! each rule with the media it needs and the layer it is in.
 
-use crate::media::{Cond, Media};
+use crate::media::{Around, Cond, Media};
 use crate::properties::{expand, longhands, modern, set};
 use crate::selector::{Reader, Selector, Space};
 use crate::style::{Prop, Style};
@@ -44,6 +44,8 @@ pub struct Rule {
     pub block: Rc<Block>,
     /// The place of its media in `Sheet::media`.
     pub media: Option<usize>,
+    /// The place of what it asks of the boxes around in `Sheet::around`.
+    pub around: Option<usize>,
     /// The place of its layer in `Sheet::layers`.
     pub layer: Option<usize>,
 }
@@ -74,6 +76,8 @@ pub struct Sheet {
     pub fonts: Vec<FontFace>,
     /// Media, each with the one around it.
     pub media: Vec<(Media, Option<usize>)>,
+    /// What rules ask of the boxes around, each with the one that is around it.
+    pub around: Vec<(Around, Option<usize>)>,
     /// Layers by their whole names, in the order in which they are first named.
     pub layers: Vec<Vec<Rc<str>>>,
 }
@@ -96,6 +100,7 @@ struct Builder<'a> {
 #[derive(Clone, Default)]
 struct Place {
     media: Option<usize>,
+    around: Option<usize>,
     layer: Option<usize>,
     depth: usize,
 }
@@ -312,7 +317,7 @@ impl Builder<'_> {
     fn push(&mut self, selectors: &Rc<[Selector]>, block: &mut Block, place: &Place) {
         if !block.is_empty() && self.sheet.rules.len() < MOST_RULES {
             let block = Rc::new(std::mem::take(block));
-            self.sheet.rules.push(Rule { selectors: selectors.clone(), block, media: place.media, layer: place.layer });
+            self.sheet.rules.push(Rule { selectors: selectors.clone(), block, media: place.media, around: place.around, layer: place.layer });
         }
     }
 
@@ -333,6 +338,11 @@ impl Builder<'_> {
             ("media", Some(block)) => {
                 let media = self.media(Media::read(head), place);
                 self.inside(block, Place { media: Some(media), ..deeper }, around);
+            }
+            ("container", Some(block)) => {
+                self.sheet.around.push((Around::read(head), place.around));
+                let own = self.sheet.around.len() - 1;
+                self.inside(block, Place { around: Some(own), ..deeper }, around);
             }
             ("supports", Some(block)) => {
                 let reader = self.reader.clone();

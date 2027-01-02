@@ -607,6 +607,22 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
             s.cursor = Cursor::read(last).or_else(|| word(last).map(|_| Cursor::Default))?;
         }
         P::Appearance => s.plain = w? == "none",
+        P::ContainerType => s.container = {
+            let mut out = Container::No;
+            for t in t.iter().filter(|t| **t != Token::Space) {
+                match t {
+                    t if t.is_ident("size") => out = Container::Both,
+                    t if t.is_ident("inline-size") => out = Container::Width,
+                    t if t.is_ident("normal") || t.is_ident("scroll-state") => {}
+                    _ => return None,
+                }
+            }
+            out
+        },
+        P::ContainerName => {
+            let names: Option<Vec<Rc<str>>> = t.iter().filter(|t| **t != Token::Space).map(|t| if let Token::Ident(n) = t { Some(n.clone()) } else { None }).collect();
+            s.container_name = names.filter(|n| !n.is_empty())?.into_iter().filter(|n| !n.eq_ignore_ascii_case("none")).collect();
+        }
         P::PointerEvents => s.pointer_events = if w == Some("none") { PointerEvents::None } else { w.map(|_| PointerEvents::Auto)? },
         P::ListStyleType => s.list_style = list_style(t)?,
         P::ListStylePosition => s.list_position = read!(ListPosition),
@@ -1065,6 +1081,11 @@ pub fn expand(name: &str, t: &[Token]) -> Option<Parts> {
                 (Prop::FontLigatures, if none { vec![Token::Ident("none".into())] } else { initial() }),
             ])
         }
+        "container" => {
+            let at = t.iter().position(|t| *t == Token::Delim('/'));
+            let kind = at.map_or_else(initial, |n| trim(&t[n + 1..]).to_vec());
+            Some(vec![(Prop::ContainerName, trim(&t[..at.unwrap_or(t.len())]).to_vec()), (Prop::ContainerType, kind)])
+        }
         "white-space" => {
             let (collapse, wrap) = match word(t).as_deref() {
                 Some("normal") => ("collapse", "wrap"),
@@ -1326,6 +1347,7 @@ pub fn longhands(name: &str) -> Option<Vec<Prop>> {
         "list-style" => vec![P::ListStylePosition, P::ListStyleImage, P::ListStyleType],
         "font" => vec![P::FontStyle, P::FontVariant, P::FontNumeric, P::FontLigatures, P::FontFeatures, P::FontWeight, P::FontSize, P::LineHeight, P::FontFamily],
         "font-variant" => vec![P::FontVariant, P::FontNumeric, P::FontLigatures],
+        "container" => vec![P::ContainerName, P::ContainerType],
         "white-space" => vec![P::WhiteSpaceCollapse, P::TextWrapMode],
         "text-wrap" => vec![P::TextWrapMode],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationStyle, P::TextDecorationThickness, P::TextDecorationColor],

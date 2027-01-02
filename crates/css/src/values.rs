@@ -16,11 +16,13 @@ pub struct Context {
     pub ch: f32,
     pub line: f32,
     pub viewport: (f32, f32),
+    /// The container around, or the window where there is none.
+    pub near: (f32, f32),
     pub dark: bool,
 }
 impl Default for Context {
     fn default() -> Self {
-        Self { em: 16.0, rem: 16.0, ex: 0.5, ch: 0.5, line: 19.2, viewport: (1000.0, 800.0), dark: false }
+        Self { em: 16.0, rem: 16.0, ex: 0.5, ch: 0.5, line: 19.2, viewport: (1000.0, 800.0), near: (1000.0, 800.0), dark: false }
     }
 }
 
@@ -113,6 +115,7 @@ enum Math {
 
 fn unit(n: f32, unit: &str, c: &Context) -> Option<Math> {
     let (w, h) = (c.viewport.0 / 100.0, c.viewport.1 / 100.0);
+    let (near_w, near_h) = (c.near.0 / 100.0, c.near.1 / 100.0);
     Some(Math::Length(Len::Px(n * match unit {
         "px" => 1.0,
         "em" => c.em,
@@ -122,10 +125,14 @@ fn unit(n: f32, unit: &str, c: &Context) -> Option<Math> {
         "cap" | "rcap" => 0.7 * c.em,
         "ic" | "ric" => c.em,
         "lh" | "rlh" => c.line,
-        "vw" | "svw" | "lvw" | "dvw" | "vi" | "svi" | "lvi" | "dvi" | "cqw" | "cqi" => w,
-        "vh" | "svh" | "lvh" | "dvh" | "vb" | "svb" | "lvb" | "dvb" | "cqh" | "cqb" => h,
-        "vmin" | "svmin" | "lvmin" | "dvmin" | "cqmin" => w.min(h),
-        "vmax" | "svmax" | "lvmax" | "dvmax" | "cqmax" => w.max(h),
+        "vw" | "svw" | "lvw" | "dvw" | "vi" | "svi" | "lvi" | "dvi" => w,
+        "cqw" | "cqi" => near_w,
+        "vh" | "svh" | "lvh" | "dvh" | "vb" | "svb" | "lvb" | "dvb" => h,
+        "cqh" | "cqb" => near_h,
+        "vmin" | "svmin" | "lvmin" | "dvmin" => w.min(h),
+        "cqmin" => near_w.min(near_h),
+        "vmax" | "svmax" | "lvmax" | "dvmax" => w.max(h),
+        "cqmax" => near_w.max(near_h),
         "in" => 96.0,
         "cm" => 96.0 / 2.54,
         "mm" => 96.0 / 25.4,
