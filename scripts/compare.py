@@ -30,7 +30,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 # Where it works in the virtual machine, as the one who has its screen.
 BASE = '/Users/Shared/breener-compare'
-LONGEST = 3000
+LONGEST = 3 * 3600
 
 
 def call(*command, **more):
@@ -194,10 +194,10 @@ def main():
         shutil.rmtree(stage)
         if whole:
             more.append('--cold')
-        m.root(f'rm -rf {BASE}/out')
+        m.root(f'rm -rf {BASE}/out; mkdir {BASE}/out; chown "$(stat -f %Su /dev/console)" {BASE}/out')
         code = m.run(['./breener-compare', *options('.', 'Chrome.app'), *more])
-        if code == 0:
-            m.get('out', out)
+        # What it wrote before it failed is there as well.
+        m.get('out', out)
     if code != 0:
         sys.exit(code)
     if keep:

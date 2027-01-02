@@ -123,18 +123,6 @@ fn run() -> Result<(), Failed> {
     let looked = if has("looks") { l.all(&chosen) } else { Vec::new() };
     l.quit();
     let mut versions = l.versions.clone();
-    let mut f = figures::Figures::default();
-    if has("times") && !timed.is_empty() {
-        figures::pages(&p, &server, &timed, rounds, &mut f)?;
-    }
-    if has("tabs") {
-        let ten: Vec<Page> = server.pages.iter().filter(|p| !p.own).cloned().collect();
-        figures::tabs(&p, &ten, rounds, &mut f)?;
-    }
-    if has("starts") && app.extension().is_some_and(|e| e == "app") {
-        figures::starts(&p, &app, &server, rounds, &mut f)?;
-        figures::sizes(&p, &app, &mut f);
-    }
     for (which, version) in versions.iter_mut().enumerate().skip(1) {
         if version.is_empty() {
             if let Ok(mut b) = browsers::start(which, &p) {
@@ -144,9 +132,31 @@ fn run() -> Result<(), Failed> {
         }
     }
     versions[0] = commit;
-    let missing = server.missing.lock().map_err(|_| "a lock")?.clone();
-    let r = report::Report { looked, figures: f, versions, load: [load, procs::load()], size: p.size, views, delay, missing, took: started.elapsed().as_secs_f64(), last: last.and_then(|l| report::last(&l)) };
-    r.write(&out)?;
+    let mut r = report::Report {
+        looked, figures: figures::Figures::default(), versions, load: [load; 2], size: p.size, views, delay, missing: Default::default(), took: 0.0, last: last.and_then(|l| report::last(&l)),
+    };
+    // After each part, so that one that fails takes nothing of the others with it.
+    let write = |r: &mut report::Report| -> Result<(), Failed> {
+        r.load[1] = procs::load();
+        r.took = started.elapsed().as_secs_f64();
+        r.missing.clone_from(&*server.missing.lock().map_err(|_| "a lock")?);
+        r.write(&out)
+    };
+    write(&mut r)?;
+    if has("times") && !timed.is_empty() {
+        figures::pages(&p, &server, &timed, rounds, &mut r.figures)?;
+        write(&mut r)?;
+    }
+    if has("starts") && app.extension().is_some_and(|e| e == "app") {
+        figures::starts(&p, &app, &server, rounds, &mut r.figures)?;
+        figures::sizes(&p, &app, &mut r.figures);
+        write(&mut r)?;
+    }
+    if has("tabs") {
+        let ten: Vec<Page> = server.pages.iter().filter(|p| !p.own).cloned().collect();
+        figures::tabs(&p, &ten, rounds, &mut r.figures)?;
+        write(&mut r)?;
+    }
     // A process that is about to end can still write into it.
     for _ in 0..10 {
         if std::fs::remove_dir_all(&p.scratch).is_ok() {
