@@ -194,6 +194,8 @@ pub struct Window {
     /// The keys and the turns of the wheel that the page has not answered yet.
     keys: std::collections::VecDeque<Asked>,
     wheels: std::collections::VecDeque<(f32, f32, Phase)>,
+    /// Where a menu opens if the page does not mind.
+    menu_at: Option<(i32, i32)>,
     /// Whether the pointer was over the page the last time.
     over: bool,
     tooltip: Tooltip,
@@ -307,6 +309,7 @@ impl Window {
             menu: None,
             keys: std::collections::VecDeque::new(),
             wheels: std::collections::VecDeque::new(),
+            menu_at: None,
             over: false,
             tooltip: Tooltip::new(none),
             hover: None,
@@ -1085,6 +1088,11 @@ impl Window {
                         self.scroll(dx, dy, phase);
                     }
                 }
+                Said::Menu(taken) => {
+                    if let Some((x, y)) = self.menu_at.take().filter(|_| !taken) {
+                        self.open_menu(x, y);
+                    }
+                }
                 Said::Copy(text) => self.act(Action::Copy(text), ui),
                 Said::Choose(at, options) => {
                     let (page, zoom) = (self.page(), self.b.tab().map_or(1.0, |t| t.zoom));
@@ -1126,7 +1134,9 @@ impl Window {
         match event {
             MenuEvent::None => false,
             MenuEvent::Closed => {
-                self.menu = None;
+                if self.menu.take().is_some_and(|m| m.1.iter().any(|a| matches!(a, Action::Choose(_)))) {
+                    self.b.act(ToPage::Chose { option: None });
+                }
                 true
             }
             MenuEvent::Activated(n) => {
@@ -1401,7 +1411,15 @@ impl Window {
                 changed
             }
             UiEvent::Pointer(i) => self.pointer(&i, ui),
-            UiEvent::SecondaryPress { x, y } => self.open_menu(x, y),
+            UiEvent::SecondaryPress { x, y } => {
+                if self.menu.is_none() && self.page().contains(x, y) && self.b.tab().is_some_and(|t| t.hears().menu) {
+                    self.menu_at = Some((x, y));
+                    self.tell_pointer(Move::Down, (x, y), 2, 2, ui);
+                    self.tell_pointer(Move::Up, (x, y), 2, 0, ui);
+                    return false;
+                }
+                self.open_menu(x, y)
+            }
             UiEvent::OtherButton { button, pressed: false, x, y } if button == breengel::buttons::MIDDLE => {
                 if let Some(url) = self.link(&self.hit(x, y)) {
                     self.open(&url, true, ui);

@@ -39,6 +39,7 @@ pub enum Said {
     Wheel(bool),
     Choose(Rect, Vec<(String, (bool, bool))>),
     Copy(String),
+    Menu(bool),
 }
 /// What a page wants to hear of: the pointer and the keys, all that is typed, and the wheel before anything scrolls.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -46,6 +47,7 @@ pub struct Hears {
     pub pointer: bool,
     pub field: bool,
     pub wheel: bool,
+    pub menu: bool,
 }
 
 /// A page that somebody was on.
@@ -861,9 +863,9 @@ impl Browser {
                 }
                 false
             }
-            FromPage::Hears { pointer, field, wheel } => {
+            FromPage::Hears { pointer, field, wheel, menu } => {
                 if let Some(load) = tab.load(next) {
-                    load.hears = Hears { pointer, field, wheel };
+                    load.hears = Hears { pointer, field, wheel, menu };
                 }
                 false
             }
@@ -922,6 +924,12 @@ impl Browser {
             FromPage::Taken { key, taken } => {
                 if shown {
                     self.said.push_back(if key { Said::Key(taken) } else { Said::Wheel(taken) });
+                }
+                shown
+            }
+            FromPage::Menu { taken } => {
+                if shown {
+                    self.said.push_back(Said::Menu(taken));
                 }
                 shown
             }

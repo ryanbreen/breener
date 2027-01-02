@@ -157,10 +157,11 @@ impl Page {
         let wheel = self.hand.scripts && self.w.has_active_wheel();
         let field = Hand::field(&self.w).is_some();
         let pointer = !self.options.quiet && (self.hand.scripts || self.has_fields());
-        let now = (pointer, field, wheel);
+        let menu = self.hand.scripts && self.w.hears_menus();
+        let now = (pointer, field, wheel, menu);
         if self.told != Some(now) {
             self.told = Some(now);
-            self.say(FromPage::Hears { pointer, field, wheel });
+            self.say(FromPage::Hears { pointer, field, wheel, menu });
         }
     }
     /// A page whose only programs are its fields has an engine when somebody uses them.
@@ -364,7 +365,8 @@ impl Page {
             fire(cx, n, "mousedown", p, None, CANCELS)
         });
         if b == 2 {
-            self.with(|cx| fire(cx, n, "contextmenu", p, None, CANCELS));
+            let free = self.with(|cx| fire(cx, n, "contextmenu", p, None, CANCELS));
+            self.say(FromPage::Menu { taken: free == Some(false) });
         }
         // A press elsewhere closes the popovers that close by themselves.
         self.with(|cx| cx.hide_popovers(Some(n)));

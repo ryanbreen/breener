@@ -439,7 +439,7 @@ impl Engine {
         format!("the parser {:?}, in order {}, deferred {}, texts {texts:?}, graphs {graphs:?}, modules {modules:?}, frames {}, opened {}", s.blocking.as_ref().map(of), s.ordered.len(), s.deferred.len(), s.holding, s.opened)
     }
     pub fn has_tasks(&self) -> bool {
-        !self.w.scripts.borrow().tasks.is_empty()
+        !self.w.scripts.borrow().tasks.is_empty() || !self.w.errands.borrow().is_empty()
     }
     pub fn loads(&self) -> Vec<Load> {
         let mut all = std::mem::take(&mut self.w.scripts.borrow_mut().loads);

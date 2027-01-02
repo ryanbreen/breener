@@ -323,6 +323,10 @@ impl World {
         own.1.contains(name)
     }
     /// Whether anybody hears the wheel who can refuse it.
+    pub fn hears_menus(&self) -> bool {
+        self.heard.borrow().get(&breener_dom::Atom::new("contextmenu")).is_some_and(|n| *n > 0)
+            || { let doc = self.doc.borrow(); doc.body().and_then(|b| doc.el(b)).is_some_and(|e| e.attr(breener_dom::Atom::new("oncontextmenu")).is_some()) }
+    }
     pub fn has_active_wheel(&self) -> bool {
         let wheel = Atom::new("wheel");
         if self.heard.borrow().get(&wheel).is_none_or(|n| *n == 0) {

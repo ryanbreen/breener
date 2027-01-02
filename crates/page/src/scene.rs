@@ -191,8 +191,8 @@ wire! {
         /// How long the parts of the work took, in microseconds: HTML, styles, boxes with their places, and the list.
         Times { parts: [u32; 4] } = 8,
         /// Scripts run in the page, so what a click does is for it to say; whether a field in it has the keyboard; and
-        /// whether it has to be asked before anything scrolls.
-        Hears { pointer: bool, field: bool, wheel: bool } = 9,
+        /// whether it has to be asked before anything scrolls, and before a menu opens.
+        Hears { pointer: bool, field: bool, wheel: bool, menu: bool } = 9,
         /// Go to another page, here or aside.
         Go { url: String, replace: bool, aside: bool, post: Option<(String, Bytes)> } = 10,
         /// Go so far in the history. 0 loads the page again.
@@ -217,6 +217,8 @@ wire! {
         /// As `Scene`, but for its lists: GONE items from FROM on make room for those that are in it, and the addresses
         /// are as before unless LINKS.
         Change { scene: Scene, from: u32, gone: u32, links: bool } = 20,
+        /// The answer to a press of the second button, if the page hears of menus: whether it has one of its own.
+        Menu { taken: bool } = 21,
     }
 }
 

@@ -166,7 +166,9 @@ pub struct Page {
     /// Whether the log says already what it waits for.
     explained: bool,
     hand: input::Hand,
-    told: Option<(bool, bool, bool)>,
+    told: Option<(bool, bool, bool, bool)>,
+    /// When the functions that wait for their time ran last.
+    timed: Instant,
     /// How often a script went on for too long.
     overran: u32,
     /// How many fonts the window has from this page, and their bytes.
@@ -180,6 +182,8 @@ const MAIN: u32 = 0;
 const PATIENCE: Duration = Duration::from_secs(4);
 /// The time of one picture.
 const FRAME: Duration = Duration::from_millis(16);
+/// How often functions that wait for their time run in a page that nobody sees.
+const AWAY: Duration = Duration::from_secs(1);
 
 /// Run a page until the window hangs up.
 pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>, options: Options) {
@@ -220,6 +224,7 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>, options: Option
         explained: false,
         hand: input::Hand::default(),
         told: None,
+        timed: Instant::now(),
         overran: 0,
         sent_fonts: (0, 0),
         sent: None,
@@ -334,24 +339,32 @@ impl Page {
         if self.repaint {
             return Some(Duration::ZERO);
         }
-        let mut out = self.engine.as_ref().filter(|_| self.hand.scripts).and_then(Engine::due);
+        let away = self.is_away();
+        let mut out = self.engine.as_ref().filter(|_| self.hand.scripts).and_then(|e| {
+            let due = e.due()?;
+            Some(if away && !e.has_tasks() { due.max(AWAY.saturating_sub(self.timed.elapsed())) } else { due })
+        });
         let mut soon = |d: Duration| out = Some(out.map_or(d, |o| o.min(d)));
         let frame = self.framed.map_or(Duration::ZERO, |f| FRAME.saturating_sub(f.elapsed()));
         let first = self.first?;
         if self.sight.is_stale() && self.shown.is_none() && self.blocked() {
             soon(PATIENCE.saturating_sub(first.elapsed()));
-        } else if self.sight.is_stale() {
+        } else if self.sight.is_stale() && !away {
             // While more is on its way, most of the time goes to reading it.
             let rest = if self.complete { self.took / 4 } else { (self.took * 2).min(Duration::from_secs(1)) };
             soon(self.shown.map_or(Duration::ZERO, |s| rest.saturating_sub(s.elapsed())).max(frame));
         }
-        if self.engine.as_ref().is_some_and(|e| self.hand.scripts && (e.wants_frame() || e.has_before())) && self.shown.is_some() {
+        if self.engine.as_ref().is_some_and(|e| self.hand.scripts && (e.wants_frame() || e.has_before())) && self.shown.is_some() && !away {
             soon(frame);
         }
         if self.can_complete() {
             soon(Duration::ZERO);
         }
         out
+    }
+    /// Whether the page is there and nobody sees it. Its time passes in steps then, and it is not drawn.
+    fn is_away(&self) -> bool {
+        self.complete && self.w.hidden.get()
     }
     fn blocked(&self) -> bool {
         self.shown.is_none() && self.first.is_some_and(|f| f.elapsed() < PATIENCE) && self.sight.look.borrow().waits_for_sheets()
@@ -833,10 +846,14 @@ impl Page {
 
     fn work(&mut self) {
         let scripts = self.hand.scripts;
+        let away = self.is_away();
         if let Some(e) = self.engine.as_mut().filter(|_| scripts) {
             let start = Instant::now();
             e.go();
-            e.run_timers();
+            if !away || self.timed.elapsed() >= AWAY {
+                self.timed = Instant::now();
+                e.run_timers();
+            }
             if start.elapsed() > breener_script::scripts::TIME {
                 self.overran += 1;
                 // A page that does nothing but hold its process up gets no more turns.
@@ -849,7 +866,7 @@ impl Page {
         // Whoever waits for something to come into sight hears of it in a frame without a change too.
         let mut looks = false;
         let due = self.framed.is_none_or(|f| f.elapsed() >= FRAME);
-        if due && self.shown.is_some() {
+        if due && self.shown.is_some() && !away {
             if let Some(e) = self.engine.as_mut().filter(|e| scripts && (e.wants_frame() || e.has_before())) {
                 self.framed = Some(Instant::now());
                 looks = e.has_before();
@@ -857,7 +874,7 @@ impl Page {
                 looks |= self.w.looks.take();
             }
         }
-        if self.sight.is_stale() {
+        if self.sight.is_stale() && !away {
             self.sight.scan();
             self.wanted();
             let rest = if self.complete { self.took / 4 } else { (self.took * 2).min(Duration::from_secs(1)) };
