@@ -46,13 +46,15 @@ pub struct Pinned {
 pub struct Spec {
     pub families: Rc<[Family]>,
     pub weight: u16,
+    /// What the page sets on the axis of a font itself, whatever weight the font was named for.
+    pub axis: Option<u16>,
     pub italic: bool,
     pub size: f32,
     pub script: Script,
 }
 impl Spec {
     pub fn of(s: &Style) -> Self {
-        Self { families: s.font_family.clone(), weight: s.font_weight, italic: s.italic, size: s.font_size, script: s.script }
+        Self { families: s.font_family.clone(), weight: s.font_weight, axis: s.axis_weight, italic: s.italic, size: s.font_size, script: s.script }
     }
 }
 
@@ -95,7 +97,9 @@ fn adjust(tables: &mut [Table], face: &FontFace) -> Option<()> {
 
 /// Gives a font by its number, or so many bytes of it from some place on.
 type Load = Box<dyn Fn(usize, Option<(u32, u32)>) -> Option<Vec<u8>>>;
-type ChainKey = (Vec<String>, u16, bool, Script);
+/// The weight asked for, and what the page sets on the axis itself.
+type Weight = (u16, Option<u16>);
+type ChainKey = (Vec<String>, Weight, bool, Script);
 pub struct Fonts {
     load: Load,
     /// The fonts that were asked for, by number. Those that the page brought come behind those of the system.
@@ -115,7 +119,7 @@ pub struct Fonts {
     held: Cell<usize>,
     chains: RefCell<HashMap<ChainKey, Rc<Chain>>>,
     /// The same by the address of a list of families, which nearly all elements share.
-    near: RefCell<HashMap<(*const Family, u16, bool, Script), (Rc<[Family]>, Rc<Chain>)>>,
+    near: RefCell<HashMap<(*const Family, Weight, bool, Script), (Rc<[Family]>, Rc<Chain>)>>,
     sized: RefCell<HashMap<(u16, i32), Box<Sized>>>,
     metrics: RefCell<HashMap<(u16, u32), Metrics>>,
     /// Pixels of the screen in one of CSS. Text is measured at the size at which it is drawn.
@@ -207,8 +211,7 @@ impl Fonts {
     /// The font for a weight and a size out of one that has axes for them.
     fn made(&self, web: u16, weight: u16, size: f32) -> u16 {
         let all = self.web.borrow();
-        let Some((w, (tables, letters, sizes))) = all.iter().find(|w| w.number == web).and_then(|w| Some((w, w.axes.as_ref()?))) else { return web };
-        let weight = weight.clamp(w.weight.0, w.weight.1);
+        let Some((tables, letters, sizes)) = all.iter().find(|w| w.number == web).and_then(|w| w.axes.as_ref()) else { return web };
         let quarter = if *sizes { (size.clamp(1.0, 400.0) * 4.0).round() as u16 } else { 0 };
         let key = (web, weight, quarter);
         if let Some(n) = self.made.borrow().get(&key) {
@@ -274,7 +277,7 @@ impl Fonts {
     }
 
     fn chain(&self, spec: &Spec) -> Rc<Chain> {
-        let near = (spec.families.as_ptr(), spec.weight, spec.italic, spec.script);
+        let near = (spec.families.as_ptr(), (spec.weight, spec.axis), spec.italic, spec.script);
         let [serif, sans] = system::plain(spec.script);
         if let Some((_, c)) = self.near.borrow().get(&near) {
             return c.clone();
@@ -292,7 +295,7 @@ impl Fonts {
             Family::Cursive => system::CURSIVE.into(),
             Family::Math => system::MATH.into(),
         }).collect();
-        let key = (names, spec.weight, spec.italic, spec.script);
+        let key = (names, (spec.weight, spec.axis), spec.italic, spec.script);
         let known = self.chains.borrow().get(&key).cloned();
         let chain = known.unwrap_or_else(|| {
             let mut faces: Vec<(Face, Rc<[(u32, u32)]>)> = Vec::new();
@@ -308,7 +311,7 @@ impl Fonts {
                 own.sort_by_key(|w| off(w));
                 let best = own.first().map(|w| off(w));
                 for w in own.into_iter().filter(|w| Some(off(w)) == best) {
-                    let face = Face { number: self.made(w.number, spec.weight, spec.size), bold: spec.weight >= 600 && w.weight.1 < 600, slant: spec.italic && !w.italic };
+                    let face = Face { number: self.made(w.number, spec.axis.unwrap_or(spec.weight.clamp(w.weight.0, w.weight.1)), spec.size), bold: spec.weight >= 600 && w.weight.1 < 600, slant: spec.italic && !w.italic };
                     faces.push((face, w.ranges.clone().into()));
                 }
                 if best.is_none() {

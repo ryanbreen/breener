@@ -616,6 +616,21 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
             }
             s.features = all.into();
         }
+        P::FontVariations => {
+            let mut weight = None;
+            for one in t.split(|t| *t == Token::Comma).filter(|_| w != Some("normal")) {
+                let parts: Vec<&Token> = one.iter().filter(|t| **t != Token::Space).collect();
+                let [Token::Str(name), value @ ..] = &parts[..] else { return None };
+                let value = number(&value.iter().map(|t| (*t).clone()).collect::<Vec<_>>(), c)?;
+                if name.len() != 4 {
+                    return None;
+                }
+                if &**name == "wght" {
+                    weight = Some(value.clamp(1.0, 1000.0) as u16);
+                }
+            }
+            s.axis_weight = weight;
+        }
         P::LineHeight => s.line_height = match w {
             Some("normal") => LineHeight::Normal,
             Some(_) => return None,
@@ -1402,7 +1417,7 @@ pub fn longhands(name: &str) -> Option<Vec<Prop>> {
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "overflow" => vec![P::OverflowX, P::OverflowY],
         "list-style" => vec![P::ListStylePosition, P::ListStyleImage, P::ListStyleType],
-        "font" => vec![P::FontStyle, P::FontVariant, P::FontNumeric, P::FontLigatures, P::FontFeatures, P::FontWeight, P::FontSize, P::LineHeight, P::FontFamily],
+        "font" => vec![P::FontStyle, P::FontVariant, P::FontNumeric, P::FontLigatures, P::FontFeatures, P::FontVariations, P::FontWeight, P::FontSize, P::LineHeight, P::FontFamily],
         "font-variant" => vec![P::FontVariant, P::FontNumeric, P::FontLigatures],
         "container" => vec![P::ContainerName, P::ContainerType],
         "white-space" => vec![P::WhiteSpaceCollapse, P::TextWrapMode],

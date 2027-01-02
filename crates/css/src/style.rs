@@ -375,6 +375,7 @@ properties! {
     FontNumeric "font-variant-numeric" yes [numeric]
     FontLigatures "font-variant-ligatures" yes [separate]
     FontFeatures "font-feature-settings" yes [features]
+    FontVariations "font-variation-settings" yes [axis_weight]
     LineHeight "line-height" yes [line_height]
     LetterSpacing "letter-spacing" yes [letter_spacing]
     WordSpacing "word-spacing" yes [word_spacing]
@@ -584,6 +585,8 @@ pub struct Style {
     /// Features of fonts that are on or off: those for digits, and those that are named as the font does.
     pub numeric: Rc<[([u8; 4], u16)]>,
     pub features: Rc<[([u8; 4], u16)]>,
+    /// What `font-variation-settings` says of the weight, the one axis that it can set here.
+    pub axis_weight: Option<u16>,
     /// Whether letters are not joined into one sign.
     pub separate: bool,
     pub line_height: LineHeight,
@@ -783,6 +786,7 @@ impl Style {
             variant: Variant::Normal,
             numeric: Rc::new([]),
             features: Rc::new([]),
+            axis_weight: None,
             separate: false,
             line_height: LineHeight::Normal,
             letter_spacing: 0.0,

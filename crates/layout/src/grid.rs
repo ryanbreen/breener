@@ -50,6 +50,28 @@ struct Wish {
     bare: Option<f32>,
 }
 
+/// Give so much to some tracks in equal parts, to each as much as MOST lets it have, and what is then left to those that
+/// BEYOND lets have more. ALL has the most that any box gave to each.
+fn share_out(mut add: f32, open: &[usize], most: &dyn Fn(usize) -> f32, beyond: &dyn Fn(usize) -> f32, all: &mut [f32]) {
+    let mut own: Vec<(usize, f32)> = open.iter().map(|n| (*n, 0.0)).collect();
+    for most in [most, beyond] {
+        for _ in 0..open.len() + 1 {
+            let free: Vec<usize> = (0..own.len()).filter(|k| own[*k].1 < most(own[*k].0) - 0.001).collect();
+            if add <= 0.001 || free.is_empty() {
+                break;
+            }
+            let each = add / free.len() as f32;
+            for k in free {
+                let (n, has) = own[k];
+                let more = each.min(most(n) - has);
+                own[k].1 += more;
+                add -= more;
+            }
+        }
+    }
+    own.into_iter().for_each(|(n, v)| all[n] = all[n].max(v));
+}
+
 fn is_fixed(t: &TrackSize, w: Option<f32>) -> Option<f32> {
     match t {
         TrackSize::Len(l) => l.of(w).map(|n| n.max(0.0)),
@@ -248,31 +270,43 @@ impl Layout<'_> {
             Track::Size(TrackSize::Len(Len::MaxContent), _) => Takes::Max,
             _ => Takes::Auto,
         };
-        let mut order: Vec<&Wish> = wishes.iter().collect();
-        order.sort_by_key(|w| w.count);
-        for w in order {
-            let own = w.first..w.first + w.count;
-            let gaps = gap * (w.count - 1) as f32;
-            let flexes = own.clone().any(|n| flex[n] > 0.0);
-            let open: Vec<usize> = own.clone().filter(|n| !matches!(takes_min(*n), Takes::No) && (!flexes || flex[*n] > 0.0)).collect();
-            if !open.is_empty() {
+        // Boxes that go over as many tracks have their say together, those over few before those over many, and those over
+        // one that takes a part of the room at the end (section 11.5).
+        let flexes = |w: &Wish| (w.first..w.first + w.count).any(|n| flex[n] > 0.0);
+        let mut order: Vec<(usize, &Wish)> = wishes.iter().map(|w| (if flexes(w) { usize::MAX } else { w.count }, w)).collect();
+        order.sort_by_key(|o| o.0);
+        let grow = |add: &[f32], to: &mut [f32]| add.iter().zip(to).for_each(|(a, t)| *t += a);
+        let cap = |n: usize| if let Track::Fit(l) = axis.track(n) { l.of(room).unwrap_or(f32::INFINITY) } else { f32::INFINITY };
+        for group in order.chunk_by(|a, b| a.0 == b.0) {
+            let flexes = group[0].0 == usize::MAX;
+            let mut more = vec![0.0f32; count];
+            for (_, w) in group {
+                let own = w.first..w.first + w.count;
+                let gaps = gap * (w.count - 1) as f32;
+                let open: Vec<usize> = own.clone().filter(|n| !matches!(takes_min(*n), Takes::No) && (!flexes || flex[*n] > 0.0)).collect();
+                if open.is_empty() {
+                    continue;
+                }
                 let fixed_max = own.clone().all(|n| limit[n].is_finite());
                 let want = open.iter().map(|n| match takes_min(*n) {
                     Takes::Max => w.max,
                     Takes::Min => w.min,
                     _ if flexes && w.count > 1 && room.is_some() && w.bare.is_some() => w.bare.unwrap_or(0.0),
-                    _ if fixed_max => w.auto.min(own.clone().map(|n| limit[n]).sum::<f32>() + gaps),
+                    _ if fixed_max => w.auto.min(own.clone().map(|n| if matches!(axis.track(n), Track::Size(_, m) if is_fixed(m, room).is_some()) { limit[n] } else { f32::INFINITY }).sum::<f32>() + gaps),
                     _ => w.auto,
                 }).fold(0.0, f32::max);
                 let add = want - gaps - own.clone().map(|n| base[n]).sum::<f32>();
-                if add > 0.0 {
+                if add > 0.0 && flexes {
                     let sum: f32 = open.iter().map(|n| flex[*n]).sum();
-                    for n in &open {
-                        base[*n] += add * if flexes { flex[*n] / sum } else { 1.0 / open.len() as f32 };
-                    }
+                    open.iter().for_each(|n| more[*n] = more[*n].max(add * flex[*n] / sum));
+                } else if add > 0.0 {
+                    // Up to what each may have at most, and then to those that take from what is in them.
+                    let takes: Vec<usize> = open.iter().copied().filter(|n| matches!(axis.track(*n), Track::Fit(_)) || matches!(axis.track(*n), Track::Size(_, max) if is_fixed(max, room).is_none())).collect();
+                    share_out(add, &open, &|n| (limit[n].min(cap(n).max(base[n])) - base[n]).max(0.0), &|n| if takes.is_empty() || takes.contains(&n) { f32::INFINITY } else { 0.0 }, &mut more);
                 }
             }
-            for n in own.clone() {
+            grow(&more, &mut base);
+            for n in 0..count {
                 if limit[n].is_finite() {
                     limit[n] = limit[n].max(base[n]);
                 }
@@ -280,32 +314,35 @@ impl Layout<'_> {
             if flexes {
                 continue;
             }
-            // The largest sizes: what is still open becomes as large as the content likes.
-            let open: Vec<usize> = own.clone().filter(|n| match axis.track(*n) {
-                Track::Size(_, max) => is_fixed(max, room).is_none(),
-                Track::Fit(_) => true,
-            }).collect();
-            // First what cannot be cut, to all of them, and then the rest to those that take it.
-            let cap = |n: usize| if let Track::Fit(l) = axis.track(n) { l.of(room).unwrap_or(f32::INFINITY) } else { f32::INFINITY };
-            let more: Vec<usize> = open.iter().copied().filter(|n| !matches!(axis.track(*n), Track::Size(_, TrackSize::Len(Len::MinContent)))).collect();
-            for (mut open, want, capped) in [(open, w.min, false), (more, w.max, true)] {
-                let now = |limit: &[f32], n: usize| if limit[n].is_finite() { limit[n] } else { base[n] };
-                let mut add = want - gaps - own.clone().map(|n| now(&limit, n)).sum::<f32>();
-                for n in &open {
-                    limit[*n] = now(&limit, *n);
-                }
-                for _ in 0..open.len() + 4 {
-                    if add <= 0.01 || open.is_empty() {
-                        break;
+            // The largest sizes: what is still open becomes as large as the content likes. First what cannot be cut, to all of
+            // them, and then the rest to those that take it.
+            let mut free = vec![false; count];
+            for all in [false, true] {
+                let now: Vec<f32> = (0..count).map(|n| if limit[n].is_finite() { limit[n] } else { base[n] }).collect();
+                let mut more = vec![0.0f32; count];
+                let mut met = vec![false; count];
+                for (_, w) in group {
+                    let own = w.first..w.first + w.count;
+                    let gaps = gap * (w.count - 1) as f32;
+                    let open: Vec<usize> = own.clone().filter(|n| match axis.track(*n) {
+                        Track::Size(_, TrackSize::Len(Len::MinContent)) => !all,
+                        Track::Size(_, max) => is_fixed(max, room).is_none(),
+                        Track::Fit(_) => true,
+                    }).collect();
+                    open.iter().for_each(|n| met[*n] = true);
+                    let add = if all { w.max } else { w.min } - gaps - own.clone().map(|n| now[n]).sum::<f32>();
+                    if add <= 0.0 || open.is_empty() {
+                        continue;
                     }
-                    let each = add / open.len() as f32;
-                    open.retain(|&n| {
-                        let to = if capped { (limit[n] + each).min(cap(n).max(limit[n])) } else { limit[n] + each };
-                        add -= to - limit[n];
-                        let full = to < limit[n] + each - 0.001;
-                        limit[n] = to;
-                        !full
-                    });
+                    let most = |n: usize| {
+                        let room = if limit[n].is_infinite() || free[n] { f32::INFINITY } else { 0.0 };
+                        if all { room.min((cap(n) - now[n]).max(0.0)) } else { room }
+                    };
+                    share_out(add, &open, &most, &|n| if all { (cap(n) - now[n]).max(0.0) } else { f32::INFINITY }, &mut more);
+                }
+                for n in (0..count).filter(|n| met[*n]) {
+                    free[n] = limit[n].is_infinite();
+                    limit[n] = now[n] + more[n];
                 }
             }
         }
