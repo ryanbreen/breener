@@ -513,7 +513,7 @@ fn ranges(t: &[Token]) -> Vec<(u32, u32)> {
 
 /// What a page can say of the fine look of its letters. Fonts are drawn here as they are by themselves, and a page that
 /// asks whether these are known has nothing better to offer if they are not.
-const DETAILS: &[&str] = &["font-variant-numeric", "font-variant-ligatures", "font-variant-east-asian", "font-variant-position", "font-feature-settings", "font-kerning", "font-optical-sizing", "text-rendering"];
+const DETAILS: &[&str] = &["font-variant-east-asian", "font-variant-position", "font-kerning", "font-optical-sizing", "text-rendering"];
 
 fn supports(t: &[Token], reader: &Reader) -> Option<bool> {
     match t {

@@ -517,6 +517,48 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
             _ => return None,
         },
         P::FontVariant => s.variant = Variant::read(t).unwrap_or_default(),
+        P::FontNumeric => {
+            let mut all = Vec::new();
+            for w in t.iter().filter(|t| **t != Token::Space) {
+                let Token::Ident(w) = w else { return None };
+                all.push((match &*w.to_ascii_lowercase() {
+                    "normal" => continue,
+                    "tabular-nums" => *b"tnum",
+                    "proportional-nums" => *b"pnum",
+                    "lining-nums" => *b"lnum",
+                    "oldstyle-nums" => *b"onum",
+                    "slashed-zero" => *b"zero",
+                    "ordinal" => *b"ordn",
+                    // These need more than one letter for another.
+                    "diagonal-fractions" | "stacked-fractions" => continue,
+                    _ => return None,
+                }, 1));
+            }
+            s.numeric = all.into();
+        }
+        P::FontLigatures => {
+            s.separate = match w? {
+                "none" | "no-common-ligatures" => true,
+                "normal" | "common-ligatures" | "no-discretionary-ligatures" | "discretionary-ligatures" | "no-historical-ligatures" | "historical-ligatures" | "no-contextual" | "contextual" => false,
+                _ => return None,
+            };
+        }
+        P::FontFeatures => {
+            let mut all = Vec::new();
+            for one in t.split(|t| *t == Token::Comma).filter(|_| w != Some("normal")) {
+                let mut parts = one.iter().filter(|t| **t != Token::Space);
+                let Some(Token::Str(name)) = parts.next() else { return None };
+                let value = match parts.next() {
+                    None => 1,
+                    Some(Token::Number(n, true)) if *n >= 0.0 => *n as u16,
+                    Some(Token::Ident(w)) if w.eq_ignore_ascii_case("on") => 1,
+                    Some(Token::Ident(w)) if w.eq_ignore_ascii_case("off") => 0,
+                    _ => return None,
+                };
+                all.push((name.as_bytes().try_into().ok()?, value));
+            }
+            s.features = all.into();
+        }
         P::LineHeight => s.line_height = match w {
             Some("normal") => LineHeight::Normal,
             Some(_) => return None,
@@ -1014,7 +1056,15 @@ pub fn expand(name: &str, t: &[Token]) -> Option<Parts> {
             put(Prop::FontFamily, Some(&family[..]).filter(|f| good(Prop::FontFamily, f))?);
             Some(out)
         }
-        "font-variant" => Some(vec![(Prop::FontVariant, if t.iter().any(|t| t.is_ident("small-caps")) { vec![Token::Ident("small-caps".into())] } else { initial() })]),
+        "font-variant" => {
+            let digits: Vec<Token> = t.iter().filter(|t| matches!(t, Token::Ident(w) if w.ends_with("-nums") || &**w == "slashed-zero" || &**w == "ordinal")).cloned().collect();
+            let none = t.iter().any(|t| t.is_ident("none") || t.is_ident("no-common-ligatures"));
+            Some(vec![
+                (Prop::FontVariant, if t.iter().any(|t| t.is_ident("small-caps")) { vec![Token::Ident("small-caps".into())] } else { initial() }),
+                (Prop::FontNumeric, if digits.is_empty() { initial() } else { digits }),
+                (Prop::FontLigatures, if none { vec![Token::Ident("none".into())] } else { initial() }),
+            ])
+        }
         "white-space" => {
             let (collapse, wrap) = match word(t).as_deref() {
                 Some("normal") => ("collapse", "wrap"),
@@ -1274,8 +1324,8 @@ pub fn longhands(name: &str) -> Option<Vec<Prop>> {
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "overflow" => vec![P::OverflowX, P::OverflowY],
         "list-style" => vec![P::ListStylePosition, P::ListStyleImage, P::ListStyleType],
-        "font" => vec![P::FontStyle, P::FontVariant, P::FontWeight, P::FontSize, P::LineHeight, P::FontFamily],
-        "font-variant" => vec![P::FontVariant],
+        "font" => vec![P::FontStyle, P::FontVariant, P::FontNumeric, P::FontLigatures, P::FontFeatures, P::FontWeight, P::FontSize, P::LineHeight, P::FontFamily],
+        "font-variant" => vec![P::FontVariant, P::FontNumeric, P::FontLigatures],
         "white-space" => vec![P::WhiteSpaceCollapse, P::TextWrapMode],
         "text-wrap" => vec![P::TextWrapMode],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationStyle, P::TextDecorationThickness, P::TextDecorationColor],

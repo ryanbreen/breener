@@ -254,6 +254,34 @@ impl Layout<'_> {
         bits.push(b);
     }
 
+    /// Put the forms of the fonts for letters where the page does not say that it wants the plain ones.
+    fn forms(&self, s: &Style, chars: &mut [char], looks: &[(Face, f32)], ends: &[Break]) {
+        let features: Vec<([u8; 4], u16)> = s.features.iter().chain(s.numeric.iter()).copied().collect();
+        let joins = s.letter_spacing == 0.0 && !s.separate && !features.contains(&(*b"liga", 0));
+        let mut last: Option<(Face, Option<Rc<breener_text::Forms>>)> = None;
+        let mut n = 0;
+        while n < chars.len() {
+            let (face, size) = looks[n];
+            if last.as_ref().is_none_or(|l| l.0 != face) {
+                last = Some((face, self.fonts.forms(face)));
+            }
+            let here = n;
+            n += 1;
+            let Some(forms) = last.as_ref().and_then(|l| l.1.as_ref()) else { continue };
+            if let Some((sign, many)) = forms.joined(&chars[here..]).filter(|_| joins) {
+                if looks[here..here + many].iter().all(|l| *l == (face, size)) && ends[here + 1..here + many].iter().all(|e| *e == Break::No) {
+                    chars[here] = sign;
+                    chars[here + 1..here + many].fill(breener_text::NOTHING);
+                    n = here + many;
+                    continue;
+                }
+            }
+            if let Some(c) = forms.with(chars[here], &features).filter(|_| !features.is_empty()) {
+                chars[here] = c;
+            }
+        }
+    }
+
     fn shape_text(&self, out: &mut Shaped, (from, to): (usize, usize), id: BoxId, ends: &[Break], levels: &[u8], base: u8) {
         let s = self.style(id);
         let spec = Spec::of(s);
@@ -304,6 +332,9 @@ impl Layout<'_> {
                 face = Some(Face { number: breener_text::COLOR, ..Face::default() }).filter(|_| asked && self.fonts.has_picture(*c)).or_else(|| self.fonts.face(&spec, *c)).unwrap_or(first);
             }
             looks.push((face, size));
+        }
+        if looks.iter().any(|l| l.0 != first || self.fonts.forms(l.0).is_some()) {
+            self.forms(s, &mut out.chars[from..to], &looks, &ends[from..to]);
         }
         let mut start = 0;
         while start < looks.len() {
@@ -1339,7 +1370,17 @@ impl Drawn<'_, '_> {
             shown.push('\u{2026}');
         }
         let changed = b.level % 2 == 1 || l.hyphen || chars.iter().any(|c| breener_text::is_invisible(*c) || *c as u32 >= 0xfb50);
-        let says = changed.then(|| chars.iter().filter(|c| !breener_text::is_invisible(**c)).collect::<String>().into());
+        let says = changed.then(|| {
+            let forms = if chars.iter().any(|c| breener_text::Forms::is_form(*c)) { self.layout.fonts.forms(b.face) } else { None };
+            let mut out = String::new();
+            for &c in chars.iter().filter(|c| !breener_text::is_invisible(**c)) {
+                match forms.as_ref().and_then(|f| f.says(c)) {
+                    Some(s) => out.push_str(s),
+                    None => out.push(c),
+                }
+            }
+            out.into()
+        });
         let spacing = self.layout.style(b.id).letter_spacing;
         let pinned = self.layout.fonts.pinned(b.face, b.size, spacing, &shown);
         Text { shown: shown.into(), says, face: b.face, size: b.size, spacing, pinned, blank: l.blank, sign: false }

@@ -370,7 +370,7 @@ fn used(count: usize, glyf: impl Fn(usize) -> Option<(usize, usize)>, data: &[u8
     out
 }
 /// A table that says which glyph each of these characters has.
-fn cmap(letters: &[(u32, u16)]) -> Vec<u8> {
+pub fn cmap(letters: &[(u32, u16)]) -> Vec<u8> {
     let mut out = Vec::new();
     [0u16, 1, 3, 10, 0, 12, 12, 0].iter().for_each(|v| out.extend(v.to_be_bytes()));
     [16 + 12 * letters.len() as u32, 0, letters.len() as u32].iter().for_each(|v| out.extend(v.to_be_bytes()));

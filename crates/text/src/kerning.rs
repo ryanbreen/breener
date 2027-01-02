@@ -20,14 +20,14 @@ pub fn kerned(bytes: &[u8]) -> Cow<'_, [u8]> {
     more().map_or(Cow::Borrowed(bytes), Cow::Owned)
 }
 
-fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn u16_at(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*b.get(at)?, *b.get(at.checked_add(1)?)?]))
 }
 /// A number with 14 bits behind its point.
 fn part(b: &[u8], at: usize) -> Option<f32> {
     Some(f32::from(u16_at(b, at)? as i16) / 16384.0)
 }
-fn u32_at(b: &[u8], at: usize) -> Option<usize> {
+pub(crate) fn u32_at(b: &[u8], at: usize) -> Option<usize> {
     Some((u16_at(b, at)? as usize) << 16 | u16_at(b, at + 2)? as usize)
 }
 
@@ -73,7 +73,7 @@ fn of_apple(bytes: &[u8]) -> Option<Vec<(u16, u16, i16)>> {
     Some(out.into_iter().filter(|p| p.1 != 0).map(|((l, r), v)| (l, r, v)).collect())
 }
 
-fn covered(b: &[u8], at: usize, g: u16) -> Option<usize> {
+pub(crate) fn covered(b: &[u8], at: usize, g: u16) -> Option<usize> {
     let count = u16_at(b, at + 2)? as usize;
     let wide = if u16_at(b, at)? == 1 { 2 } else { 6 };
     let (mut lo, mut hi) = (0, count);

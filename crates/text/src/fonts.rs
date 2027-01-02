@@ -106,6 +106,8 @@ pub struct Fonts {
     origin: RefCell<HashMap<u16, (u16, u16)>>,
     /// Fonts that whoever draws does not have yet.
     fresh: RefCell<Vec<(u16, Vec<u8>)>>,
+    /// The forms of letters that the fonts of the page offer.
+    forms: RefCell<HashMap<u16, Rc<crate::Forms>>>,
     last: Cell<usize>,
     chains: RefCell<HashMap<ChainKey, Rc<Chain>>>,
     /// The same by the address of a list of families, which nearly all elements share.
@@ -127,6 +129,7 @@ impl Fonts {
             made: RefCell::default(),
             origin: RefCell::default(),
             fresh: RefCell::default(),
+            forms: RefCell::default(),
             last: Cell::new(system::COUNT),
             chains: RefCell::default(),
             near: RefCell::default(),
@@ -145,14 +148,29 @@ impl Fonts {
     }
     /// Take a font that the page brought.
     pub fn add(&self, face: &FontFace, bytes: &[u8]) -> Option<()> {
-        let mut tables = system::alone(bytes, 0, |t| system::kept(t) || matches!(t, b"fvar" | b"avar" | b"gvar"))?;
+        let mut tables = system::alone(bytes, 0, |t| system::kept(t) || matches!(t, b"fvar" | b"avar" | b"gvar" | b"GSUB"))?;
+        if tables.iter().any(|t| &t.0 == b"CFF ") {
+            tables = crate::cff::convert(tables)?;
+        }
         adjust(&mut tables, face)?;
-        let has = |name: &[u8; 4]| tables.iter().any(|t| &t.0 == name);
+        let had: Vec<[u8; 4]> = tables.iter().map(|t| t.0).collect();
+        let has = |name: &[u8; 4]| had.contains(name);
+        // Every letter, and the other forms that the font has of some.
+        let shapes = tables.iter().position(|t| &t.0 == b"GSUB").map(|n| tables.remove(n).1);
+        let axes = has(b"fvar") && has(b"gvar");
+        let mut all = if axes || shapes.is_some() { letters(&tables, (0x20..0x3_0000).chain(0xf_0000..0xf_2000)) } else { None };
+        let forms = shapes.as_ref().zip(all.as_mut()).and_then(|(b, all)| crate::forms::read(b, all)).map(Rc::new);
+        if let (Some(_), Some(all)) = (&forms, &all) {
+            tables.iter_mut().filter(|t| &t.0 == b"cmap").for_each(|t| t.1 = crate::vary::cmap(all));
+        }
         let axes = (has(b"fvar") && has(b"gvar")).then(|| {
             let sizes = tables.iter().any(|t| &t.0 == b"fvar" && t.1.windows(4).any(|w| w == b"opsz"));
-            letters(&tables, (0x20..0x3_0000).chain(0xf_0000..0xf_2000)).map(|l| (tables.clone(), l, sizes))
+            all.map(|l| (tables.clone(), l, sizes))
         }).flatten();
         let number = self.keep(tables)?;
+        if let Some(f) = forms {
+            self.forms.borrow_mut().insert(number, f);
+        }
         self.web.borrow_mut().push(Web { family: face.family.to_lowercase(), weight: face.weight, italic: face.italic, ranges: face.ranges.clone(), number, axes });
         self.chains.borrow_mut().clear();
         self.near.borrow_mut().clear();
@@ -167,6 +185,10 @@ impl Fonts {
         self.known.borrow_mut().insert(number, Some(Rc::new(font)));
         self.fresh.borrow_mut().push((number, bytes));
         Some(number)
+    }
+    /// The other forms that a font has of its letters.
+    pub fn forms(&self, f: Face) -> Option<Rc<crate::Forms>> {
+        self.forms.borrow().get(&f.number).cloned()
     }
     /// The fonts that came since this was asked last, for whoever draws with them.
     pub fn fresh(&self) -> Vec<(u16, Vec<u8>)> {
@@ -185,6 +207,10 @@ impl Fonts {
         let full = self.made.borrow().len() >= MOST_MADE;
         let want = Want { weight: weight.into(), size: f32::from(quarter) / 4.0 };
         let number = if full { None } else { vary(tables.clone(), want, letters).and_then(|t| self.keep(t)) }.unwrap_or(web);
+        let forms = self.forms.borrow().get(&web).cloned();
+        if let Some(f) = forms {
+            self.forms.borrow_mut().insert(number, f);
+        }
         self.made.borrow_mut().insert(key, number);
         if *sizes {
             self.origin.borrow_mut().insert(number, (web, weight));

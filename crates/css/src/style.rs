@@ -347,6 +347,9 @@ properties! {
     FontWeight "font-weight" yes [font_weight]
     FontStyle "font-style" yes [italic]
     FontVariant "font-variant-caps" yes [variant]
+    FontNumeric "font-variant-numeric" yes [numeric]
+    FontLigatures "font-variant-ligatures" yes [separate]
+    FontFeatures "font-feature-settings" yes [features]
     LineHeight "line-height" yes [line_height]
     LetterSpacing "letter-spacing" yes [letter_spacing]
     WordSpacing "word-spacing" yes [word_spacing]
@@ -551,6 +554,11 @@ pub struct Style {
     /// Not a property: what the nearest `lang` says.
     pub script: Script,
     pub variant: Variant,
+    /// Features of fonts that are on or off: those for digits, and those that are named as the font does.
+    pub numeric: Rc<[([u8; 4], u16)]>,
+    pub features: Rc<[([u8; 4], u16)]>,
+    /// Whether letters are not joined into one sign.
+    pub separate: bool,
     pub line_height: LineHeight,
     pub letter_spacing: f32,
     pub word_spacing: f32,
@@ -744,6 +752,9 @@ impl Style {
             exact_size: false,
             script: Script::Other,
             variant: Variant::Normal,
+            numeric: Rc::new([]),
+            features: Rc::new([]),
+            separate: false,
             line_height: LineHeight::Normal,
             letter_spacing: 0.0,
             word_spacing: 0.0,
