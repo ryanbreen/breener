@@ -1,120 +1,12 @@
 //! Which font draws which character, and how wide it is there. A font comes as bytes from whoever may open files.
 
-use crate::{color, kerned};
+use crate::{color, kerned, system};
 use breener_css::style::Family;
 use breener_css::{FontFace, Style};
 use libfont::Font;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-
-/// A family of the system: its name in small letters and the files of its regular, bold, italic, and bold italic
-/// fonts. An empty name is one that is not there.
-type Entry = (&'static str, [&'static str; 4]);
-
-/// The fonts that a page can have from the system, by the files that hold them.
-pub mod catalog {
-    use super::Entry;
-
-    #[cfg(target_os = "macos")]
-    mod own {
-        use super::Entry;
-        pub const FOLDERS: &[&str] = &["/System/Library/Fonts/Supplemental/", "/System/Library/Fonts/"];
-        pub const FAMILIES: &[Entry] = &[
-            ("times new roman", ["Times New Roman.ttf", "Times New Roman Bold.ttf", "Times New Roman Italic.ttf", "Times New Roman Bold Italic.ttf"]),
-            ("arial", ["Arial.ttf", "Arial Bold.ttf", "Arial Italic.ttf", "Arial Bold Italic.ttf"]),
-            ("monaco", ["Monaco.ttf", "", "", ""]),
-            ("courier new", ["Courier New.ttf", "Courier New Bold.ttf", "Courier New Italic.ttf", "Courier New Bold Italic.ttf"]),
-            ("georgia", ["Georgia.ttf", "Georgia Bold.ttf", "Georgia Italic.ttf", "Georgia Bold Italic.ttf"]),
-            ("verdana", ["Verdana.ttf", "Verdana Bold.ttf", "Verdana Italic.ttf", "Verdana Bold Italic.ttf"]),
-            ("trebuchet ms", ["Trebuchet MS.ttf", "Trebuchet MS Bold.ttf", "Trebuchet MS Italic.ttf", "Trebuchet MS Bold Italic.ttf"]),
-            ("tahoma", ["Tahoma.ttf", "Tahoma Bold.ttf", "", ""]),
-            ("arial narrow", ["Arial Narrow.ttf", "Arial Narrow Bold.ttf", "Arial Narrow Italic.ttf", "Arial Narrow Bold Italic.ttf"]),
-            ("arial black", ["Arial Black.ttf", "", "", ""]),
-            ("comic sans ms", ["Comic Sans MS.ttf", "Comic Sans MS Bold.ttf", "", ""]),
-            ("impact", ["Impact.ttf", "", "", ""]),
-            ("andale mono", ["Andale Mono.ttf", "", "", ""]),
-            ("geneva", ["Geneva.ttf", "", "", ""]),
-            ("sf pro text", ["SFNS.ttf", "", "SFNSItalic.ttf", ""]),
-            ("new york", ["NewYork.ttf", "", "NewYorkItalic.ttf", ""]),
-            ("sf mono", ["SFNSMono.ttf", "", "SFNSMonoItalic.ttf", ""]),
-            ("stix two text", ["STIXTwoText.ttf", "", "STIXTwoText-Italic.ttf", ""]),
-            ("apple chancery", ["Apple Chancery.ttf", "", "", ""]),
-            ("symbol", ["Symbol.ttf", "", "", ""]),
-            ("arial unicode ms", ["Arial Unicode.ttf", "", "", ""]),
-            ("apple symbols", ["Apple Symbols.ttf", "", "", ""]),
-            ("sf hebrew", ["SFHebrew.ttf", "", "", ""]),
-            ("applegothic", ["AppleGothic.ttf", "", "", ""]),
-            ("sf armenian", ["SFArmenian.ttf", "", "", ""]),
-            ("sf georgian", ["SFGeorgian.ttf", "", "", ""]),
-            ("noto sans syriac", ["NotoSansSyriac-Regular.ttf", "", "", ""]),
-            ("noto sans thaana", ["NotoSansThaana-Regular.ttf", "", "", ""]),
-            ("noto sans mongolian", ["NotoSansMongolian-Regular.ttf", "", "", ""]),
-            ("noto sans gothic", ["NotoSansGothic-Regular.ttf", "", "", ""]),
-            ("noto sans coptic", ["NotoSansCoptic-Regular.ttf", "", "", ""]),
-            ("noto sans egyptian hieroglyphs", ["NotoSansEgyptianHieroglyphs-Regular.ttf", "", "", ""]),
-            ("noto sans cuneiform", ["NotoSansCuneiform-Regular.ttf", "", "", ""]),
-            ("khmer sangam mn", ["Khmer Sangam MN.ttf", "", "", ""]),
-            ("lao sangam mn", ["Lao Sangam MN.ttf", "", "", ""]),
-            ("kokonor", ["Kokonor.ttf", "", "", ""]),
-            ("gurmukhi mt", ["Gurmukhi.ttf", "", "", ""]),
-            ("kefa", ["KefaIII.ttf", "", "", ""]),
-        ];
-        pub const SERIF: &str = "times new roman";
-        pub const SANS: &str = "arial";
-        pub const MONO: &str = "monaco";
-        pub const CURSIVE: &str = "apple chancery";
-        pub const MATH: &str = "stix two text";
-        pub const PICTURES: &str = "/System/Library/Fonts/Apple Color Emoji.ttc";
-        pub const FALLBACK: &[&str] = &[
-            "arial", "arial unicode ms", "apple symbols", "stix two text", "sf hebrew", "applegothic", "sf armenian", "sf georgian", "noto sans syriac",
-            "noto sans thaana", "noto sans mongolian", "noto sans gothic", "noto sans coptic", "noto sans egyptian hieroglyphs", "noto sans cuneiform",
-            "khmer sangam mn", "lao sangam mn", "kokonor", "gurmukhi mt", "kefa",
-        ];
-        pub const SAME: &[(&str, &str)] = &[
-            ("times", "times new roman"), ("helvetica", "arial"), ("helvetica neue", "arial"), ("courier", "courier new"), ("menlo", "sf mono"),
-            ("-apple-system", "sf pro text"), ("liberation sans", "arial"), ("liberation serif", "times new roman"),
-        ];
-    }
-    #[cfg(not(target_os = "macos"))]
-    mod own {
-        use super::Entry;
-        pub const FOLDERS: &[&str] = &["/usr/share/fonts/"];
-        pub const FAMILIES: &[Entry] = &[
-            ("noto serif", ["NotoSerif-Regular.ttf", "NotoSerif-Bold.ttf", "NotoSerif-Italic.ttf", "NotoSerif-BoldItalic.ttf"]),
-            ("noto sans", ["NotoSans-Regular.ttf", "NotoSans-Bold.ttf", "NotoSans-Italic.ttf", "NotoSans-BoldItalic.ttf"]),
-            ("dejavu sans mono", ["DejaVuSansMono.ttf", "DejaVuSansMono-Bold.ttf", "", ""]),
-            ("dejavu sans", ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "", ""]),
-            ("roboto", ["Roboto-Regular.ttf", "Roboto-Bold.ttf", "Roboto-Italic.ttf", ""]),
-            ("merriweather", ["Merriweather-Regular.ttf", "", "", ""]),
-            ("hack", ["Hack-Regular.ttf", "", "", ""]),
-        ];
-        pub const SERIF: &str = "noto serif";
-        pub const SANS: &str = "noto sans";
-        pub const MONO: &str = "dejavu sans mono";
-        pub const CURSIVE: &str = "noto serif";
-        pub const MATH: &str = "dejavu sans";
-        pub const PICTURES: &str = "";
-        pub const FALLBACK: &[&str] = &["noto sans", "dejavu sans", "noto serif", "dejavu sans mono", "roboto", "hack"];
-        pub const SAME: &[(&str, &str)] = &[
-            ("arial", "noto sans"), ("helvetica", "noto sans"), ("helvetica neue", "noto sans"), ("verdana", "dejavu sans"), ("times", "noto serif"),
-            ("times new roman", "noto serif"), ("georgia", "merriweather"), ("courier", "dejavu sans mono"), ("courier new", "dejavu sans mono"),
-            ("liberation sans", "noto sans"), ("liberation serif", "noto serif"),
-        ];
-    }
-    pub(super) use own::*;
-
-    /// How many fonts there are. Each has a number below this.
-    pub const COUNT: usize = FAMILIES.len() * 4;
-    /// The paths where the font with this number can be.
-    pub fn paths(number: usize) -> Vec<String> {
-        if number == usize::from(super::COLOR) {
-            return vec![PICTURES.into()];
-        }
-        let file = FAMILIES.get(number / 4).map_or("", |f| f.1[number % 4]);
-        if file.is_empty() { Vec::new() } else { FOLDERS.iter().map(|d| format!("{d}{file}")).collect() }
-    }
-}
 
 /// A font as it is drawn: its number, and what is made by hand because the family has no such font.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
@@ -153,18 +45,14 @@ pub struct Spec {
     pub families: Rc<[Family]>,
     pub weight: u16,
     pub italic: bool,
+    pub size: f32,
 }
 impl Spec {
     pub fn of(s: &Style) -> Self {
-        Self { families: s.font_family.clone(), weight: s.font_weight, italic: s.italic }
+        Self { families: s.font_family.clone(), weight: s.font_weight, italic: s.italic, size: s.font_size }
     }
 }
 
-enum Slot {
-    Unread,
-    Missing,
-    Font(Rc<Font>),
-}
 struct Web {
     family: String,
     weight: (u16, u16),
@@ -191,7 +79,8 @@ type Load = Box<dyn Fn(usize, Option<(u32, u32)>) -> Option<Vec<u8>>>;
 type ChainKey = (Vec<String>, u16, bool);
 pub struct Fonts {
     load: Load,
-    slots: RefCell<Vec<Slot>>,
+    /// The fonts that were asked for, by number. Those that the page brought come behind those of the system.
+    known: RefCell<HashMap<u16, Option<Rc<Font>>>>,
     color: OnceCell<Option<color::Color>>,
     web: RefCell<Vec<Web>>,
     chains: RefCell<HashMap<ChainKey, Rc<Chain>>>,
@@ -206,10 +95,9 @@ pub struct Fonts {
 impl Fonts {
     /// LOAD gives the bytes of a font of the system by its number in the catalog.
     pub fn new(scale: f32, load: Load) -> Self {
-        let slots = (0..catalog::COUNT).map(|_| Slot::Unread).collect();
         Self {
             load,
-            slots: RefCell::new(slots),
+            known: RefCell::default(),
             color: OnceCell::new(),
             web: RefCell::default(),
             chains: RefCell::default(),
@@ -230,9 +118,8 @@ impl Fonts {
     /// Take a font that the page brought. Its number is given back, for whoever draws with it.
     pub fn add(&self, face: &FontFace, bytes: &[u8]) -> Option<u16> {
         let font = Font::parse(&kerned(bytes)).ok()?;
-        let mut slots = self.slots.borrow_mut();
-        let number = u16::try_from(slots.len()).ok()?;
-        slots.push(Slot::Font(Rc::new(font)));
+        let number = u16::try_from(system::COUNT + self.web.borrow().len()).ok().filter(|n| *n != COLOR)?;
+        self.known.borrow_mut().insert(number, Some(Rc::new(font)));
         self.web.borrow_mut().push(Web { family: face.family.to_lowercase(), weight: face.weight, italic: face.italic, ranges: face.ranges.clone(), number });
         self.chains.borrow_mut().clear();
         self.near.borrow_mut().clear();
@@ -241,35 +128,38 @@ impl Fonts {
     /// The number of a font of the system by its name, for `local()`.
     pub fn local(&self, name: &str) -> Option<usize> {
         let name = name.to_lowercase();
-        let (family, which) = match name.strip_suffix(" bold") {
-            Some(f) => (f, 1),
-            None => (name.as_str(), 0),
-        };
-        let at = catalog::FAMILIES.iter().position(|f| f.0 == family)?;
-        Some(at * 4 + which).filter(|&n| self.font(n as u16).is_some())
+        let (family, bold) = name.strip_suffix(" bold").map_or((&*name, false), |f| (f, true));
+        let face = self.system(family, if bold { 700 } else { 400 }, false, 16.0)?;
+        (face.bold, face.slant).eq(&(false, false)).then_some(face.number.into())
     }
 
     pub fn font(&self, number: u16) -> Option<Rc<Font>> {
-        let at = number as usize;
-        match self.slots.borrow().get(at)? {
-            Slot::Font(f) => return Some(f.clone()),
-            Slot::Missing => return None,
-            Slot::Unread => {}
+        if let Some(f) = self.known.borrow().get(&number) {
+            return f.clone();
         }
-        let font = (self.load)(at, None).and_then(|b| Font::parse(&kerned(&b)).ok()).map(Rc::new);
-        self.slots.borrow_mut()[at] = font.clone().map_or(Slot::Missing, Slot::Font);
+        let font = (self.load)(number.into(), None).and_then(|b| Font::parse(&kerned(&b)).ok()).map(Rc::new);
+        self.known.borrow_mut().insert(number, font.clone());
         font
     }
 
-    fn system(&self, family: &str, weight: u16, italic: bool) -> Option<Face> {
-        let family = catalog::SAME.iter().find(|(own, _)| *own == family).map_or(family, |s| s.1);
-        let at = catalog::FAMILIES.iter().position(|f| f.0 == family)?;
-        let bold = weight >= 600;
-        // The font itself, or the nearest one with the rest made by hand.
-        [(bold, italic), (bold, false), (false, italic), (false, false)].into_iter().filter(|(b, i)| (*b <= bold) && (*i <= italic)).find_map(|(b, i)| {
-            let number = (at * 4 + usize::from(b) + 2 * usize::from(i)) as u16;
-            let there = !catalog::FAMILIES[at].1[number as usize % 4].is_empty() && self.font(number).is_some();
-            there.then_some(Face { number, bold: bold && !b, slant: italic && !i })
+    /// The member of a family that is nearest to what is asked, with the rest made by hand.
+    fn system(&self, family: &str, weight: u16, italic: bool, size: f32) -> Option<Face> {
+        let family = system::SAME.iter().find(|(own, _)| *own == family).map_or(family, |s| s.1);
+        // Lighter ones first for a light text, and heavier ones for a bold one. One of usual weight has its own order.
+        let far = |w: u16| match (weight, w) {
+            (_, 0) => (0, 0),
+            (400..=500, _) if (weight..=500).contains(&w) => (0, w - weight),
+            (400..=500, _) if w < weight => (1, weight - w),
+            (0..400, _) if w > weight => (1, w - weight),
+            (501.., _) if w < weight => (1, weight - w),
+            _ => (if (400..=500).contains(&weight) { 2 } else { 0 }, w.abs_diff(weight)),
+        };
+        let mut all = system::members(family);
+        all.sort_by_key(|m| (m.2 != italic, far(m.1)));
+        all.into_iter().filter(|m| italic || !m.2).find_map(|(number, own, leans)| {
+            let number = if own == 0 { system::weighted(number, weight) } else { number };
+            self.font(system::sized(number, size))?;
+            Some(Face { number, bold: weight >= 600 && (1..600).contains(&own), slant: italic && !leans })
         })
     }
 
@@ -280,11 +170,16 @@ impl Fonts {
         }
         let names: Vec<String> = spec.families.iter().map(|f| match f {
             Family::Name(n) => n.to_lowercase(),
-            Family::Serif | Family::Fantasy => catalog::SERIF.into(),
-            Family::Sans => catalog::SANS.into(),
-            Family::Mono => catalog::MONO.into(),
-            Family::Cursive => catalog::CURSIVE.into(),
-            Family::Math => catalog::MATH.into(),
+            Family::Serif => system::SERIF.into(),
+            Family::Fantasy => system::FANTASY.into(),
+            Family::System => system::SYSTEM.into(),
+            Family::Rounded => system::ROUNDED.into(),
+            Family::SystemSerif => system::SYSTEM_SERIF.into(),
+            Family::Code => system::CODE.into(),
+            Family::Sans => system::SANS.into(),
+            Family::Mono => system::MONO.into(),
+            Family::Cursive => system::CURSIVE.into(),
+            Family::Math => system::MATH.into(),
         }).collect();
         let key = (names, spec.weight, spec.italic);
         let known = self.chains.borrow().get(&key).cloned();
@@ -306,11 +201,11 @@ impl Fonts {
                     faces.push((face, w.ranges.clone().into()));
                 }
                 if best.is_none() {
-                    faces.extend(self.system(name, spec.weight, spec.italic).map(|f| (f, Rc::from([]))));
+                    faces.extend(self.system(name, spec.weight, spec.italic, spec.size).map(|f| (f, Rc::from([]))));
                 }
             }
             if faces.is_empty() || faces.iter().all(|f| !f.1.is_empty()) {
-                faces.extend(self.system(catalog::SERIF, spec.weight, spec.italic).map(|f| (f, Rc::from([]))));
+                faces.extend(self.system(system::SERIF, spec.weight, spec.italic, spec.size).map(|f| (f, Rc::from([]))));
             }
             Rc::new(Chain { faces, known: RefCell::default() })
         });
@@ -330,32 +225,33 @@ impl Fonts {
         self.colored()?.picture(c, &|from, len| (self.load)(COLOR.into(), Some((from, len))))
     }
 
-    fn has(&self, face: Face, c: char) -> bool {
-        self.font(face.number).is_some_and(|f| f.glyph_for(c as u32) != 0)
+    fn has(&self, face: Face, c: char, size: f32) -> bool {
+        self.font(system::sized(face.number, size)).is_some_and(|f| f.glyph_for(c as u32) != 0)
     }
 
     /// The font that gives a line its height: the first one that is there. None if the system has no font at all.
     pub fn first(&self, spec: &Spec) -> Option<Face> {
         let chain = self.chain(spec);
         let space = |f: &&(Face, Rc<[(u32, u32)]>)| f.1.is_empty() || f.1.iter().any(|r| r.0 <= 32 && r.1 >= 32);
-        chain.faces.iter().find(space).or(chain.faces.first()).map(|f| f.0)
+        chain.faces.iter().find(space).or(chain.faces.first()).map(|f| Face { number: system::sized(f.0.number, spec.size), ..f.0 })
     }
     /// The font for a character.
     pub fn face(&self, spec: &Spec, c: char) -> Option<Face> {
         let chain = self.chain(spec);
+        let sized = |f: Face| Face { number: system::sized(f.number, spec.size), ..f };
         if let Some(&f) = chain.known.borrow().get(&c) {
-            return Some(f);
+            return Some(sized(f));
         }
         let inside = |r: &[(u32, u32)]| r.is_empty() || r.iter().any(|r| r.0 <= c as u32 && c as u32 <= r.1);
-        let own = chain.faces.iter().find(|(f, r)| inside(r) && self.has(*f, c)).map(|f| f.0);
+        let own = chain.faces.iter().find(|(f, r)| inside(r) && self.has(*f, c, spec.size)).map(|f| f.0);
         let found = own.or_else(|| {
-            catalog::FALLBACK.iter().find_map(|f| self.system(f, spec.weight, spec.italic).filter(|f| self.has(*f, c)))
+            system::FALLBACK.iter().find_map(|f| self.system(f, spec.weight, spec.italic, spec.size).filter(|f| self.has(*f, c, spec.size)))
         }).or_else(|| {
             let is_picture = c as u32 >= 0x2000 && self.colored().is_some_and(|f| f.has(c));
             is_picture.then_some(Face { number: COLOR, ..Face::default() })
-        }).or_else(|| self.first(spec))?;
+        }).or_else(|| chain.faces.first().map(|f| f.0))?;
         chain.known.borrow_mut().insert(c, found);
-        Some(found)
+        Some(sized(found))
     }
 
     fn size26(&self, size: f32) -> Option<i32> {
@@ -452,7 +348,11 @@ impl Fonts {
                 let m = font.metrics(size);
                 let top = font.glyph_metrics(font.glyph_for('x' as u32)).map_or(0, |g| g.y_max);
                 let x = if top > 0 { f32::from(top) * size / f32::from(font.units_per_em()) } else { size / 2.0 };
-                Metrics { ascent: m.ascender.round(), descent: (-m.descender).round(), gap: m.line_gap.max(0.0), x }
+                let (mut ascent, descent) = (m.ascender.round(), (-m.descender).round());
+                if system::is_higher(face.number) {
+                    ascent += ((ascent + descent) * 0.15).round();
+                }
+                Metrics { ascent, descent, gap: m.line_gap.max(0.0).round(), x }
             }
             None => Metrics { ascent: size * 0.8, descent: size * 0.2, gap: 0.0, x: size / 2.0 },
         };

@@ -4,7 +4,8 @@
 use crate::child::{self, Inbox, News, Process};
 use crate::draw::Brush;
 use breener_net::{FromNet, Mode, ToNet};
-use breener_page::paths;
+use breener_page::PICTURES;
+use breener_text::COLOR;
 use breener_page::scene::{FromPage, Item, Scene, ToPage, View, Want};
 use breener_url::Url;
 use breener_wire::Bytes;
@@ -504,16 +505,14 @@ impl Browser {
                 false
             }
             FromPage::Font { number, part: Some((from, len)) } => {
-                let bytes = paths(usize::from(number)).iter().find_map(|p| part(p, from, len));
+                let bytes = Some(PICTURES).filter(|p| number == COLOR && !p.is_empty()).and_then(|p| part(p, from, len));
                 if let Some(p) = &self.tabs[at].page {
                     p.say(ToPage::Font { number, bytes: bytes.map(Bytes) });
                 }
                 false
             }
             FromPage::Font { number, part: None } => {
-                let bytes = self.fonts.entry(number).or_insert_with(|| {
-                    paths(usize::from(number)).iter().find_map(|p| std::fs::read(p).ok()).map(Rc::new)
-                }).clone();
+                let bytes = self.fonts.entry(number).or_insert_with(|| crate::draw::bytes(number).map(Rc::new)).clone();
                 if let Some(p) = &self.tabs[at].page {
                     p.say(ToPage::Font { number, bytes: bytes.map(|b| Bytes(b.to_vec())) });
                 }

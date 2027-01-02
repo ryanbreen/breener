@@ -17,6 +17,10 @@ fn font(bytes: &[u8]) -> Option<Font> {
     // With the same kerning as the page measured with.
     Font::parse(&breener_text::kerned(bytes)).ok()
 }
+/// The bytes of a font of the system.
+pub fn bytes(number: u16) -> Option<Vec<u8>> {
+    breener_page::font(number.into(), |path| std::fs::read(path).ok())
+}
 fn cached(font: &Font, slant: bool) -> CachedFont {
     CachedFont::new(if slant { font.slanted() } else { font.clone() }, 8192)
 }
@@ -187,7 +191,7 @@ impl Tools {
             return Some(brush.cached.entry(key).or_insert_with(|| cached(f, key.1)));
         }
         let f = self.fonts.entry(key.0).or_insert_with(|| {
-            breener_page::paths(usize::from(key.0)).iter().filter(|_| key.0 != breener_text::COLOR).find_map(|p| std::fs::read(p).ok()).and_then(|b| font(&b))
+            bytes(key.0).and_then(|b| font(&b))
         });
         let f = f.as_ref()?;
         Some(self.cached.entry(key).or_insert_with(|| cached(f, key.1)))

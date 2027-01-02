@@ -36,7 +36,7 @@ struct Test {
 pub fn font(number: u16) -> Option<Bytes> {
     static FONTS: OnceLock<Mutex<HashMap<u16, Option<Arc<Vec<u8>>>>>> = OnceLock::new();
     let mut all = FONTS.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner);
-    let own = all.entry(number).or_insert_with(|| breener_page::paths(usize::from(number)).iter().find_map(|p| std::fs::read(p).ok()).map(Arc::new));
+    let own = all.entry(number).or_insert_with(|| breener_page::font(number.into(), |p| std::fs::read(p).ok()).map(Arc::new));
     own.as_ref().map(|b| Bytes((**b).clone()))
 }
 fn kind(path: &str) -> &'static str {
@@ -123,7 +123,7 @@ fn render(root: &Path, path: &str) -> Result<Rendered, String> {
                 }
                 out.scene = scene;
             }
-            FromPage::Title { .. } | FromPage::ScrollTo { .. } | FromPage::Times { .. } => {}
+            FromPage::Title { .. } | FromPage::ScrollTo { .. } | FromPage::Times { .. } | FromPage::Places { .. } => {}
         }
     }
     match page.join() {
@@ -145,7 +145,7 @@ impl Screen {
     fn show(&mut self, r: &Rendered) -> Vec<u8> {
         let mut brush = Brush::default();
         for (id, w, h, pixels) in &r.pictures {
-            brush.picture(*id, *w, *h, pixels);
+            brush.picture(*id, *w, *h, pixels.clone(), true);
         }
         for (number, bytes) in &r.fonts {
             brush.own_font(*number, bytes.clone());

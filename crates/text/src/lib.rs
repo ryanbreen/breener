@@ -10,11 +10,14 @@ mod fonts;
 mod kerning;
 #[rustfmt::skip]
 mod tables;
+mod system;
+mod vary;
 mod woff;
 
-pub use fonts::{catalog, Face, COLOR, Fonts, Metrics, Pinned, Spec};
+pub use fonts::{Face, COLOR, Fonts, Metrics, Pinned, Spec};
 pub use libfont::Font;
 pub use kerning::kerned;
+pub use system::{font, PICTURES};
 pub use woff::unpack;
 
 /// What stands in the place of a character that went into the one before it. It is never drawn.

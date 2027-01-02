@@ -134,6 +134,11 @@ pub enum Family {
     Cursive,
     Fantasy,
     Math,
+    /// The one of the system's own windows, the same with round ends, its serif, and its font for code.
+    System,
+    Rounded,
+    SystemSerif,
+    Code,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum LineHeight {
@@ -518,6 +523,8 @@ pub struct Style {
     pub font_size: f32,
     pub font_weight: u16,
     pub italic: bool,
+    /// The size was said as a length, or comes from one that was. It is the same for fixed fonts then.
+    pub exact_size: bool,
     pub variant: Variant,
     pub line_height: LineHeight,
     pub letter_spacing: f32,
@@ -707,6 +714,7 @@ impl Style {
             font_size: 16.0,
             font_weight: 400,
             italic: false,
+            exact_size: false,
             variant: Variant::Normal,
             line_height: LineHeight::Normal,
             letter_spacing: 0.0,

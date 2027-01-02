@@ -56,9 +56,13 @@ fn families(t: &[Token]) -> Option<Rc<[Family]>> {
         let names: Option<Vec<&str>> = f.iter().filter(|t| **t != Token::Space).map(|t| if let Token::Ident(n) = t { Some(&**n) } else { None }).collect();
         let name = names.filter(|n| !n.is_empty())?.join(" ");
         Some(match &*name.to_ascii_lowercase() {
-            "serif" | "ui-serif" | "-webkit-serif" => Family::Serif,
-            "sans-serif" | "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" | "ui-rounded" => Family::Sans,
-            "monospace" | "ui-monospace" => Family::Mono,
+            "serif" | "-webkit-serif" => Family::Serif,
+            "sans-serif" => Family::Sans,
+            "system-ui" | "-apple-system" | "blinkmacsystemfont" | "ui-sans-serif" => Family::System,
+            "ui-rounded" => Family::Rounded,
+            "ui-serif" => Family::SystemSerif,
+            "monospace" => Family::Mono,
+            "ui-monospace" => Family::Code,
             "cursive" => Family::Cursive,
             "fantasy" => Family::Fantasy,
             "math" => Family::Math,
@@ -476,6 +480,11 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
         P::Color => s.color = color(t, c)?.with(parent.color),
         P::FontFamily => s.font_family = families(t)?,
         P::FontSize => {
+            s.exact_size = match w {
+                Some("smaller" | "larger" | "math") => parent.exact_size,
+                Some(_) => false,
+                None => parent.exact_size || t.iter().any(|t| matches!(t, Token::Dim(_, unit) if !matches!(&**unit, "em" | "ex" | "ch"))),
+            };
             s.font_size = match w {
                 Some("xx-small") => 9.0,
                 Some("x-small") => 10.0,

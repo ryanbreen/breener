@@ -3,7 +3,7 @@
 
 
 pub use breener_wire as wire;
-pub use breener_text::catalog::paths;
+pub use breener_text::{font, PICTURES};
 mod after;
 mod gallery;
 mod press;

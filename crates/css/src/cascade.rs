@@ -540,7 +540,9 @@ impl Cascade {
             apply(&mut s, parent, Prop::FontFamily, v, &c);
         }
         let fixed = |s: &Style| *s.font_family == [Family::Mono];
+        s.exact_size = parent.exact_size;
         let scale = match (fixed(parent), fixed(&s)) {
+            _ if parent.exact_size => 1.0,
             (false, true) => 13.0 / 16.0,
             (true, false) => 16.0 / 13.0,
             _ => 1.0,
