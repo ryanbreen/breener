@@ -45,16 +45,16 @@ for any node in them. There is no cycle across the border, so nothing leaks.
 Next to the table stand lists with one entry for each place:
 
 - **Styles.** Each element has an `Rc<Style>`. Elements with the same parent style, the same rules, and the same old attributes share
-  one. A page of 44,000 nodes has a few hundred styles.
+  one, so there are far fewer styles than nodes.
 - **Boxes** (`breener-layout`). A second table, made from nodes and styles: blocks, runs of text with what stands in them, tables, and
   the boxes that CSS adds.
 - **Fragments.** Where each box stands, as a tree with places that count from the parent. Lines and words are fragments as well.
 
-**One change.** Today a change makes styles, boxes, and places anew for the whole page, which takes between 20 ms and 800 ms, and only
-what arrives from the network causes one. The next step has three marks on each node: *style* (its own or one below), *boxes* (its
+**One change.** Today a change makes styles, boxes, and places anew for the whole page, which takes between 3 ms and
+250 ms on the twenty pages of [tests.md](tests.md) on Breenix, and only what arrives from the network, or a part that is opened, causes one. The next step has three marks on each node: *style* (its own or one below), *boxes* (its
 children must be made again), and *places*. A changed class marks the elements that a rule with that class can reach, which the
 cascade already knows from its index by class, name, and tag. Layout asks each box with the same room again and gets the old
-fragment back; flex and grid boxes already work with such a memory (`Layout::again`), and blocks will. Fragments count from their
+fragment back; flex and grid boxes already work with such a memory (`Layout::again`), whose copies share their fragments, and blocks will. Fragments count from their
 parent, so what only moves costs one addition and not a walk. The list for the window is then cut in pieces, one for each box that
 scrolls or stays, and only changed ones travel.
 
@@ -74,7 +74,8 @@ more than a small multiple of their number.
    forms of Arabic (`breener-text`). Widths come from the same font files that the window draws with.
 5. `breener-page` walks over the fragments in the order of CSS 2.1, appendix E, and writes the list. Pictures are decoded in the size in
    which they are seen, when they are near the part that is seen, and dropped when they are far away.
-6. The window draws the part of the list that is seen, with BreenGL.
+6. The window draws the part of the list that is seen, with BreenGL. It keeps the pixels of the pictures, and only those that were drawn
+   last are on the graphics device, as Breenix gives a program 256 things there.
 
 ## Where the next parts go
 

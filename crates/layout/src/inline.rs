@@ -1133,7 +1133,7 @@ impl Layout<'_> {
         let mut frag = Frag::new(block, Piece::Line);
         (frag.x, frag.w, frag.h) = (left, room, high);
         (frag.base, frag.last) = (Some(-top), Some(-top));
-        frag.children = children;
+        frag.children = children.into();
         shift(&mut own, 0, left, 0.0);
         Some((frag, own))
     }
@@ -1308,7 +1308,7 @@ impl Drawn<'_, '_> {
         f.base = Some(node.rise.up + border[0] + padding[0]);
         (f.border, f.padding) = (border, padding);
         let (children, mut out) = self.kids(n, part, (part.x0, top));
-        f.children = children;
+        f.children = children.into();
         self.layout.keep_placed(&mut f, &mut out, 0);
         self.layout.relative(&mut f, &Space::new(self.size.0, self.size.1));
         shift(&mut out, 0, f.x, f.y);

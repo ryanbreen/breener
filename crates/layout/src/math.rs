@@ -261,7 +261,7 @@ impl Layout<'_> {
                     Some(v) if v.trim_start().starts_with(['+', '-']) => own + self.length(id, Some(v), own).unwrap_or(0.0),
                     v => self.length(id, v, own).unwrap_or(own),
                 };
-                let mut g = boxed(id, f.children, size("width", f.w).max(0.0), size("height", up), size("depth", down));
+                let mut g = boxed(id, f.children.into_vec(), size("width", f.w).max(0.0), size("height", up), size("depth", down));
                 let (x, y) = (self.length(id, m.attr("lspace"), f.w).unwrap_or(0.0), self.length(id, m.attr("voffset"), up).unwrap_or(0.0));
                 let lower = ends(&g).0 - up;
                 g.children.iter_mut().for_each(|c| c.move_by(x, lower - y));
@@ -679,7 +679,7 @@ fn ends(f: &Frag) -> (f32, f32) {
 }
 fn boxed(id: BoxId, children: Vec<Frag>, w: f32, up: f32, down: f32) -> Frag {
     let mut f = Frag::new(id, Piece::Box);
-    (f.w, f.h, f.base, f.children) = (w, (up + down).max(0.0), Some(up), children);
+    (f.w, f.h, f.base, f.children) = (w, (up + down).max(0.0), Some(up), children.into());
     f.last = f.base;
     f
 }
