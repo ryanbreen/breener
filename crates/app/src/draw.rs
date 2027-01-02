@@ -10,7 +10,7 @@ use breener_page::scene::{Color, Item, Layer, Rect, Scene, Text};
 use libgfx::blit::{blit_over, blit_over_parts, Source};
 use libgfx::surface::{Rect as Area, Surface};
 use libgfx::ttf_font::{draw_runs, CachedFont, Font, TextRun};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 type Ink4 = libgfx::color::Color;
@@ -23,7 +23,7 @@ pub fn read_font(bytes: &[u8]) -> Option<Font> {
 }
 
 /// How many steps a frame has. One is about what it takes to compare two places. The busiest of the pages that
-/// docs/tests.md names takes a twentieth of them.
+/// docs/tests.md names takes less than a tenth of them.
 pub const STEPS: u64 = 60_000_000;
 /// How long a frame waits for shapes that are being made, and how long it draws letters that it has not drawn before.
 /// What is late comes with the next frame.
@@ -112,20 +112,25 @@ impl Face {
         })
     }
     /// Draw the letters of these texts where the device keeps them, and leave out the texts for which there is no time.
-    /// All of one size go together, as the device takes long to begin and to end.
+    /// All of one size go together, as the device takes long to begin and to end. They go in the order of the text:
+    /// where a letter is kept can change the last bit of its edge.
     fn ready(&mut self, runs: &mut Vec<TextRun>, budget: &mut Budget) {
         fn text<'s>(r: &TextRun<'s>) -> &'s str {
             std::str::from_utf8(r.bytes).unwrap_or_default()
         }
-        let mut sizes: BTreeMap<i32, (f32, Vec<char>)> = BTreeMap::new();
+        let (mut sizes, mut places) = (Vec::<(i32, f32, Vec<char>)>::new(), HashMap::new());
         for r in runs.iter() {
             let Ok(size) = Font::size26(r.size) else { continue };
             let mut missing = self.missing(text(r), size).peekable();
             if missing.peek().is_some() {
-                sizes.entry(size).or_insert((r.size, Vec::new())).1.extend(missing);
+                let at = *places.entry(size).or_insert_with(|| {
+                    sizes.push((size, r.size, Vec::new()));
+                    sizes.len() - 1
+                });
+                sizes[at].2.extend(missing);
             }
         }
-        for (size26, (size, missing)) in sizes {
+        for (size26, size, missing) in sizes {
             self.prepare(missing, size, size26, budget);
         }
         runs.retain(|r| Font::size26(r.size).is_ok_and(|size| {
@@ -133,8 +138,8 @@ impl Face {
         }));
     }
     fn prepare(&mut self, mut missing: Vec<char>, size: f32, size26: i32, budget: &mut Budget) {
-        missing.sort_unstable();
-        missing.dedup();
+        let mut seen = HashSet::new();
+        missing.retain(|c| seen.insert(*c));
         // Few at once if they are large, as the clock is read between them.
         let few = (if self.strange { 4.0 } else { 64.0 } * (32.0 / size).powi(2).min(1.0)).ceil() as usize;
         for some in missing.chunks(few.max(1)) {
@@ -461,6 +466,7 @@ impl<'s> Texts<'s> {
         }
         self.rooms.clear();
         let colors = self.colors.len() as u64;
+        let screen = fb.width() as u64 * fb.height() as u64;
         self.colors.clear();
         self.full = false;
         all.sort_by_key(|w| w.0);
@@ -481,8 +487,11 @@ impl<'s> Texts<'s> {
                 // The pen is at the top of the line for the one who draws, and a list has the base.
                 r.y = (Px::from(r.y) - Px::from((f.font.metrics(r.size).ascender + 0.5) as i32)).get();
                 let n = r.bytes.len() as u64;
-                // Each letter is looked for among all, and may meet each other one of its text.
-                std::str::from_utf8(r.bytes).is_ok() && budget.spend(n * (16 + known / 4 + colors) + n * n / 4)
+                // Each letter is looked for among all, may meet each other one of its text, and has pixels.
+                // A text by itself takes as long as some thirty letters.
+                let area = (f64::from(r.size).powi(2).max(0.0) as u64).min(screen);
+                let one = 16 + known / 4 + colors + area / 2;
+                std::str::from_utf8(r.bytes).is_ok() && budget.spend(n.saturating_mul(one).saturating_add(n * n / 4 + 512))
             });
             f.ready(&mut runs, budget);
             draw_runs(fb, &mut f.font, &runs);
