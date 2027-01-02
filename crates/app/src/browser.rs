@@ -137,11 +137,13 @@ struct Load {
     touched: Option<Instant>,
     /// Whether a password was offered for it.
     offered: bool,
+    /// Whether the page asks for a password.
+    secret: bool,
 }
 impl Load {
     fn empty() -> Self {
         Self { number: 0, page: None, url: None, who: Who::Person, space: Space::Public, asked: HashMap::new(), came: 0, mode: Mode::Usual, wanted: None,
-            trip: Trip::default(), posted: false, good: true, noted: false, policy: String::new(), hears: Hears::default(), files: HashMap::new(), keys: VecDeque::new(), copies: 0, touched: None, offered: false }
+            trip: Trip::default(), posted: false, good: true, noted: false, policy: String::new(), hears: Hears::default(), files: HashMap::new(), keys: VecDeque::new(), copies: 0, touched: None, offered: false, secret: false }
     }
     /// For whom it asks.
     fn who(&self) -> Who {
@@ -212,6 +214,10 @@ impl Tab {
     }
     pub fn hears(&self) -> Hears {
         self.now.hears
+    }
+    /// Whether the page is of that origin and asks for a password.
+    pub fn asks_at(&self, origin: &str) -> bool {
+        self.now.secret && self.origin().as_deref() == Some(origin)
     }
     /// The origin of the page that is seen, if it is one of a server.
     pub fn origin(&self) -> Option<String> {
@@ -1233,6 +1239,12 @@ impl Browser {
                     l.hears = Hears { pointer, field, writes, what };
                 }
                 shown
+            }
+            FromPage::Secret {} => {
+                if let Some(l) = tab.load(next) {
+                    l.secret = true;
+                }
+                false
             }
             FromPage::Policy { text } => {
                 if let (Some(l), Some(p)) = (tab.load(next), breener_net::policy(&text)) {

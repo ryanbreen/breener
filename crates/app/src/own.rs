@@ -55,6 +55,7 @@ impl Download {
 /// A number of bytes as people read it.
 pub fn bytes(n: u64) -> String {
     match n {
+        1 => "1 byte".to_owned(),
         0..=999 => format!("{n} bytes"),
         1000..=999_999 => format!("{} KB", n / 1000),
         1_000_000..=999_999_999 => format!("{:.1} MB", n as f64 / 1e6),

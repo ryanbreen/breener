@@ -108,8 +108,8 @@ impl Ask {
         let mut form = Form::new(window).plain();
         form.set_sections(vec![Section::new("")
             .row(Row::choice("since", "From", SINCE.iter().map(|s| s.0), 0))
-            .row(Row::check("history", "Where you were, and the list of downloads", true))
-            .row(Row::check("cookies", "Cookies, logins, and what sites store", true))
+            .row(Row::check("history", "History and the list of downloads", true))
+            .row(Row::check("cookies", "Cookies and what sites store", true))
             .row(Row::check("files", "Files from the network", true))]);
         let d = Dialog::new("Clear browsing data", "Bookmarks, open tabs, and saved files stay. You are logged out where you were logged in.")
             .with_form(form).button(NO, "Cancel", Kind::Cancel).button(YES, "Clear", Kind::Destructive);

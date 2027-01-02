@@ -1345,7 +1345,9 @@ impl Window {
             self.talk = Some(Talk::Ask(Ask::net(tab, *id, q, whole, theme)));
         } else if let Some((origin, name, password)) = self.keep.take_if(|_| !loading) {
             let known = self.vault.as_ref().is_none_or(|v| v.get(&origin, &name).as_deref() == Some(&password));
-            if !known && !self.never.contains(&origin) {
+            // A site that asks for it once more did not take it.
+            let again = t.asks_at(&origin);
+            if !again && !known && !self.never.contains(&origin) {
                 self.talk = Some(Talk::Ask(Ask::keep(origin, name, password, whole, theme)));
             }
         }
@@ -1441,6 +1443,10 @@ impl Window {
             What::Net { tab, id, login } => {
                 let with = if *login { (a.text("name"), a.text("password")) } else { Default::default() };
                 self.b.answer(*tab, *id, yes.then_some(with));
+                // A form that nobody wants to send stays as it is filled in.
+                if let Some(at) = self.b.tabs.iter().position(|t| t.number == *tab).filter(|_| !yes && !login) {
+                    self.b.stop(at);
+                }
             }
             What::Keep { origin, name, password } => {
                 if never {
@@ -1658,7 +1664,8 @@ impl Window {
                         self.b.touch(ToPage::Enter { back: k.shift });
                     }
                     _ => {
-                        let before = self.address.len();
+                        // What was completed is chosen, and goes as soon as the next letter comes.
+                        let before = self.address.len() - self.address.selection().map_or(0, |(a, b)| b - a);
                         let event = self.address.key(k);
                         if event == TextEvent::Submitted {
                             self.submit();

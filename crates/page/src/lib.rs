@@ -527,7 +527,11 @@ impl Page {
                     self.dirty = false;
                     self.repaint = false;
                     let start = Instant::now();
-                    self.lay_out(doc, &sheets, matches!(body, Body::Done(_)));
+                    let complete = matches!(body, Body::Done(_));
+                    if complete && !std::mem::replace(&mut self.hands.searched, true) && doc.all(doc.root()).any(|n| breener_form::kind(doc, n) == Some(breener_form::Kind::Password)) {
+                        self.say(FromPage::Secret {});
+                    }
+                    self.lay_out(doc, &sheets, complete);
                     self.follow(doc);
                     self.tell(doc);
                     self.took = start.elapsed();

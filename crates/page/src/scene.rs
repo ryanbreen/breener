@@ -227,6 +227,8 @@ wire! {
         Asks { name: bool } = 23,
         /// How much the page wants others to learn of its address.
         Policy { text: String } = 24,
+        /// The page asks for a password. It comes before the page is complete.
+        Secret {} = 25,
     }
 }
 

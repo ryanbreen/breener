@@ -57,6 +57,8 @@ pub struct Hands {
     pub was_target: Option<NodeId>,
     /// Whether the page was asked for its first field already.
     started: bool,
+    /// Whether the complete page was searched for a field for a password.
+    pub searched: bool,
     hears: Option<(bool, bool, bool, u32)>,
     /// Where the options of a list that are chosen with the shift key begin.
     from: usize,
