@@ -553,15 +553,15 @@ fn split(all: Vec<Frag>, y: f32) -> (Vec<Frag>, Vec<Frag>) {
         } else if f.y + f.h <= y + 0.01 || !matches!(f.piece, Piece::Box) {
             before.push(f);
         } else {
-            let (a, b) = split(std::mem::take(&mut f.children), y - f.y);
+            let (a, b) = split(std::mem::take(&mut f.children).into_vec(), y - f.y);
             let mut rest = f.clone();
             let (end, cut) = (f.y + f.h, y - f.y);
             f.h = cut;
             (f.border[2], f.padding[2]) = (0.0, 0.0);
             (rest.y, rest.h) = (y, end - y);
             (rest.border[0], rest.padding[0]) = (0.0, 0.0);
-            f.children = a;
-            rest.children = b;
+            f.children = a.into();
+            rest.children = b.into();
             rest.children.iter_mut().for_each(|c| c.y -= cut);
             before.push(f);
             after.push(rest);

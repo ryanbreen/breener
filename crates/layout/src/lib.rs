@@ -68,7 +68,7 @@ pub struct Frag {
     pub w: f32,
     pub h: f32,
     pub piece: Piece,
-    pub children: Vec<Frag>,
+    pub children: Parts,
     /// The bases of the first line and of the last one, from the top.
     pub base: Option<f32>,
     pub last: Option<f32>,
@@ -82,6 +82,40 @@ pub struct Frag {
     /// How far `position: relative` moves it.
     pub shift: (f32, f32),
 }
+
+/// The fragments in a fragment. Copies share them until one is changed: boxes in flex and grid boxes are laid out in more
+/// than one room, each result is kept, and without this a hundred thousand of them would be there once for each box around.
+#[derive(Clone, Debug, Default)]
+pub struct Parts(Rc<Vec<Frag>>);
+impl Parts {
+    fn into_vec(self) -> Vec<Frag> {
+        Rc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone())
+    }
+}
+impl From<Vec<Frag>> for Parts {
+    fn from(all: Vec<Frag>) -> Self {
+        Self(Rc::new(all))
+    }
+}
+impl std::ops::Deref for Parts {
+    type Target = Vec<Frag>;
+    fn deref(&self) -> &Vec<Frag> {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for Parts {
+    fn deref_mut(&mut self) -> &mut Vec<Frag> {
+        Rc::make_mut(&mut self.0)
+    }
+}
+impl<'a> IntoIterator for &'a Parts {
+    type Item = &'a Frag;
+    type IntoIter = std::slice::Iter<'a, Frag>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 impl Frag {
     fn new(id: BoxId, piece: Piece) -> Self {
         Self {
@@ -91,7 +125,7 @@ impl Frag {
             w: 0.0,
             h: 0.0,
             piece,
-            children: Vec::new(),
+            children: Parts::default(),
             base: None,
             last: None,
             ends: (true, true),
@@ -609,7 +643,7 @@ impl<'a> Layout<'a> {
             // A margin at the end of the content ends in a box that is taller or lower than that.
             left = below;
         }
-        frag.children = inside.children;
+        frag.children = inside.children.into();
         // What is left of a height can go above the content.
         let free = frag.h - ay - inside.h;
         let down = match s.align_content {
@@ -618,7 +652,7 @@ impl<'a> Layout<'a> {
             _ => 0.0,
         };
         let down = if matches!(s.display, Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot) { down } else { 0.0 };
-        for c in &mut frag.children {
+        for c in frag.children.iter_mut() {
             c.move_by(corner.0, corner.1 + down);
         }
         shift(out, first, 0.0, down);
