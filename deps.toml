@@ -1,6 +1,6 @@
 # The commits of the repositories that Breener stands on. `scripts/deps.py` puts them in deps/.
 [breengel]
-commit = "86e3afe5399ba9ae39aa87abac0f998bdeaed3d8"
+commit = "4c366f51c7a6863f63cffb9daeb185831ddb0cf4"
 url = "https://github.com/ryanbreen/breengel"
 
 [wonderland]

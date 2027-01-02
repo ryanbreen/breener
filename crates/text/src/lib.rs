@@ -4,6 +4,7 @@
 pub mod arabic;
 pub mod bidi;
 pub mod breaks;
+mod cff;
 mod color;
 mod fonts;
 mod kerning;

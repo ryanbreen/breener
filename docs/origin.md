@@ -12,6 +12,7 @@ was read for it. What is in this repository and was not written for it is listed
 | The distances of operators in formulas | `crates/layout/src/operators.rs`, made by `scripts/operators.py` | MathML Core, appendix B |
 | The names of colors | `crates/css/src/colors.txt` | CSS Color 4 of the W3C |
 | Classes for line breaks, directions, mirrored signs, compositions, joining, scripts, and punctuation | `crates/text/src/tables.rs`, made by `scripts/data.py` | The data files of Unicode 18.0 |
+| How outlines of the kind CFF are read | `crates/text/src/cff.rs` | Written after Adobe's Technical Notes 5176 and 5177 |
 | The decoders of PNG, JPEG, GIF, and WebP | `crates/picture/src` | Wonderland's `bu-picture`, by the same author, without the parts that write files |
 
 `scripts/data.py FOLDER` makes the tables again from these files: `entities.json` (HTML), `encodings.json` and `indexes.json` (the Encoding

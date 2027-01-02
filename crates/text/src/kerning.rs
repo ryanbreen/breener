@@ -21,7 +21,7 @@ fn u32_at(b: &[u8], at: usize) -> Option<usize> {
 }
 
 /// The tables of a font: name, and where they stand.
-fn tables(b: &[u8]) -> Option<Vec<([u8; 4], usize, usize)>> {
+pub fn tables(b: &[u8]) -> Option<Vec<([u8; 4], usize, usize)>> {
     (0..u16_at(b, 4)? as usize)
         .map(|n| {
             let at = 12 + 16 * n;

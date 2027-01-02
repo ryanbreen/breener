@@ -10,6 +10,10 @@ pub fn unpack(bytes: &[u8]) -> Option<Vec<u8>> {
         b"wOFF" => one(bytes),
         b"wOF2" => two(bytes),
         [0, 1, 0, 0] | b"true" => Some(bytes.to_vec()),
+        b"OTTO" => {
+            let all = crate::kerning::tables(bytes)?.into_iter();
+            build(all.map(|(tag, at, len)| Some((tag, bytes.get(at..at.checked_add(len)?)?.to_vec()))).collect::<Option<_>>()?)
+        }
         _ => None,
     }
 }
@@ -65,9 +69,12 @@ impl<'a> Bytes<'a> {
     }
 }
 
-type Table = ([u8; 4], Vec<u8>);
+pub type Table = ([u8; 4], Vec<u8>);
 
 fn build(mut tables: Vec<Table>) -> Option<Vec<u8>> {
+    if tables.iter().any(|t| &t.0 == b"CFF ") {
+        tables = crate::cff::convert(tables)?;
+    }
     tables.sort_by_key(|t| t.0);
     let count = u16::try_from(tables.len()).ok().filter(|n| (1..1000).contains(n))?;
     let mut out = vec![0, 1, 0, 0];
@@ -355,15 +362,11 @@ mod tests {
         let mut count = 0;
         for file in std::fs::read_dir(folder).expect("the folder").flatten() {
             let bytes = std::fs::read(file.path()).expect("a file");
-            if !bytes.starts_with(b"wOF") {
+            if !bytes.starts_with(b"wOF") && !bytes.starts_with(b"OTTO") {
                 continue;
             }
             let plain = unpack(&bytes);
             let font = plain.as_deref().map(libfont::Font::parse);
-            // Outlines of the other kind are not read by libfont yet.
-            if matches!(font, Some(Err(libfont::FontError::MissingTable(_)))) {
-                continue;
-            }
             assert!(matches!(font, Some(Ok(_))), "{:?}: {:?}", file.path(), font.map(|f| f.err()));
             let font = font.and_then(Result::ok).expect("a font");
             for g in 0..font.num_glyphs() {

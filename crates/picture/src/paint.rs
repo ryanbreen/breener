@@ -68,7 +68,8 @@ impl Path {
     /// A rectangle with round corners, from the upper left one on.
     pub fn rect(&mut self, (x, y, w, h): (f32, f32, f32, f32), r: [(f32, f32); 4]) {
         const K: f32 = 0.447_715_2;
-        let (r0, r1, r2, r3) = (r[0], r[1], r[2], r[3]);
+        // A corner that is round in one direction only is not round.
+        let [r0, r1, r2, r3] = r.map(|r| if r.0 > 0.0 && r.1 > 0.0 { r } else { (0.0, 0.0) });
         let (x1, y1) = (x + w, y + h);
         self.go((x + r0.0, y));
         self.to((x1 - r1.0, y));
