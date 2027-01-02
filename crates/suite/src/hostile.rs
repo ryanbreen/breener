@@ -388,6 +388,28 @@ const CASES: &[Case] = &[
         s.frames(2000, |_| false)?;
         if count.load(Relaxed) > 0 { Err("it was asked".into()) } else { Ok(()) }
     }),
+    ("page-asked-for-twice", 2, |s| {
+        // A process that asks for its own page again, and whose server then leads to somebody else.
+        let (bank, led) = server(|mut tcp, _| {
+            question(&mut tcp);
+            answer(&mut tcp, "text/html", b"<!doctype html><title>Bank</title>");
+        });
+        let (port, asked) = server(move |mut tcp, n| {
+            question(&mut tcp);
+            if n == 0 {
+                return answer(&mut tcp, "text/html", b"<!doctype html><title>Mine</title>");
+            }
+            let _ = tcp.write_all(format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{bank}/bank\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
+        });
+        s.go(&format!("http://127.0.0.1:{port}/hostile/twice/0"));
+        if !s.frames(5000, |p| p.window.b.tab().is_some_and(|t| t.scene.w == 901.0))? {
+            return Err("the page does not come".into());
+        }
+        s.frames(2000, |_| false)?;
+        let at = s.play.window.b.tab().and_then(|t| t.url()).map(ToString::to_string).unwrap_or_default();
+        let (led, asked) = (led.load(Relaxed), asked.load(Relaxed));
+        if led == 0 && asked == 1 && at.ends_with("/hostile/twice/0") { Ok(()) } else { Err(format!("its server was asked {asked} times, the other {led} times, and the tab names {at}")) }
+    }),
 ];
 
 // ---- What the cases need ----
@@ -697,14 +719,19 @@ pub fn page(seed: u64) -> String {
 
 // ---- The process of a page ----
 
-/// The usual one, but for an address at hostile.invalid: then it says what no page says.
+/// The usual one, but for an address at hostile.invalid, or below /hostile/ of this computer: then it says what no page says.
 pub fn be_page() {
     let mut input = std::io::stdin();
     let Ok(Some(first)) = receive::<ToPage>(&mut input) else { return };
     let bad = match &first {
-        ToPage::Open { url, .. } => url.strip_prefix("http://hostile.invalid/").and_then(|u| u.split_once('/')).map(|(k, n)| (k.to_owned(), n.parse().unwrap_or(0))),
+        ToPage::Open { url, .. } => url.strip_prefix("http://hostile.invalid/").or_else(|| url.strip_prefix("http://127.0.0.1:")?.split_once("/hostile/").map(|u| u.1)).and_then(|u| u.split_once('/')).map(|(k, n)| (k.to_owned(), n.parse().unwrap_or(0))),
         _ => None,
     };
+    if let (Some((kind, _)), ToPage::Open { url, .. }) = (&bad, &first) {
+        if kind == "twice" {
+            return ask_twice(url);
+        }
+    }
     if let Some((kind, seed)) = bad {
         return speak(&kind, seed);
     }
@@ -728,6 +755,21 @@ pub fn be_page() {
     if run.map(std::thread::JoinHandle::join).is_err() {
         std::process::exit(1);
     }
+}
+/// Ask for the page itself, show something, and ask for it again, twice.
+fn ask_twice(url: &str) {
+    let (mut input, mut out) = (std::io::stdin(), std::io::stdout());
+    let mut say = |m: FromPage| breener_wire::send(&mut out, &m).is_ok();
+    let fetch = || FromPage::Fetch { id: 0, url: url.to_owned(), what: Want::Document };
+    let _ = say(fetch());
+    while let Ok(Some(m)) = receive::<ToPage>(&mut input) {
+        if matches!(m, ToPage::End { id: 0, .. }) {
+            break;
+        }
+    }
+    let _ = say(FromPage::Scene { scene: Scene { w: 901.0, h: 900.0, canvas: [255; 4], items: Vec::new(), links: Vec::new(), apart: Vec::new(), done: true, boxes: 1, nodes: 1 } });
+    let _ = say(fetch()) && say(fetch());
+    while let Ok(Some(_)) = receive::<ToPage>(&mut input) {}
 }
 fn speak(kind: &str, seed: u64) {
     let mut out = std::io::stdout().lock();
