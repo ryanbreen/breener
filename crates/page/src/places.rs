@@ -6,7 +6,7 @@
 //! inside of a drawing, of a list to choose from, or of the head is left out.
 
 use crate::after::{around, matrix};
-use breener_css::style::{Display, Float};
+use breener_css::style::{Display, Float, Overflow, Position};
 use breener_dom::{a, Document, NodeId, Ns};
 use breener_layout::{BoxId, Frag, Kind, Piece, Tree};
 use breener_picture::svg::{both, Matrix, SAME};
@@ -51,8 +51,8 @@ fn owner(tree: &Tree, mut id: BoxId) -> Option<NodeId> {
     }
 }
 
-/// Put what a fragment has into the list. ROOM is from where to where the content of the block around it goes.
-fn gather(tree: &Tree, f: &Frag, x: f32, y: f32, room: (f32, f32), turned: &Matrix, all: &mut HashMap<NodeId, Found>) {
+/// Put what a fragment has into the list. HIGH is the height of the window, and ROOM is from where to where the content of the block around it goes.
+fn gather(tree: &Tree, f: &Frag, x: f32, y: f32, room: (f32, f32), high: f32, turned: &Matrix, all: &mut HashMap<NodeId, Found>) {
     let (x, y) = crate::paint::corner(tree, f, x, y);
     let more = if matches!(f.piece, Piece::Box) { matrix(&tree[f.id].style, (x, y), (f.w, f.h)) } else { None };
     let turned = &more.map_or(*turned, |m| both(*turned, m));
@@ -90,14 +90,28 @@ fn gather(tree: &Tree, f: &Frag, x: f32, y: f32, room: (f32, f32), turned: &Matr
         Piece::Box if !matches!(tree[f.id].kind, Kind::Inline) => (x + f.border[3] + f.padding[3], x + f.w - f.border[1] - f.padding[1]),
         _ => room,
     };
+    // In a box that scrolls by itself, its own edges are the ones, and nobody has scrolled it.
+    let scrolls = matches!(f.piece, Piece::Box) && tree[f.id].style.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
+    let high = if scrolls { f32::INFINITY } else { high };
     for c in &f.children {
-        gather(tree, c, x, y, room, turned, all);
+        // What sticks to an edge of the window does so before anybody scrolls.
+        let s = &tree[c.id].style;
+        let by = if s.position == Position::Sticky && matches!(c.piece, Piece::Box) {
+            let own = crate::paint::corner(tree, c, x, y).1;
+            let (from, to) = (y + f.border[0], y + f.h - f.border[2]);
+            let up = s.inset[2].of(Some(high)).map_or(0.0, |b| (high - b - c.h - own).min(0.0).max((from - own).min(0.0)));
+            let down = s.inset[0].of(Some(high)).map_or(0.0, |t| (t - own).max(0.0).min((to - c.h - own).max(0.0)));
+            if down > 0.0 { down } else { up }
+        } else {
+            0.0
+        };
+        gather(tree, c, x, y + by, room, high, turned, all);
     }
 }
 
-pub fn list(doc: &Document, tree: &Tree, root: &Frag) -> String {
+pub fn list(doc: &Document, tree: &Tree, root: &Frag, high: f32) -> String {
     let mut all = HashMap::new();
-    gather(tree, root, 0.0, 0.0, (0.0, root.w), &SAME, &mut all);
+    gather(tree, root, 0.0, 0.0, (0.0, root.w), high, &SAME, &mut all);
     let mut out = String::new();
     let Some(html) = doc.html() else { return out };
     let put = |out: &mut String, r: &Rect| {

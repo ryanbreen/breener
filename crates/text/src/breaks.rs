@@ -115,6 +115,23 @@ fn east_asian(i: Option<&Item>) -> bool {
     i.is_some_and(|i| find(tables::EAST_ASIAN, i.c).is_some())
 }
 
+/// Between two visible characters of ASCII, the annex has it that an address ends a line behind each of its slashes, and
+/// that a line may end behind `!`. CSS Text leaves such places to each browser, and this is where those in use do it.
+fn plain(x: char, y: char, prev: Option<char>) -> Option<bool> {
+    if !x.is_ascii_graphic() || !y.is_ascii_graphic() {
+        return None;
+    }
+    Some(match x {
+        '?' => !matches!(y, '!' | '"' | '\'' | ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}'),
+        // A sign before a number belongs to it.
+        '-' if y.is_ascii_digit() => prev.is_some_and(|p| p.is_ascii_alphanumeric()),
+        '-' => !matches!(y, '!' | '$' | '\'' | ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}'),
+        '$' | '\'' | '(' | '/' | '<' | '@' | '[' | '^' | '_' | '`' | '{' => false,
+        _ if x.is_ascii_alphanumeric() => false,
+        _ => matches!(y, '(' | '<' | '[' | '{'),
+    })
+}
+
 /// Whether a line may end before the item AT, which is not the first one.
 fn before(all: &[Item], at: usize) -> Break {
     use Break::{May, Must, No};
@@ -127,6 +144,9 @@ fn before(all: &[Item], at: usize) -> Break {
         (L::CR, _) => return if y == L::LF { No } else { Must },
         (_, L::BK | L::CR | L::LF | L::NL | L::SP | L::ZW) => return No,
         _ => {}
+    }
+    if let (Some(may), false) = (plain(cx, cy, at.checked_sub(2).map(|n| all[n].c)), x == L::ID || y == L::ID) {
+        return if may { May } else { No };
     }
     // The last one before this that is no blank.
     let solid = all[..at].iter().rposition(|i| i.class != L::SP);

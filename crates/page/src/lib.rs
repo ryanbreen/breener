@@ -295,7 +295,7 @@ impl Page {
                 }
             }
             ToPage::Places => {
-                let text = self.laid.as_ref().zip(self.doc()).map_or_else(String::new, |((tree, root), doc)| places::list(doc, tree, root));
+                let text = self.laid.as_ref().zip(self.doc()).map_or_else(String::new, |((tree, root), doc)| places::list(doc, tree, root, self.view.h));
                 self.say(FromPage::Places { text });
             }
             ToPage::Anchor { name } => {
