@@ -8,6 +8,7 @@ use libjson::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const BREENER: usize = 0;
@@ -422,10 +423,45 @@ impl Browser for Chrome {
 
 // ---- Breener ----
 
+/// What a program says, which is waited for, but not for ever.
+struct Heard {
+    from: Receiver<Vec<u8>>,
+    left: Vec<u8>,
+}
+impl Heard {
+    fn new(mut from: ChildStdout) -> Self {
+        let (to, own) = channel();
+        std::thread::spawn(move || {
+            let mut some = vec![0; 65536];
+            while let Ok(n @ 1..) = from.read(&mut some) {
+                if to.send(some[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { from: own, left: Vec::new() }
+    }
+}
+impl Read for Heard {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if self.left.is_empty() {
+            self.left = match self.from.recv_timeout(Duration::from_secs(60)) {
+                Ok(some) => some,
+                Err(RecvTimeoutError::Disconnected) => return Ok(0),
+                Err(RecvTimeoutError::Timeout) => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "nothing was heard for 60 seconds")),
+            };
+        }
+        let n = into.len().min(self.left.len());
+        into[..n].copy_from_slice(&self.left[..n]);
+        self.left.drain(..n);
+        Ok(n)
+    }
+}
+
 pub struct Breener {
     child: Child,
     to: Option<ChildStdin>,
-    from: BufReader<ChildStdout>,
+    from: BufReader<Heard>,
     picture: PathBuf,
 }
 impl Breener {
@@ -440,7 +476,7 @@ impl Breener {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let (to, from) = (child.stdin.take(), BufReader::new(child.stdout.take().ok_or("no output")?));
+        let (to, from) = (child.stdin.take(), BufReader::new(Heard::new(child.stdout.take().ok_or("no output")?)));
         Ok(Self { child, to, from, picture: folder.join("page.png") })
     }
     fn say(&mut self, line: &str) -> Result<(), Failed> {
