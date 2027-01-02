@@ -90,7 +90,8 @@ pub fn run(job: &Job, options: Options) -> Result<(), Failed> {
     println!("{}\t{:.0} by {:.0}\t{} nodes\t{} boxes\t{} items{}", tab.title, tab.scene.w, tab.scene.h, tab.scene.nodes, tab.scene.boxes, tab.scene.items.len(), if tab.gone { "\tTHE PAGE ENDED" } else { "" });
     println!("first text {:.0} ms, whole page {:.0} ms; the last time styles {:.1} ms, boxes {:.1} ms, list {:.1} ms", ms(tab.times.first), ms(tab.times.whole), parts[1], parts[2], parts[3]);
     if job.measure {
-        figures(&mut b, &mut tools, &mut surface)?;
+        // As a window does it.
+        figures(&mut b, &mut Tools::in_haste(), &mut surface)?;
     }
     Ok(())
 }

@@ -1,6 +1,9 @@
 //! Addresses after the URL standard of the WHATWG, as far as a browser that opens `https`, `http`, `data`, `file`,
 //! and `about` needs them.
 
+mod site;
+pub use site::registered;
+
 use std::fmt;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -227,9 +230,9 @@ impl Url {
     pub fn bare(&self) -> Self {
         Self { fragment: None, ..self.clone() }
     }
-    /// The host as somebody reads it, with its letters instead of their signs, if that is safe to show.
+    /// The host as it is written in a sentence. A very long one has lost its start.
     pub fn shown_host(&self) -> String {
-        self.host.clone()
+        self.named(&|t| t.len() <= 60)
     }
     /// The type and the bytes of a `data:` address (RFC 2397).
     pub fn data(&self) -> Option<(String, Vec<u8>)> {

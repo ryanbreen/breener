@@ -1,21 +1,33 @@
 //! The network process. The window asks it for files by their addresses, and it alone opens connections and keeps
 //! what came. It sends nothing that a page does not need: no name of this program, no cookies, and no page that one
 //! came from.
+//!
+//! No page holds it. The workers are shared out by tab, every wait ends when nobody wants the answer any more, and an
+//! answer comes no faster than its page reads it.
 
 mod cache;
 mod connect;
 mod known;
+mod reach;
+#[cfg(test)]
+mod tests;
 
 use breener_url::Url;
 use breener_wire::{send, wire, Bytes, Wire};
 use cache::{Cache, Kept};
-use connect::{Answer, Pool};
+use connect::{Answer, Pool, Stop, LOOK};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub use connect::Limits;
+pub use reach::{may, Space, Who};
+
+/// No answer is longer, and no packed one grows to more.
+pub const LONGEST: usize = 128 << 20;
 
 wire! {
     enum Mode {
@@ -29,14 +41,18 @@ wire! {
 wire! {
     enum ToNet {
         /// RANK says what goes first: 0 for the page itself, then sheets, fonts, and pictures. SITE is the page that
-        /// this is for, whose files are kept apart from those of others.
-        Get { id: u32, url: String, site: String, rank: u8, mode: Mode } = 0,
+        /// this is for, whose files are kept apart from those of others. TAB has a part of the workers, and WHO asks
+        /// decides where the address may lead.
+        Get { id: u32, url: String, site: String, rank: u8, mode: Mode, tab: u32, who: Who } = 0,
         Stop { id: u32 } = 1,
+        /// So many bytes of an answer arrived where they belong, so as many may follow.
+        More { id: u32, bytes: u32 } = 2,
     }
 }
 wire! {
     enum FromNet {
-        Head { id: u32, url: String, status: u16, kind: String } = 0,
+        /// SPACE is where the answer came from.
+        Head { id: u32, url: String, status: u16, kind: String, space: Space } = 0,
         Body { id: u32, part: Bytes } = 1,
         /// The reason is a line for a title, and then what there is to say.
         End { id: u32, error: Option<String> } = 2,
@@ -67,26 +83,97 @@ struct Job {
     url: String,
     site: String,
     mode: Mode,
-    stop: Arc<AtomicBool>,
+    tab: u32,
+    who: Who,
+    open: Arc<Open>,
+}
+/// A request that somebody waits for.
+#[derive(Default)]
+struct Open {
+    stop: Stop,
+    /// How many bytes are on their way to the page.
+    sent: Mutex<usize>,
+    read: Condvar,
+}
+/// How much of one answer is on its way at once.
+const ON_THE_WAY: usize = 2 << 20;
+impl Open {
+    /// Wait until there is room for more, and count it.
+    fn pass(&self, bytes: usize) -> io::Result<()> {
+        let mut sent = lock(&self.sent);
+        while *sent > 0 && *sent + bytes > ON_THE_WAY {
+            self.stop.check()?;
+            sent = self.read.wait_timeout(sent, LOOK).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        *sent += bytes;
+        self.stop.check()
+    }
+}
+/// What one tab wants.
+#[derive(Default)]
+struct Line {
+    /// One list for each rank.
+    lists: [VecDeque<Job>; 5],
+    busy: usize,
 }
 #[derive(Default)]
 struct Queue {
-    /// One list for each rank.
-    lists: [VecDeque<Job>; 5],
+    tabs: HashMap<u32, Line>,
     idle: usize,
     threads: usize,
     closed: bool,
+}
+/// A tab has so many workers at most, and all tabs together so many, but for a FEW that each tab always gets.
+const THREADS: usize = 48;
+const TOGETHER: usize = 64;
+const FEW: usize = 6;
+impl Queue {
+    /// How many requests could go on now if there were workers.
+    fn ready(&self) -> usize {
+        let most = self.most();
+        self.tabs.values().map(|t| t.lists.iter().map(VecDeque::len).sum::<usize>().min(most.saturating_sub(t.busy))).sum()
+    }
+    fn most(&self) -> usize {
+        let all: usize = self.tabs.values().map(|t| t.busy).sum();
+        if all < TOGETHER { THREADS } else { FEW }
+    }
+    /// The next one of the tab that has the fewest workers, among those that may have one more.
+    fn next(&mut self) -> Option<Job> {
+        let most = self.most();
+        let line = self.tabs.values_mut().filter(|t| t.busy < most && t.lists.iter().any(|l| !l.is_empty())).min_by_key(|t| t.busy)?;
+        let job = line.lists.iter_mut().find_map(VecDeque::pop_front)?;
+        line.busy += 1;
+        Some(job)
+    }
+    fn done(&mut self, tab: u32) {
+        if let Some(line) = self.tabs.get_mut(&tab) {
+            line.busy -= 1;
+            if line.busy == 0 && line.lists.iter().all(VecDeque::is_empty) {
+                self.tabs.remove(&tab);
+            }
+        }
+    }
+    /// Take a request away that no worker has yet.
+    fn remove(&mut self, id: u32) -> bool {
+        self.tabs.values_mut().flat_map(|t| &mut t.lists).any(|l| {
+            let at = l.iter().position(|j| j.id == id);
+            at.is_some_and(|n| l.remove(n).is_some())
+        })
+    }
 }
 struct Shared {
     queue: Mutex<Queue>,
     more: Condvar,
     out: Mutex<Box<dyn Write + Send>>,
-    stops: Mutex<HashMap<u32, Arc<AtomicBool>>>,
-    pool: Pool,
+    open: Mutex<HashMap<u32, Arc<Open>>>,
+    pool: Arc<Pool>,
     cache: Cache,
     places: Places,
+    /// How many bytes of answers are held to be kept, of all that are on their way.
+    keeping: AtomicUsize,
 }
-const THREADS: usize = 48;
+/// What is more than this on its way is not kept.
+const KEEPING: usize = 128 << 20;
 /// No address leads through more others than this.
 const TURNS: usize = 20;
 
@@ -95,11 +182,15 @@ impl Shared {
         send(&mut *lock(&self.out), m)
     }
     fn work(&self) {
+        let mut before = None;
         loop {
             let job = {
                 let mut q = lock(&self.queue);
+                if let Some(tab) = before {
+                    q.done(tab);
+                }
                 loop {
-                    if let Some(job) = q.lists.iter_mut().find_map(VecDeque::pop_front) {
+                    if let Some(job) = q.next() {
                         break job;
                     }
                     if q.closed {
@@ -110,8 +201,9 @@ impl Shared {
                     q.idle -= 1;
                 }
             };
-            let error = if job.stop.load(Relaxed) { None } else { self.get(&job).err().map(|e| e.0) };
-            lock(&self.stops).remove(&job.id);
+            before = Some(job.tab);
+            let error = self.get(&job).err().map(|e| e.0).filter(|_| !job.open.stop.is_set());
+            lock(&self.open).remove(&job.id);
             if self.say(&FromNet::End { id: job.id, error }).is_err() {
                 return;
             }
@@ -120,29 +212,35 @@ impl Shared {
 
     fn get(&self, job: &Job) -> Result<(), Broken> {
         let mut url = Url::parse(&job.url).ok_or_else(|| Broken::new("This is not an address", "Breener cannot read it."))?;
+        let mut who = job.who.clone();
         for _ in 0..TURNS {
             if url.scheme == "http" && (self.pool.known.secure(&url.host) || job.site.starts_with("https:")) && self.places.saved.is_none() {
                 url.scheme = "https".into();
                 url.port = url.port.filter(|p| *p != 80);
             }
+            may(&who, &url.scheme, None).map_err(|why| Broken(why.into()))?;
             if !matches!(&*url.scheme, "http" | "https") {
                 return Err(Broken::new("Breener does not open this kind of address", &format!("It can read http and https, and this one is for \u{201c}{}\u{201d}.", url.scheme)));
             }
-            match self.one(job, &url)? {
-                Some(next) => url = Url { fragment: next.fragment.clone().or(url.fragment), ..next },
+            match self.one(job, &url, &who)? {
+                // Whoever sends on leads no nearer to this computer than it is, and no nearer than who asked it may.
+                Some((next, space)) => {
+                    url = Url { fragment: next.fragment.clone().or(url.fragment), ..next };
+                    who = who.through(space);
+                }
                 None => return Ok(()),
             }
         }
         Err(Broken::new("This page leads in a circle", &format!("{} sends on to one address after the other, and none of them has a page.", url.shown_host())))
     }
 
-    /// One request and its answer. An answer that sends on to another address gives that one.
-    fn one(&self, job: &Job, url: &Url) -> Result<Option<Url>, Broken> {
+    /// One request and its answer. An answer that sends on to another address gives that one, and where it came from.
+    fn one(&self, job: &Job, url: &Url, who: &Who) -> Result<Option<(Url, Space)>, Broken> {
         let bare = url.bare().to_string();
         if let Some(dir) = &self.places.saved {
             let kept = Kept::open(&dir.join(cache::name("", &bare))).filter(|k| k.url == bare);
             match kept {
-                Some(kept) => return self.give(job, url, &kept),
+                Some(kept) => return self.give(job, url, who, &kept),
                 // With a place to save to, what is missing there comes from the network after all.
                 None if self.places.save.is_none() => {
                     return Err(Broken::new("This address was not saved", "Breener was started with saved pages alone, and this is none of them."));
@@ -158,7 +256,7 @@ impl Shared {
                 Mode::Back => true,
             };
             if good {
-                return self.give(job, url, kept);
+                return self.give(job, url, who, kept);
             }
         }
         let asked = now();
@@ -170,36 +268,51 @@ impl Shared {
         if job.mode == Mode::Reload {
             extra.push(("Cache-Control", "no-cache".into()));
         }
-        let answer = self.pool.ask(url, &extra, &job.stop)?;
+        let stop = &job.open.stop;
+        let answer = self.pool.ask(url, &extra, job.tab, who, stop)?;
         self.pool.known.hear(url, &answer);
         if answer.status == 304 {
-            if let Some(mut kept) = old {
-                kept.renew(&answer, asked, now());
+            if let Some(old) = old {
+                let kept = old.renewed(&answer, asked, now());
                 self.cache.keep(&job.site, &kept);
                 answer.finish();
-                return self.give(job, url, &kept);
+                return self.give(job, url, who, &kept);
             }
         }
         let mut kept = Kept::new(&bare, &answer, asked, now());
-        let next = kept.onward(url);
-        if next.is_none() {
-            self.head(job, url, &kept)?;
-        }
         let keep = kept.may_stay() && (job.mode != Mode::Back || old.is_none());
+        if let Some(next) = kept.onward(url) {
+            if keep {
+                self.cache.keep(&job.site, &kept);
+            }
+            if let Some(dir) = &self.places.save {
+                kept.write(&dir.join(cache::name("", &bare)));
+            }
+            let space = answer.space.clone();
+            answer.finish();
+            return Ok(Some((next, space)));
+        }
+        self.head(job, url, &kept)?;
         let all = keep || self.places.save.is_some();
-        let mut sink = Sink { shared: self, job, part: Vec::new(), all: all.then(Vec::new), silent: next.is_some() };
+        let mut sink = Sink { shared: self, job, part: Vec::new(), all: all.then(Vec::new), held: 0, came: 0 };
         let done = answer.copy(&mut sink);
         let sent = sink.pass();
         let body = sink.all.take();
+        let came = sink.came;
+        drop(sink);
         done.and(sent).map_err(|e| {
-            if job.stop.load(Relaxed) {
+            if stop.is_set() {
                 Broken(String::new())
+            } else if came > LONGEST {
+                Broken::new("This is too large", &format!("Breener reads up to {} MB of one file, and {} sent more.", LONGEST >> 20, url.shown_host()))
+            } else if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) {
+                Broken::new("The page broke off", &format!("{} stopped in the middle of it.", url.shown_host()))
             } else {
                 Broken::new("The page broke off", &format!("The connection to {} ended too early: {e}.", url.shown_host()))
             }
         })?;
         if let Some(body) = body {
-            kept.body = Bytes(body);
+            kept.body = Arc::new(Bytes(body));
             if let Some(dir) = &self.places.save {
                 kept.write(&dir.join(cache::name("", &bare)));
             }
@@ -207,28 +320,29 @@ impl Shared {
                 self.cache.keep(&job.site, &kept);
             }
         }
-        Ok(next)
+        Ok(None)
     }
     fn head(&self, job: &Job, url: &Url, kept: &Kept) -> Result<(), Broken> {
         let kind = kept.header("content-type").unwrap_or("").to_owned();
-        self.say(&FromNet::Head { id: job.id, url: url.to_string(), status: kept.status, kind }).map_err(|_| Broken(String::new()))
+        self.say(&FromNet::Head { id: job.id, url: url.to_string(), status: kept.status, kind, space: kept.space() }).map_err(|_| Broken(String::new()))
     }
-    fn give(&self, job: &Job, url: &Url, kept: &Kept) -> Result<Option<Url>, Broken> {
+    fn give(&self, job: &Job, url: &Url, who: &Who, kept: &Kept) -> Result<Option<(Url, Space)>, Broken> {
+        may(who, &url.scheme, Some(&kept.space())).map_err(|why| Broken(why.into()))?;
         if let Some(next) = kept.onward(url) {
-            return Ok(Some(next));
+            return Ok(Some((next, kept.space())));
         }
         self.head(job, url, kept)?;
         for part in kept.body.0.chunks(1 << 18) {
-            if job.stop.load(Relaxed) {
-                break;
-            }
-            self.say(&FromNet::Body { id: job.id, part: Bytes(part.to_vec()) }).map_err(|_| Broken(String::new()))?;
+            let gone = |_| Broken(String::new());
+            job.open.pass(part.len()).map_err(gone)?;
+            self.say(&FromNet::Body { id: job.id, part: Bytes(part.to_vec()) }).map_err(gone)?;
         }
         Ok(None)
     }
 }
 
 /// Why there is no page, as it is shown.
+#[derive(Debug)]
 pub(crate) struct Broken(pub String);
 impl Broken {
     pub fn new(title: &str, reason: &str) -> Self {
@@ -242,7 +356,9 @@ struct Sink<'a> {
     job: &'a Job,
     part: Vec<u8>,
     all: Option<Vec<u8>>,
-    silent: bool,
+    /// How much of what is held to be kept is this.
+    held: usize,
+    came: usize,
 }
 impl Sink<'_> {
     fn pass(&mut self) -> io::Result<()> {
@@ -250,25 +366,28 @@ impl Sink<'_> {
             return Ok(());
         }
         let part = Bytes(std::mem::take(&mut self.part));
+        self.job.open.pass(part.0.len())?;
         self.shared.say(&FromNet::Body { id: self.job.id, part })
     }
 }
 impl Write for Sink<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        if self.job.stop.load(Relaxed) {
-            return Err(io::Error::other("nobody waits for this any more"));
+        self.job.open.stop.check()?;
+        self.came = self.came.saturating_add(data.len());
+        if self.came > LONGEST {
+            return Err(io::ErrorKind::FileTooLarge.into());
         }
         if let Some(all) = &mut self.all {
+            self.held += data.len();
+            let together = self.shared.keeping.fetch_add(data.len(), Relaxed);
             all.extend_from_slice(data);
-            if all.len() > cache::MOST {
+            if all.len() > cache::MOST || together > KEEPING {
                 self.all = None;
             }
         }
-        if !self.silent {
-            self.part.extend_from_slice(data);
-            if self.part.len() >= 16384 {
-                self.pass()?;
-            }
+        self.part.extend_from_slice(data);
+        if self.part.len() >= 16384 {
+            self.pass()?;
         }
         Ok(data.len())
     }
@@ -276,26 +395,38 @@ impl Write for Sink<'_> {
         self.pass()
     }
 }
+impl Drop for Sink<'_> {
+    fn drop(&mut self) {
+        self.shared.keeping.fetch_sub(self.held, Relaxed);
+    }
+}
 
 /// Answer what comes, until the window hangs up.
-pub fn serve(mut from: impl Read, to: impl Write + Send + 'static, places: Places) {
+pub fn serve(from: impl Read, to: impl Write + Send + 'static, places: Places) {
+    serve_with(from, to, places, Limits::default());
+}
+/// The same, with other limits for servers.
+pub fn serve_with(mut from: impl Read, to: impl Write + Send + 'static, places: Places, limits: Limits) {
     let shared = Arc::new(Shared {
         queue: Mutex::default(),
         more: Condvar::new(),
         out: Mutex::new(Box::new(to)),
-        stops: Mutex::default(),
-        pool: Pool::new(places.cache.as_deref()),
+        open: Mutex::default(),
+        pool: Arc::new(Pool::new(places.cache.as_deref(), limits)),
         cache: Cache::new(places.cache.clone()),
         places,
+        keeping: AtomicUsize::new(0),
     });
     while let Ok(Some(m)) = breener_wire::receive::<ToNet>(&mut from) {
         match m {
-            ToNet::Get { id, url, site, rank, mode } => {
-                let stop = Arc::new(AtomicBool::new(false));
-                lock(&shared.stops).insert(id, stop.clone());
+            ToNet::Get { id, url, site, rank, mode, tab, who } => {
+                let open = Arc::new(Open::default());
+                lock(&shared.open).insert(id, open.clone());
                 let mut q = lock(&shared.queue);
-                q.lists[usize::from(rank).min(4)].push_back(Job { id, url, site, mode, stop });
-                if q.idle == 0 && q.threads < THREADS {
+                let line = q.tabs.entry(tab).or_default();
+                line.lists[usize::from(rank).min(4)].push_back(Job { id, url, site, mode, tab, who, open });
+                // Each tab can have its few, whatever the others do.
+                if q.ready() > q.idle && q.threads < TOGETHER + FEW * q.tabs.len() {
                     let own = shared.clone();
                     let new = std::thread::Builder::new().stack_size(1 << 20).spawn(move || own.work());
                     q.threads += usize::from(new.is_ok());
@@ -304,8 +435,21 @@ pub fn serve(mut from: impl Read, to: impl Write + Send + 'static, places: Place
                 shared.more.notify_one();
             }
             ToNet::Stop { id } => {
-                if let Some(stop) = lock(&shared.stops).get(&id) {
-                    stop.store(true, Relaxed);
+                let open = lock(&shared.open).get(&id).cloned();
+                if let Some(open) = open {
+                    open.stop.set();
+                    open.read.notify_all();
+                }
+                if lock(&shared.queue).remove(id) {
+                    lock(&shared.open).remove(&id);
+                    let _ = shared.say(&FromNet::End { id, error: None });
+                }
+            }
+            ToNet::More { id, bytes } => {
+                if let Some(open) = lock(&shared.open).get(&id) {
+                    let mut sent = lock(&open.sent);
+                    *sent = sent.saturating_sub(bytes as usize);
+                    open.read.notify_all();
                 }
             }
         }

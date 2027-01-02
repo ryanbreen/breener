@@ -144,9 +144,24 @@ pub struct Window {
     focused: bool,
 }
 
+/// How much of an address is shown.
+const LONGEST: usize = 2000;
+/// An address in so many pixels, in which the end of its host is always seen.
+fn short(url: &Url, wide: i32, theme: &Theme) -> String {
+    let start = if url.host.is_empty() { String::new() } else { format!("{}://", url.scheme) };
+    let fits = |t: &str| text::text_width_at(format!("{start}{t}").as_bytes(), theme.text.body, theme) <= wide;
+    let (own, whole) = (url.named(&fits), url.authority());
+    let all = readable(url);
+    if own == whole { all } else { all.replacen(&whole, &own, 1) }
+}
 /// An address as people read it: what is in it that the standard writes with percent signs is shown as it is.
 fn readable(url: &Url) -> String {
-    let text = url.to_string();
+    let mut text = url.to_string();
+    // Nobody reads more, and to measure it takes long.
+    if text.len() > LONGEST {
+        text.truncate(LONGEST);
+        text.push('\u{2026}');
+    }
     if url.scheme == "data" {
         return text.chars().take(200).collect();
     }
@@ -198,7 +213,7 @@ impl Window {
         let focus = if b.tab().is_some_and(|t| t.url().is_none()) { Focus::Address } else { Focus::Page };
         Ok(Self {
             b,
-            tools: Tools::default(),
+            tools: Tools::in_haste(),
             size: (0, 0),
             scale: 1,
             back: IconButton::new(none, "Back", icons::back).shortcut(Shortcut::cmd(b'[')),
@@ -292,9 +307,11 @@ impl Window {
     fn sync(&mut self, ui: &mut Ui) {
         let theme = Theme::active();
         let numbers: Vec<u64> = self.b.tabs.iter().map(|t| t.number).collect();
+        // About how many letters a tab has room for: an address loses its start there, and not the end of its host.
+        let room = (self.size.0 / (7 * self.b.tabs.len().max(1) as i32) - 6).clamp(10, 30) as usize;
         let labels: Vec<String> = self.b.tabs.iter().map(|t| match (&t.title, t.url()) {
             (title, _) if !title.is_empty() => title.clone(),
-            (_, Some(url)) => url.shown_host(),
+            (_, Some(url)) => url.named(&|t| t.len() <= room),
             _ => "New Tab".into(),
         }).collect();
         if numbers != self.numbers {
@@ -331,7 +348,9 @@ impl Window {
         if self.reload.name() != name {
             self.reload = IconButton::new(rect, name, icon).shortcut(if loading { Shortcut::NONE } else { Shortcut::cmd(b'r') });
         }
-        let address = t.url().map(readable).unwrap_or_default();
+        // Whoever writes there has all of it, and else the host comes first, with its end.
+        let wide = self.address.rect().w - 40;
+        let address = t.url().map(|u| if self.focus == Focus::Address { readable(u) } else { short(u, wide, theme) }).unwrap_or_default();
         if address != self.shown && (self.focus != Focus::Address || self.shown.ends_with('\0')) {
             self.address.clear();
             self.address.insert_str(&address);
@@ -368,6 +387,9 @@ impl Window {
 
     fn set_focus(&mut self, focus: Focus) {
         if focus == Focus::Address && self.focus != Focus::Address {
+            if self.b.tab().and_then(|t| t.url()).is_some_and(|u| readable(u) != self.shown) {
+                self.shown.push('\0');
+            }
             self.address.select(self.address.len(), 0);
         }
         if self.focus == Focus::Address && focus != Focus::Address {
@@ -617,6 +639,13 @@ impl Window {
         if text.is_empty() {
             return;
         }
+        // A very long address does not stand there as a whole.
+        let same = self.b.tab().and_then(|t| t.url()).filter(|u| readable(u) == text).cloned();
+        if let Some(url) = same {
+            self.shown.push('\0');
+            self.set_focus(Focus::Page);
+            return self.b.go(self.b.shown, url);
+        }
         match breener_url::typed(&text) {
             Some(url) => {
                 self.shown.push('\0');
@@ -626,12 +655,12 @@ impl Window {
             None => self.toast = Some("This is not an address. Breener does not send what you type to a search engine.".into()),
         }
     }
-    fn open(&mut self, url: &str, behind: bool) {
+    /// Go where the page leads. It may not lead everywhere.
+    fn open(&mut self, url: &str, behind: bool, ui: &mut Ui) {
         let Some(url) = Url::parse(url) else { return };
-        if behind {
-            self.b.open(Some(url), false);
-        } else {
-            self.b.go(self.b.shown, url);
+        if let Err(why) = self.b.follow(url, behind) {
+            self.toast = Some(why.split('\n').collect::<Vec<_>>().join(". "));
+            ui.timer(TOAST, 6000, 0);
         }
     }
     fn new_tab(&mut self) {
@@ -663,8 +692,8 @@ impl Window {
     }
     fn act(&mut self, a: Action, ui: &mut Ui) {
         match a {
-            Action::OpenLink(url) => self.open(&url, false),
-            Action::OpenBehind(url) => self.open(&url, true),
+            Action::OpenLink(url) => self.open(&url, false, ui),
+            Action::OpenBehind(url) => self.open(&url, true, ui),
             Action::Copy(text) => {
                 let done = libbui::clipboard::connected().is_some_and(|c| c.set(&text));
                 self.say(if done { "Copied" } else { "The clipboard did not take it" }.into(), ui);
@@ -918,7 +947,7 @@ impl Window {
                     let held = ui.modifiers();
                     self.chosen = None;
                     self.mark();
-                    self.open(&to, held.logo || held.ctrl);
+                    self.open(&to, held.logo || held.ctrl, ui);
                     return true;
                 }
             }
@@ -1025,7 +1054,7 @@ impl Window {
             self.new_tab();
         } else if is(Shortcut::cmd_shift(b't')) {
             if let Some(e) = self.b.closed.pop() {
-                self.b.open(Some(e.url), true);
+                self.b.reopen(e);
                 self.focus = Focus::Page;
             }
         } else if is(standard::CLOSE) {
@@ -1146,7 +1175,7 @@ impl Window {
                 let link = self.hover.clone();
                 self.stop = None;
                 if let Some(link) = link {
-                    self.open(&link, line);
+                    self.open(&link, line, ui);
                 }
             }
             Key::Escape => {
@@ -1204,7 +1233,7 @@ impl Window {
             UiEvent::SecondaryPress { x, y } => self.open_menu(x, y),
             UiEvent::OtherButton { button, pressed: false, x, y } if button == breengel::buttons::MIDDLE => {
                 if let Some(url) = self.link(&self.hit(x, y)) {
-                    self.open(&url, true);
+                    self.open(&url, true, ui);
                     return true;
                 }
                 false
@@ -1289,9 +1318,12 @@ impl Window {
             let r = Rect::new(page.center_x() - 200, page.center_y() - 60, 400, 130);
             draw_floating(fb, &r, theme);
             let line = |y: i32| Rect::new(r.x + 20, r.y + y, r.w - 40, 24);
+            let why = match t.notice {
+                Some(why) => why.to_owned(),
+                None => format!("Its process ended. Nothing but {} is affected.", t.url().map(Url::shown_host).unwrap_or_default()),
+            };
             text::draw_in(fb, "This page stopped", &line(16), Align::Center, theme.text.heading, theme.text_primary, theme);
-            let name = t.url().map(Url::shown_host).unwrap_or_default();
-            text::draw_in(fb, &format!("Its process ended. Nothing but {name} is affected."), &line(44), Align::Center, theme.text.small, theme.text_secondary, theme);
+            text::draw_in(fb, &text::fit(&why, r.w - 40, theme.text.small, theme), &line(44), Align::Center, theme.text.small, theme.text_secondary, theme);
             self.again.draw(fb, theme);
         }
         if let Some(f) = &self.find {
@@ -1312,7 +1344,14 @@ impl Window {
             bubble(fb, t, true);
         }
         if let Some(h) = &self.hover {
-            bubble(fb, &Url::parse(h).map_or_else(|| h.clone(), |u| readable(&u)), false);
+            // What does not fit is left out at the end, and never of the host.
+            let (size, room) = (theme.text.small, page.w - 60);
+            let all = Url::parse(h).map_or_else(String::new, |u| short(&u, room * 3 / 4, theme));
+            bubble(fb, &text::fit(&all, room, size, theme), false);
+        } else if let Some(to) = self.b.tab().and_then(|t| t.going()) {
+            let room = page.w - 160;
+            let fits = |t: &str| text::text_width_at(t.as_bytes(), theme.text.small, theme) <= room;
+            bubble(fb, &format!("On its way to {}", if to.host.is_empty() { readable(to).chars().take(60).collect() } else { to.named(&fits) }), false);
         }
     }
 }

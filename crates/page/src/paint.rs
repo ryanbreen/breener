@@ -7,10 +7,16 @@ use breener_css::{Len, Rgba, Style};
 use breener_dom::{a, Document, NodeId};
 use crate::press::target;
 use breener_layout::{BoxId, Edge, Frag, Kind, Natural, Piece, Replaced, Tree, What};
-use breener_text::{Fonts, Spec, COLOR};
+use breener_text::{Face, Fonts, Spec, COLOR};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+
+/// The graphics device takes no picture with a longer side, and nobody draws one with more pixels than this, even in parts.
+const SIDE: f32 = 16_000.0;
+const LARGEST: f32 = 6.0e7;
+/// A text with more letters goes into the list as several.
+const LONG: usize = 512;
 
 /// A picture that is drawn in a certain size.
 #[derive(Clone)]
@@ -31,6 +37,8 @@ pub enum Art {
     Filtered(Box<Art>, Rc<[Filter]>),
     /// Words that are turned, which `Change::Words` holds.
     Words(Box<Change>),
+    /// Some rows of a picture of this size that is too large for one: the first of them.
+    Rows(Box<Art>, (u32, u32), u32),
 }
 /// What can happen to a picture after it was put into the list.
 #[derive(Clone, Debug)]
@@ -598,6 +606,38 @@ impl<'a> Painter<'a> {
         (self.staying == 0).then_some(y)
     }
 
+    /// Put a picture of this size in pixels into the list. A very large one goes in as several, so that the window has
+    /// only those that are seen.
+    fn place(&mut self, art: &Art, (pw, ph): (f32, f32), area: Rect, first: Rect, step: (f32, f32), y: f32) {
+        let most = crate::PICTURE as f32 / 4.0;
+        let high = self.height(y);
+        if pw * ph <= most && ph <= SIDE {
+            if let Some(id) = self.art.number(art, (pw as u32, ph as u32), high) {
+                self.items.push(Item::Picture { id, area, first, step });
+            }
+            return;
+        }
+        let once = area[0] + 0.5 >= first[0] && area[1] + 0.5 >= first[1] && area[0] + area[2] <= first[0] + first[2] + 0.5 && area[1] + area[3] <= first[1] + first[3] + 0.5;
+        if pw * ph > LARGEST || pw > SIDE || !once {
+            return;
+        }
+        let rows = (most / pw).floor().min(SIDE);
+        let mut from = 0.0;
+        while from < ph {
+            let own = rows.min(ph - from);
+            let (top, high) = (first[1] + from / self.scale, own / self.scale);
+            let (y0, y1) = (top.max(area[1]), (top + high).min(area[1] + area[3]));
+            let part = Art::Rows(Box::new(art.clone()), (pw as u32, ph as u32), from as u32);
+            if y1 > y0 {
+                let at = self.height(y + from / self.scale);
+                if let Some(id) = self.art.number(&part, (pw as u32, own as u32), at) {
+                    self.items.push(Item::Picture { id, area: [area[0], y0, area[2], y1 - y0], first: [first[0], top, first[2], high], step: (0.0, 0.0) });
+                }
+            }
+            from += own;
+        }
+    }
+
     fn text(&mut self, f: &Frag, x: f32, y: f32, env: &Env) {
         let Piece::Text(t) = &f.piece else { return };
         let marker = self.tree[f.id].marker.as_ref().filter(|m| f.x < 0.0 || t.shown.chars().eq(m.text.iter().copied()));
@@ -615,23 +655,26 @@ impl<'a> Painter<'a> {
         if color.alpha() > 0 || t.blank || !empty {
             // Letters through which something shines are mixed here with what is behind them.
             let color = if color.alpha() == 255 || color.alpha() == 0 { color } else { color.over(env.behind) };
-            self.items.push(Item::Text {
-                text: Text {
-                    x,
-                    y: base,
-                    w: f.w,
-                    size: t.size,
-                    font: t.face.number,
-                    bold: t.face.bold,
-                    slant: t.face.slant,
-                    color: color.0,
-                    spacing: t.spacing,
-                    pinned: t.pinned.iter().map(|p| (p.at, (p.x, p.y))).collect(),
-                    shown: (*t.shown).into(),
-                    says: t.says.as_deref().map(Arc::from),
-                    blank: t.blank,
-                },
-            });
+            let whole = Text {
+                x,
+                y: base,
+                w: f.w,
+                size: t.size,
+                font: t.face.number,
+                bold: t.face.bold,
+                slant: t.face.slant,
+                color: color.0,
+                spacing: t.spacing,
+                pinned: t.pinned.iter().map(|p| (p.at, (p.x, p.y))).collect(),
+                shown: (*t.shown).into(),
+                says: t.says.as_deref().map(Arc::from),
+                blank: t.blank,
+            };
+            if t.shown.len() > LONG {
+                self.long(whole, t.face);
+            } else {
+                self.items.push(Item::Text { text: whole });
+            }
         }
         if t.face.number == COLOR && env.fade > 0.0 {
             let shown: Vec<char> = t.shown.chars().collect();
@@ -654,6 +697,30 @@ impl<'a> Painter<'a> {
             self.rule(l, x, base, f.w, env);
         }
         self.link(f.id, [x, y, f.w, f.h]);
+    }
+    /// A very long line, in parts that the window can leave out.
+    fn long(&mut self, whole: Text, face: Face) {
+        let mut wide = Vec::new();
+        self.fonts.widths(face, whole.size, whole.shown.chars(), |w| wide.push(w));
+        let chars: Vec<char> = whole.shown.chars().collect();
+        let mut pen = whole.x;
+        for (n, part) in chars.chunks(LONG).enumerate() {
+            let from = n * LONG;
+            let w: f32 = wide.iter().skip(from).take(part.len()).map(|w| w + whole.spacing).sum();
+            let inside = |p: &&(u32, (f32, f32))| (p.0 as usize).checked_sub(from).is_some_and(|i| i < part.len());
+            let text = Text {
+                x: pen,
+                w,
+                pinned: whole.pinned.iter().filter(inside).map(|p| (p.0 - from as u32, (p.1 .0 - (pen - whole.x), p.1 .1))).collect(),
+                shown: part.iter().collect::<String>().into(),
+                // What it says stands at its start, if that is something else.
+                says: whole.says.as_ref().map(|s| if n == 0 { s.clone() } else { "".into() }),
+                blank: whole.blank && from + part.len() == chars.len(),
+                ..whole.clone()
+            };
+            self.items.push(Item::Text { text });
+            pen += w;
+        }
     }
     /// A line or a bracket of a formula.
     fn sign(&mut self, f: &Frag, x: f32, y: f32, what: char, thick: f32, env: &Env) {
@@ -940,9 +1007,6 @@ impl<'a> Painter<'a> {
             }
             let (pw, ph) = ((w * self.scale).round().max(1.0), (h * self.scale).round().max(1.0));
             (w, h) = (pw / self.scale, ph / self.scale);
-            if pw * ph > 6.0e7 {
-                continue;
-            }
             let place = |l: &Len, room: f32, own: f32| l.of(Some(room - own)).unwrap_or(0.0);
             let x = origin[0] + place(&s.bg_x[n % s.bg_x.len()], origin[2], w);
             let y = origin[1] + place(&s.bg_y[n % s.bg_y.len()], origin[3], h);
@@ -966,10 +1030,7 @@ impl<'a> Painter<'a> {
                 // One that is seen once loses its corners, and a pattern keeps them.
                 let once = area[0] + 0.5 >= first.0 && area[1] + 0.5 >= first.1 && area[0] + area[2] <= first.0 + w + 0.5 && area[1] + area[3] <= first.1 + h + 0.5;
                 let art = if once { p.rounded(art, first, area) } else { art };
-                let high = p.height(at[1]);
-                if let Some(id) = p.art.number(&art, (pw as u32, ph as u32), high) {
-                    p.items.push(Item::Picture { id, area, first: [first.0, first.1, w, h], step });
-                }
+                p.place(&art, (pw, ph), area, [first.0, first.1, w, h], step, at[1]);
             });
         }
     }
@@ -1153,7 +1214,7 @@ impl<'a> Painter<'a> {
         };
         let (pw, ph) = ((iw * self.scale).round().max(1.0), (ih * self.scale).round().max(1.0));
         let (px, py) = (s.object_position.0.or_zero(room[2] - iw), s.object_position.1.or_zero(room[3] - ih));
-        if pw * ph <= 6.0e7 {
+        {
             let first = [self.snap(room[0] + px), self.snap(room[1] + py), pw / self.scale, ph / self.scale];
             let (x0, y0) = (first[0].max(room[0]), first[1].max(room[1]));
             let area = [x0, y0, (first[0] + first[2]).min(room[0] + room[2]) - x0, (first[1] + first[3]).min(room[1] + room[3]) - y0];
@@ -1161,10 +1222,7 @@ impl<'a> Painter<'a> {
             let layers = [Layer::Clip { at: room, radius }];
             self.inside(if radius == [0.0; 4] { &[] } else { &layers }, |p| {
                 let art = p.rounded(art, (first[0], first[1]), area);
-                let high = p.height(y);
-                if let Some(id) = p.art.number(&art, (pw as u32, ph as u32), high) {
-                    p.items.push(Item::Picture { id, area, first, step: (first[2], first[3]) });
-                }
+                p.place(&art, (pw, ph), area, first, (first[2], first[3]), y);
             });
         }
         self.link(f.id, [x, y, f.w, f.h]);
