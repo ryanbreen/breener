@@ -11,15 +11,21 @@ use bu_js::{Res, Value};
 
 pub fn new_document(cx: &mut Cx) -> Res<(u16, u64)> {
     let n = cx.make_document(false, "application/xml");
+    cx.name_blank(n);
     Ok((class::NAMED, n.number()))
 }
 impl Cx<'_> {
     pub fn make_document(&mut self, html: bool, kind: &str) -> NodeId {
         let n = { let mut doc = self.w.doc.borrow_mut(); let n = doc.create(Kind::Document); doc.adopt(n, n); n };
-        let url = if html || kind != "application/xml" { self.w.url() } else { self.w.url() };
-        self.w.infos.borrow_mut().insert(n, Info { url, html, kind: kind.into(), quirks: Quirks::No });
+        self.w.infos.borrow_mut().insert(n, Info { url: self.w.url(), html, kind: kind.into(), quirks: Quirks::No });
         self.w.loose.borrow_mut().insert(n);
         n
+    }
+    /// A document that no address stands for.
+    fn name_blank(&mut self, n: NodeId) {
+        if let (Some(i), Some(u)) = (self.w.infos.borrow_mut().get_mut(&n), Url::parse("about:blank")) {
+            i.url = u;
+        }
     }
     /// A document of a text, for DOMParser and for what a request gets.
     pub fn read_document(&mut self, text: &str, kind: &str) -> NodeId {
@@ -84,6 +90,7 @@ pub fn dom_implementation_create_document(cx: &mut Cx, _: u64, ns: Option<String
         _ => "application/xml",
     };
     let n = cx.make_document(false, kind);
+    cx.name_blank(n);
     if let Some(t) = doctype {
         cx.pre_insert(n, t, None)?;
     }
@@ -96,9 +103,7 @@ pub fn dom_implementation_create_document(cx: &mut Cx, _: u64, ns: Option<String
 pub fn dom_implementation_create_html_document(cx: &mut Cx, _: u64, title: Option<String>) -> Res<NodeId> {
     let text = format!("<!DOCTYPE html><html><head>{}</head><body></body></html>", if title.is_some() { "<title></title>" } else { "" });
     let n = cx.read_document(&text, "text/html");
-    if let Some(i) = cx.w.infos.borrow_mut().get_mut(&n) {
-        i.url = Url::parse("about:blank").unwrap_or_else(|| i.url.clone());
-    }
+    cx.name_blank(n);
     if let Some(t) = title.filter(|t| !t.is_empty()) {
         let at = { let doc = cx.doc(); let found = doc.all(n).find(|&e| doc.is(e, a::TITLE)); found };
         if let Some(e) = at {
@@ -117,14 +122,14 @@ pub fn document_compat_mode(cx: &mut Cx, me: NodeId) -> &'static str {
     let quirks = if cx.is_page(me) { cx.doc().quirks } else { cx.w.info(me).quirks };
     if quirks == Quirks::Yes { "BackCompat" } else { "CSS1Compat" }
 }
-pub fn document_character_set(_: &mut Cx, _: NodeId) -> &'static str {
-    "UTF-8"
+pub fn document_character_set(cx: &mut Cx, me: NodeId) -> &'static str {
+    if cx.is_page(me) { cx.w.encoding.get() } else { "UTF-8" }
 }
-pub fn document_charset(_: &mut Cx, _: NodeId) -> &'static str {
-    "UTF-8"
+pub fn document_charset(cx: &mut Cx, me: NodeId) -> &'static str {
+    document_character_set(cx, me)
 }
-pub fn document_input_encoding(_: &mut Cx, _: NodeId) -> &'static str {
-    "UTF-8"
+pub fn document_input_encoding(cx: &mut Cx, me: NodeId) -> &'static str {
+    document_character_set(cx, me)
 }
 pub fn document_content_type(cx: &mut Cx, me: NodeId) -> String {
     cx.w.info(me).kind.to_string()

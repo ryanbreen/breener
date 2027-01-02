@@ -188,6 +188,8 @@ pub struct World {
     pub log_missing: Cell<bool>,
     /// The state of the page as `document.readyState` says it: 0 for loading, 1 for interactive, and 2 for complete.
     pub ready: Cell<u8>,
+    /// The name of the page's encoding.
+    pub encoding: Cell<&'static str>,
     pub history: RefCell<crate::api::window::Steps>,
     /// The rules of sheets that scripts changed, by the element of the sheet.
     pub sheets: RefCell<HashMap<NodeId, Rc<str>>>,
@@ -284,6 +286,7 @@ impl World {
             missing: RefCell::default(),
             log_missing: Cell::new(false),
             ready: Cell::new(0),
+            encoding: Cell::new("UTF-8"),
             history: RefCell::default(),
             sheets: RefCell::default(),
             adopted: RefCell::default(),

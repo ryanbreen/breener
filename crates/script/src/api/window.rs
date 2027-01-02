@@ -136,14 +136,15 @@ pub fn set_window_opener(cx: &mut Cx, _: (), v: Value) {
 pub fn window_frame_element(_: &mut Cx, _: ()) -> Value {
     Value::Null
 }
-pub fn window_open(cx: &mut Cx, _: (), url: String, name: String, _: String) -> Value {
+pub fn window_open(cx: &mut Cx, _: (), url: String, name: String, _: String) -> Res {
     let base = cx.w.base.borrow().clone();
-    if let Some(u) = base.join(&url).filter(|u| matches!(&*u.scheme, "http" | "https")) {
+    let Some(u) = base.join(&url) else { return cx.fail("SyntaxError", "this is no address") };
+    if !url.is_empty() && matches!(&*u.scheme, "http" | "https") {
         let here = matches!(&*name.to_ascii_lowercase(), "_self" | "_top" | "_parent");
         cx.w.ask(Ask::Go { url: u.to_string(), replace: false, post: None, aside: !here });
     }
     // The other page is a process of its own, and nothing here can reach it.
-    Value::Null
+    Ok(Value::Null)
 }
 pub fn window_history(cx: &mut Cx, _: ()) -> Value {
     if let Some(o) = cx.vm.outside(class::HISTORY, 0) {

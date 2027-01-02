@@ -577,6 +577,7 @@ impl Page {
         if is_xml(&self.kind) {
             let encoding = if bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0xff, 0xfe]) || self.charset.is_some() { encoding } else { xml_encoding(&bytes) };
             self.encoding = Some(encoding);
+            self.w.encoding.set(encoding.title());
             let text = Decoder::new(encoding).decode(&bytes, true);
             let (doc, bad) = breener_html::xml::parse(&text);
             let is_known = doc.html().and_then(|h| doc.el(h)).is_some_and(|e| matches!(e.name, a::HTML | a::SVG));
@@ -590,6 +591,7 @@ impl Page {
             parser.add("<!doctype html><meta name=color-scheme content='light dark'><style>pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><plaintext>");
         }
         self.encoding = Some(encoding);
+        self.w.encoding.set(encoding.title());
         let mut decoder = Decoder::new(encoding);
         parser.add(&decoder.decode(&bytes, false));
         self.body = Body::Reading(Box::new(parser), Box::new(decoder));
