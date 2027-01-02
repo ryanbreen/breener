@@ -38,7 +38,7 @@ New kinds of messages, of things to draw, and of requests have to go through the
   stops talking is held back by its own pipe. The window listens for 12 ms at most before it looks at keys and the pointer again.
 - *Each frame has 60 million steps* (`STEPS` in `draw.rs`). Whatever in a frame grows with what a page sent pays from them before it is
   done: walking the list, comparing places, letters, corners, and pixels of large areas. When they are used up, the rest of the page is left
-  out of the frame. None of the twenty pages uses more than a twentieth.
+  out of the frame. None of the twenty pages uses a tenth.
 - *Shapes are made beside the window.* Shadows, round corners, and gradients that are larger than a small button are made by threads, two at
   once for all pages, and stand in the next frame. What is ready stays within 160 MB. Pictures on the graphics device stay within 240 MB,
   letters within 320 MB, and the system's fonts within 256 MB, for all tabs together, and less on Breenix.
