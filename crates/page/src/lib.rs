@@ -967,7 +967,6 @@ impl Page {
             }
             Ask::ScrollPart { node, x, y } => self.say(FromPage::PartTo { id: node.index() as u32, to: (x, y) }),
             Ask::Focus(_) => self.sight.look.borrow_mut().stale = true,
-            Ask::Modal(_) => self.sight.look.borrow_mut().stale = true,
             Ask::Title => self.sight.look.borrow_mut().scans = true,
             Ask::Say(text) => self.say(FromPage::Say { text }),
         }

@@ -7,7 +7,7 @@ use crate::href::Record;
 use crate::forms;
 use crate::glue::i;
 use crate::ops::{byte_at, units};
-use crate::world::{form_of, is_disabled, is_selected, options, Ask, Kinds, List};
+use crate::world::{form_of, is_disabled, is_selected, options, Kinds, List};
 use breener_dom::{a, Atom, Attr, Kind, NodeId, Ns};
 use bu_js::{Res, Value};
 
@@ -1203,41 +1203,19 @@ pub fn html_image_element_y(cx: &mut Cx, me: NodeId) -> i32 {
     cx.w.show().map_or(0, |s| around(&s.boxes(me))[1].round() as i32)
 }
 
-// A box of its own over the page (HTML, section 4.11.4), without the layer above everything.
+// Dialogs (HTML, section 4.11.4).
 
 pub fn html_dialog_element_show(cx: &mut Cx, me: NodeId) -> Res<()> {
-    cx.put_attr(me, a::OPEN, "");
-    Ok(())
+    cx.open_dialog(me, false, None)
 }
 pub fn html_dialog_element_show_modal(cx: &mut Cx, me: NodeId) -> Res<()> {
-    if cx.attr(me, a::OPEN).is_some() {
-        return cx.fail("InvalidStateError", "the dialog is open already");
-    }
-    if !cx.doc().is_connected(me) {
-        return cx.fail("InvalidStateError", "the dialog is not in the page");
-    }
-    cx.put_attr(me, a::OPEN, "");
-    cx.w.ask(Ask::Modal(me));
-    Ok(())
+    cx.open_dialog(me, true, None)
 }
 pub fn html_dialog_element_close(cx: &mut Cx, me: NodeId, v: Option<String>) {
-    if cx.attr(me, a::OPEN).is_none() {
-        return;
-    }
-    cx.drop_attr(me, a::OPEN);
-    if let Some(v) = v {
-        forms::set_state(cx, me, |s| s.value = Some(v.into()));
-    }
-    let f = cx.vm.host_function("", 0, move |vm, _| {
-        Cx::new(vm).fire_plain(Target::Node(me), "close");
-        Ok(Value::Undefined)
-    });
-    cx.add_task(f.into());
+    cx.close_dialog(me, v);
 }
 pub fn html_dialog_element_request_close(cx: &mut Cx, me: NodeId, v: Option<String>) {
-    if cx.fire(Target::Node(me), i::EVENT, "cancel", Mark { cancelable: true, ..Mark::default() }, &[]) {
-        html_dialog_element_close(cx, me, v);
-    }
+    cx.ask_to_close(me, v);
 }
 pub fn html_dialog_element_return_value(cx: &mut Cx, me: NodeId) -> String {
     cx.doc().el(me).and_then(|e| e.state.as_ref()).and_then(|s| s.value.as_deref()).unwrap_or("").to_owned()

@@ -123,8 +123,6 @@ pub enum Ask {
     /// A part of the page that scrolls by itself.
     ScrollPart { node: NodeId, x: f32, y: f32 },
     Focus(Option<NodeId>),
-    /// A dialog opened that keeps all else from being used.
-    Modal(NodeId),
     Title,
     Say(String),
 }
@@ -206,6 +204,9 @@ pub struct World {
     pub waiter: RefCell<Option<Waiter>>,
     /// The number of the last worker, and how many there are now.
     pub workers: Cell<(u32, usize)>,
+    /// What is above the page, the uppermost last, and what had the focus before.
+    pub tops: RefCell<Vec<NodeId>>,
+    pub before_top: RefCell<Vec<(NodeId, Option<NodeId>)>>,
     pub errands: RefCell<Vec<crate::worker::Errand>>,
     /// What this is, if it is a worker.
     pub role: RefCell<Option<crate::worker::Role>>,
@@ -290,6 +291,8 @@ impl World {
             policy: RefCell::default(),
             waiter: RefCell::default(),
             workers: Cell::default(),
+            tops: RefCell::default(),
+            before_top: RefCell::default(),
             errands: RefCell::default(),
             role: RefCell::default(),
             modified: RefCell::default(),
@@ -340,6 +343,10 @@ impl World {
     }
     pub fn url(&self) -> Url {
         self.info(self.doc.borrow().root()).url
+    }
+    /// The same for somebody who has the document in hand.
+    pub fn url_of(&self, doc: &Document) -> Url {
+        self.infos.borrow().get(&doc.root()).map_or_else(|| self.base.borrow().clone(), |i| i.url.clone())
     }
     pub fn set_url(&self, url: Url) {
         let root = self.doc.borrow().root();

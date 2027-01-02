@@ -140,6 +140,9 @@ pub struct State {
     pub chosen: Option<(u32, u32)>,
     /// What `is` said when the element was made.
     pub is: Option<Box<str>>,
+    /// A dialog that is open above everything, and a popover that is shown.
+    pub modal: bool,
+    pub popover: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

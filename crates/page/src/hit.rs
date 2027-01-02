@@ -366,7 +366,7 @@ impl<'a> Finder<'a> {
 }
 
 /// The elements at a place of the window, the uppermost first.
-pub fn at(look: &Look, doc: &Document, x: f32, y: f32) -> Vec<NodeId> {
+pub fn at(look: &Look, doc: &Document, modal: Option<NodeId>, x: f32, y: f32) -> Vec<NodeId> {
     let Some((tree, root)) = &look.laid else { return vec![] };
     if x < 0.0 || y < 0.0 || x >= look.view.w || y >= look.view.h {
         return vec![];
@@ -374,6 +374,15 @@ pub fn at(look: &Look, doc: &Document, x: f32, y: f32) -> Vec<NodeId> {
     let mut f = Finder { look, tree, out: Vec::new() };
     f.one(root, 0.0, 0.0, (x + look.scroll.0, y + look.scroll.1));
     let mut out: Vec<NodeId> = Vec::new();
+    // Below a dialog that keeps the page from being used, nothing is there. Around it is what lies behind it.
+    if let Some(m) = modal {
+        out.extend(f.out.into_iter().rev().filter(|n| doc.holds(m, *n) || breener_script::top::is_popover_part(doc, *n)));
+        out.dedup();
+        if out.is_empty() {
+            out.push(m);
+        }
+        return out;
+    }
     for n in f.out.into_iter().rev().chain(doc.html()) {
         if !out.contains(&n) {
             out.push(n);

@@ -581,6 +581,8 @@ pub struct Style {
     /// Top, right, bottom, and left, as in all that has four sides.
     pub inset: [Len; 4],
     pub z_index: Option<i32>,
+    /// What covers the page below a box that is above everything.
+    pub backdrop: Option<Rgba>,
     pub width: Len,
     pub height: Len,
     pub min_width: Len,
@@ -807,6 +809,7 @@ impl Style {
             clear: Clear::None,
             inset: [Len::Auto, Len::Auto, Len::Auto, Len::Auto],
             z_index: None,
+            backdrop: None,
             width: Len::Auto,
             height: Len::Auto,
             min_width: Len::Auto,

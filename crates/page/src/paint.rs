@@ -350,6 +350,9 @@ impl<'a> Painter<'a> {
         if real && (s.opacity <= 0.0 || s.transform.iter().any(|t| matches!(t, Transform::Scale(a, b) if *a == 0.0 || *b == 0.0)) || s.scale.0 == 0.0 || s.scale.1 == 0.0) {
             return;
         }
+        if let Some(c) = s.backdrop.filter(|_| real && matches!(f.piece, Piece::Box) && s.visibility == Visibility::Visible) {
+            self.easel.items.push(Item::Rect { at: [0.0, 0.0, 32_000.0, 32_000.0], color: c.0 });
+        }
         let (cut, gone) = self.cut(f, x, y);
         if gone {
             return;

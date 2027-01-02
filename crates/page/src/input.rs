@@ -366,6 +366,8 @@ impl Page {
         if b == 2 {
             self.with(|cx| fire(cx, n, "contextmenu", p, None, CANCELS));
         }
+        // A press elsewhere closes the popovers that close by themselves.
+        self.with(|cx| cx.hide_popovers(Some(n)));
         if good != Some(true) || b != 0 {
             return;
         }
@@ -487,6 +489,9 @@ impl Page {
                 self.with(|cx| forms::click(cx, n));
             }
             return false;
+        }
+        if key == "Escape" && self.with(|cx| cx.escape()) == Some(true) {
+            return true;
         }
         if key == "Tab" && !keys.ctrl && !keys.alt && !keys.logo {
             return self.tab(keys.shift);

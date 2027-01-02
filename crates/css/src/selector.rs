@@ -23,6 +23,7 @@ pub enum Pseudo {
     FirstLine,
     FirstLetter,
     Placeholder,
+    Backdrop,
     /// One that is known, or belongs to another browser, and that nothing here has.
     Other,
 }
@@ -74,6 +75,8 @@ pub enum Part {
     PlaceholderShown,
     Defined,
     Open,
+    Modal,
+    PopoverOpen,
     Heading(Vec<i32>),
     Lang(Vec<Rc<str>>),
     Dir(bool),
@@ -393,6 +396,8 @@ impl Reader {
                     "placeholder-shown" => plain(Part::PlaceholderShown),
                     "defined" => plain(Part::Defined),
                     "open" => plain(Part::Open),
+                    "modal" => plain(Part::Modal),
+                    "popover-open" => plain(Part::PopoverOpen),
                     "heading" => plain(Part::Heading(Vec::new())),
                     "hover" => plain(Part::Hover),
                     "active" => plain(Part::Active),
@@ -400,8 +405,8 @@ impl Reader {
                     "focus-within" => plain(Part::FocusWithin),
                     "indeterminate" => plain(Part::Indeterminate),
                     "visited" | "local-link" | "current" | "past" | "future" | "playing"
-                    | "paused" | "seeking" | "buffering" | "stalled" | "muted" | "volume-locked" | "fullscreen" | "modal" | "picture-in-picture"
-                    | "popover-open" | "autofill" | "-webkit-autofill" | "default" | "valid" | "invalid" | "in-range" | "out-of-range"
+                    | "paused" | "seeking" | "buffering" | "stalled" | "muted" | "volume-locked" | "fullscreen" | "picture-in-picture"
+                    | "autofill" | "-webkit-autofill" | "default" | "valid" | "invalid" | "in-range" | "out-of-range"
                     | "user-valid" | "user-invalid" | "blank" | "-webkit-full-screen" | "state" | "has-slotted" => plain(Part::Never),
                     "host" => plain(Part::Host(None, false)),
                     _ => None,
@@ -476,7 +481,8 @@ fn element(t: &[Token]) -> Option<Pseudo> {
             "first-line" => Pseudo::FirstLine,
             "first-letter" => Pseudo::FirstLetter,
             "placeholder" => Pseudo::Placeholder,
-            "selection" | "backdrop" | "cue" | "file-selector-button" | "target-text" | "spelling-error" | "grammar-error" | "details-content" | "checkmark"
+            "backdrop" => Pseudo::Backdrop,
+            "selection" | "cue" | "file-selector-button" | "target-text" | "spelling-error" | "grammar-error" | "details-content" | "checkmark"
             | "picker-icon" | "view-transition" | "scroll-marker" | "scroll-marker-group" | "column" | "search-text" => Pseudo::Other,
             other if other.starts_with("-webkit-") => Pseudo::Other,
             _ => return None,
@@ -726,6 +732,8 @@ impl<'a> Matcher<'a> {
             }
             Part::Defined => !html || !e.name.as_str().contains('-'),
             Part::Open => html && matches!(e.name, a::DETAILS | a::DIALOG) && e.attr(a::OPEN).is_some(),
+            Part::Modal => e.state.as_ref().is_some_and(|s| s.modal),
+            Part::PopoverOpen => e.state.as_ref().is_some_and(|s| s.popover),
             Part::Heading(levels) => {
                 html && level(e.name).is_some_and(|l| levels.is_empty() || levels.contains(&l))
             }

@@ -121,6 +121,7 @@ pub fn after_click(cx: &mut Cx, n: NodeId, event: ObjId) {
                     cx.fire(Target::Node(n), i::EVENT, "change", Mark { bubbles: true, ..Mark::default() }, &[]);
                 }
             }
+            "submit" | "image" | "reset" | "button" if cx.press_for(n) => {}
             "submit" | "image" => {
                 let form = form_of(&cx.doc(), n);
                 if let Some(f) = form {
@@ -343,6 +344,15 @@ pub fn submit(cx: &mut Cx, form: NodeId, button: Option<NodeId>, ask: bool) {
         if !cx.doc().is_connected(form) {
             return;
         }
+    }
+    let dialog = { let doc = cx.doc(); let d = doc.ancestors(form).find(|&n| doc.is(n, a::DIALOG)); d };
+    let way = button.and_then(|b| cx.attr(b, Atom::new("formmethod"))).or_else(|| cx.attr(form, Atom::new("method")));
+    if way.is_some_and(|w| w.eq_ignore_ascii_case("dialog")) {
+        if let Some(d) = dialog {
+            let said = button.and_then(|b| cx.attr(b, a::VALUE));
+            cx.close_dialog(d, said);
+        }
+        return;
     }
     let own = |cx: &Cx, of_form: &str, of_button: &str| button.and_then(|b| cx.attr(b, Atom::new(of_button))).or_else(|| cx.attr(form, Atom::new(of_form)));
     let action = own(cx, "action", "formaction").filter(|t| !t.is_empty());

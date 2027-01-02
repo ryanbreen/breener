@@ -197,7 +197,7 @@ impl Index {
             Part::Lang(_) | Part::Dir(_) => self.langs.push(hit),
             Part::Host(..) => self.host = true,
             Part::Link | Part::Checked | Part::Disabled | Part::Enabled | Part::Required | Part::Optional | Part::ReadOnly | Part::ReadWrite
-            | Part::PlaceholderShown | Part::Defined | Part::Open | Part::Indeterminate => self.states.push(hit),
+            | Part::PlaceholderShown | Part::Defined | Part::Open | Part::Modal | Part::PopoverOpen | Part::Indeterminate => self.states.push(hit),
             Part::Slotted(_) | Part::Space(_) | Part::Tag(..) | Part::Root | Part::Scope | Part::Heading(_) | Part::Never => {}
         }
     }
@@ -800,10 +800,17 @@ impl Rules {
                         if let Some(old) = styles.all[id.index()].as_ref().filter(|o| o.style.custom == style.custom) {
                             style.custom = old.style.custom.clone();
                         }
-                        let style = Rc::new(style);
+                        let mut style = Rc::new(style);
+                        // What lies between a dialog above everything and the page is a part of its own look.
+                        let state = e.state.as_ref().is_some_and(|s| s.modal || s.popover);
+                        if state {
+                            let list: Vec<_> = matched.iter().filter(|m| entry(m).selector().pseudo == Some(Pseudo::Backdrop)).map(|m| (m.0, entry(m))).collect();
+                            let own = rules.compute(&style, &list, &Block::new(), None, Some(styles.rem), ask.measure);
+                            Rc::make_mut(&mut style).backdrop = Some(own.bg_color.with(own.color)).filter(|c| c.alpha() > 0 && own.display != Display::None);
+                        }
                         let mut pseudos: Vec<(Pseudo, Rc<Style>)> = Vec::new();
                         if has_parts {
-                            for which in [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::FirstLine, Pseudo::FirstLetter, Pseudo::Placeholder] {
+                            for which in [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::FirstLine, Pseudo::FirstLetter, Pseudo::Placeholder, Pseudo::Backdrop] {
                                 let list: Vec<_> = matched.iter().filter(|m| entry(m).selector().pseudo == Some(which)).map(|m| (m.0, entry(m))).collect();
                                 if !list.is_empty() {
                                     let mut own = rules.compute(&style, &list, &Block::new(), None, Some(styles.rem), ask.measure);

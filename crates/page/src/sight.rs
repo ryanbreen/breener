@@ -234,7 +234,7 @@ impl Look {
                 self.sayers.push(n);
             }
             match e.name {
-                a::BASE if base.is_none() && e.is(a::BASE) => base = e.attr(a::HREF).and_then(|h| w.url().join(h)),
+                a::BASE if base.is_none() && e.is(a::BASE) => base = e.attr(a::HREF).and_then(|h| w.url_of(doc).join(h)),
                 a::TITLE if title.is_none() && e.is(a::TITLE) => title = Some(doc.text(n).split_whitespace().collect::<Vec<_>>().join(" ")),
                 a::STYLE if e.is(a::STYLE) || e.ns == breener_dom::Ns::Svg => list.push(Err(n)),
                 a::LINK if changed.contains_key(&n) => list.push(Err(n)),
@@ -697,7 +697,7 @@ impl Show for Sight {
     fn at(&self, x: f32, y: f32) -> Vec<NodeId> {
         let Some(look) = self.ready() else { return vec![] };
         let doc = self.w.doc.borrow();
-        hit::at(&look, &doc, x, y)
+        hit::at(&look, &doc, breener_script::top::modal(&doc, &self.w.tops.borrow()), x, y)
     }
     fn media(&self, query: &str) -> bool {
         let Ok(look) = self.look.try_borrow() else { return false };

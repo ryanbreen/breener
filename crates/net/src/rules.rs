@@ -307,7 +307,7 @@ mod tests {
     fn job(mode: &str, credentials: &str) -> Job {
         let how = How { method: "GET".into(), headers: vec![], body: None, mode: mode.into(), credentials: credentials.into(), redirect: "follow".into(), referrer: String::new(), policy: String::new() };
         let origin = Origin::of(&Url::parse("https://a.test/").unwrap());
-        Job { id: 1, page: 1, url: String::new(), site: "https://a.test".into(), origin, opens: false, reads: true, runs: false, how, mode: Mode::Usual, tab: 1, who: Who::Person, open: Default::default() }
+        Job { id: 1, page: 1, url: String::new(), site: "https://a.test".into(), from: None, origin, opens: false, reads: true, runs: false, how, mode: Mode::Usual, tab: 1, who: Who::Person, open: Default::default() }
     }
     fn says(all: &[(&str, &str)]) -> Vec<(String, String)> {
         all.iter().map(|h| (h.0.to_owned(), h.1.to_owned())).collect()

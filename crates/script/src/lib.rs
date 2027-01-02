@@ -25,7 +25,7 @@ pub mod show;
 mod worker;
 pub mod world;
 
-pub use api::style;
+pub use api::{style, top};
 pub use scripts::{Engine, Load, LoadKind, Loaded, Pause};
 pub use show::Show;
 pub use world::{Ask, World};

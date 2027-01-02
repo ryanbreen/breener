@@ -8,7 +8,8 @@ pub mod list;
 pub mod node;
 pub mod prelude;
 pub mod style;
+pub mod top;
 pub mod window;
 
 pub use crate::custom::html_constructor;
-pub use {document::*, element::*, event::*, html::*, list::*, node::*, style::*, window::*};
+pub use {document::*, element::*, event::*, html::*, list::*, node::*, style::*, top::*, window::*};

@@ -27,7 +27,7 @@ INSIDE = {
 }
 # Interfaces that are there. Those of elements all are.
 MORE = '''EventTarget Node Event CustomEvent UIEvent MouseEvent KeyboardEvent FocusEvent InputEvent WheelEvent CompositionEvent PointerEvent
-    TouchEvent MessageEvent ErrorEvent HashChangeEvent PopStateEvent PageTransitionEvent BeforeUnloadEvent SubmitEvent FormDataEvent ToggleEvent
+    TouchEvent MessageEvent ErrorEvent HashChangeEvent PopStateEvent PageTransitionEvent BeforeUnloadEvent SubmitEvent FormDataEvent ToggleEvent CommandEvent
     ProgressEvent AnimationEvent TransitionEvent PromiseRejectionEvent StorageEvent DragEvent ClipboardEvent CloseEvent
     SecurityPolicyViolationEvent Document XMLDocument DocumentFragment ShadowRoot DocumentType CharacterData Text CDATASection
     ProcessingInstruction Comment Element Attr NodeList HTMLCollection RadioNodeList HTMLFormControlsCollection HTMLOptionsCollection
