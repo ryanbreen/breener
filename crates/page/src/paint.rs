@@ -139,7 +139,7 @@ pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a m
     };
     let html = first(root, a::HTML);
     let look = html.as_ref().and_then(|h| if seen(h.id) { Some(h.id) } else { first(h, a::BODY).map(|b| b.id).filter(|b| seen(*b)) });
-    let plain = if dark && tree.boxes.get(1).is_some_and(|b| b.style.dark_scheme.0) { Rgba([28, 28, 30, 255]) } else { Rgba::WHITE };
+    let plain = if p.is_all_dark() { Rgba([28, 28, 30, 255]) } else { Rgba::WHITE };
     let mut canvas = plain;
     let whole = size(tree, root, 0.0, 0.0);
     if let Some(id) = look {

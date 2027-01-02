@@ -184,7 +184,7 @@ fn paint(p: &mut Painter, popup: &Popup, field: Rect, seen: Rect, stays: bool, d
     let layers = if stays { vec![Layer::Fixed] } else { Vec::new() };
     p.staying += u32::from(stays);
     p.inside(&layers, |p| {
-        let look = Tones::of(p.dark);
+        let look = Tones::of(p.is_all_dark());
         if !matches!(popup.what, What::Said { .. }) {
             p.items.push(Item::Press { at: [-1.0e6, -1.0e6, 2.0e6, 1.0e7], what: OUT, own: true, look: Look::Arrow });
         }

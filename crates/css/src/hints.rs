@@ -207,7 +207,10 @@ pub(crate) fn hints(doc: &Document, id: NodeId, e: &Element, page: &Page, resolv
                 // A field is as wide as so many letters, unless the page says something else.
                 let other = ["submit", "reset", "button", "checkbox", "radio", "range", "file", "hidden", "color"];
                 if !get(a::TYPE).is_some_and(|t| other.iter().any(|o| t.eq_ignore_ascii_case(o))) {
-                    let n = get(a::SIZE).and_then(whole).filter(|n| *n > 0).unwrap_or(20);
+                    let n = get(a::SIZE).and_then(whole).filter(|n| *n > 0);
+                    // A day and a time with their sign need more room than a word.
+                    let usual = if get(a::TYPE).is_some_and(|t| t.eq_ignore_ascii_case("datetime-local")) { 24 } else { 20 };
+                    let n = n.unwrap_or(usual);
                     put(Prop::FieldWidth, vec![Token::Dim(n.min(1000) as f32 * 0.56, "em".into())]);
                 }
                 return out;

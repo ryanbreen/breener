@@ -432,7 +432,7 @@ impl<'a> Builder<'a> {
             let parent = f.open.last().copied().unwrap_or(f.id);
             match self.replaced(n, e, s) {
                 Some(r) => {
-                    let own = self.add(Some(n), s.clone(), Kind::Replaced(r), parent);
+                    let own = self.add(Some(n), native(e, s).unwrap_or_else(|| s.clone()), Kind::Replaced(r), parent);
                     self.place(f, own);
                 }
                 None if s.display == Display::Ruby => self.ruby(f, n, c, parent),
@@ -1150,6 +1150,23 @@ impl<'a> Builder<'a> {
             _ => None,
         }
     }
+}
+
+/// The style of a box to tick or of a slider that has its own look. A page's line, ground, and room around it count for nothing
+/// there (CSS UI 4, 7.2), as pages mean their fields of text when they style all of `input`.
+fn native(e: &Element, s: &Rc<Style>) -> Option<Rc<Style>> {
+    let is_one = e.is(a::INPUT) && matches!(Control::of(e), Some(Control::Checkbox | Control::Radio | Control::Range));
+    (is_one && s.appearance == Appearance::Auto).then(|| {
+        let none = Style::default();
+        Rc::new(Style {
+            padding: none.padding.clone(),
+            border_width: [0.0; 4],
+            border_style: none.border_style,
+            bg_color: none.bg_color,
+            bg_image: none.bg_image.clone(),
+            ..(**s).clone()
+        })
+    })
 }
 
 /// Text of blanks alone, which is nothing between the parts of a table or of a flex box even where blanks count.

@@ -221,24 +221,28 @@ impl Page {
         }
         next.is_some()
     }
-    /// The field that the page wants to have the keyboard at first.
+    /// The field that gets the keyboard at first, because the page wants it to, if nobody did anything yet.
+    pub(crate) fn first_field(&self, doc: &Document) -> Option<NodeId> {
+        if self.hands.started || self.hands.fields.focus.is_some() || self.scroll > 0.0 || self.anchor.is_some() {
+            return None;
+        }
+        let (tree, _) = self.laid.as_ref()?;
+        let first = doc.all(doc.root()).find(|n| doc.el(*n).is_some_and(|e| e.attr(Atom::new("autofocus")).is_some()) && form::tab_index(doc, *n).is_some());
+        first.filter(|n| box_of(tree, *n).is_some())
+    }
     pub(crate) fn start_field(&mut self) {
         if self.hands.started || self.laid.is_none() {
             return;
         }
-        self.hands.started = matches!(self.body, Body::Done(_));
-        if self.hands.fields.focus.is_some() || self.scroll > 0.0 || self.anchor.is_some() {
-            return;
-        }
+        let is_last = matches!(self.body, Body::Done(_));
         self.with(|p, doc| {
-            let first = doc.all(doc.root()).find(|n| doc.el(*n).is_some_and(|e| e.attr(Atom::new("autofocus")).is_some()) && form::tab_index(doc, *n).is_some());
-            let is_there = first.and_then(|n| p.laid.as_ref().map(|(t, _)| box_of(t, n).is_some())) == Some(true);
-            if is_there {
+            if let Some(n) = p.first_field(doc) {
                 p.hands.started = true;
-                p.focus(doc, first, false);
+                p.focus(doc, Some(n), false);
                 p.hands.follow = true;
             }
         });
+        self.hands.started |= is_last;
     }
 
     // ---- What a click or a key came to ----

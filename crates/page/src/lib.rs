@@ -106,6 +106,8 @@ pub struct Page {
     last: u32,
     sheets: HashMap<Rc<str>, Loaded<Rc<Sheet>>>,
     inline: HashMap<NodeId, (usize, Rc<Sheet>)>,
+    /// The schemes of color that the page says in its head, and the sheet that is made of that.
+    scheme: Option<(String, Rc<Sheet>)>,
     own_fonts: HashMap<Rc<str>, Loaded<()>>,
     faces: Vec<FontFace>,
     /// The sheets as they were asked last, and for what.
@@ -151,6 +153,7 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
         last: 0,
         sheets: HashMap::new(),
         inline: HashMap::new(),
+        scheme: None,
         own_fonts: HashMap::new(),
         faces: Vec::new(),
         cascade: None,
@@ -587,6 +590,7 @@ impl Page {
         let mut list: Vec<Result<Rc<str>, NodeId>> = Vec::new();
         let mut title = None;
         let mut policy = None;
+        let mut scheme = None;
         let mut has_base = false;
         for n in doc.all(doc.root()) {
             let Kind::Element(e) = doc.kind(n) else { continue };
@@ -599,6 +603,10 @@ impl Page {
                 }
                 a::TITLE if title.is_none() && e.is(a::TITLE) => title = Some(doc.text(n).split_whitespace().collect::<Vec<_>>().join(" ")),
                 a::META if e.is(a::META) && e.attr(a::NAME).is_some_and(|n| n.trim().eq_ignore_ascii_case("referrer")) => policy = e.attr(breener_dom::Atom::new("content")).map(str::to_string).or(policy),
+                a::META if scheme.is_none() && e.is(a::META) && e.attr(a::NAME).is_some_and(|n| n.trim().eq_ignore_ascii_case("color-scheme")) => {
+                    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == ' ';
+                    scheme = e.attr(breener_dom::Atom::new("content")).filter(|c| !c.trim().is_empty() && c.chars().all(is_word)).map(str::to_owned);
+                }
                 a::STYLE if e.is(a::STYLE) || e.ns == breener_dom::Ns::Svg => list.push(Err(n)),
                 a::LINK if e.is(a::LINK) => {
                     let rel = e.attr(a::REL).unwrap_or("").to_ascii_lowercase();
@@ -631,6 +639,14 @@ impl Page {
             self.say(FromPage::Policy { text: p });
         }
         let mut out = Vec::new();
+        // It counts less than anything that the page's own sheets say.
+        if let Some(s) = scheme {
+            if self.scheme.as_ref().is_none_or(|k| k.0 != s) {
+                let sheet = breener_css::parse(&format!("html{{color-scheme:{s}}}"), &|u: &str| u.to_owned());
+                self.scheme = Some((s, Rc::new(sheet)));
+            }
+            out.extend(self.scheme.as_ref().map(|s| Rc::new(SheetTree { sheet: s.1.clone(), imports: Vec::new() })));
+        }
         for l in list {
             match l {
                 Ok(url) => out.extend(self.sheet(&url, 0)),
@@ -818,7 +834,7 @@ impl Page {
             Some(i) => FromPage::Picture { id, w: i.w, h: i.h, opaque: i.opaque, pixels: Bytes(i.pixels.into_flattened()) },
             None => FromPage::Forget { id },
         }));
-        let done = complete && self.requests.is_empty() && self.pictures.wanted.borrow().is_empty();
+        let done = complete && self.requests.is_empty() && self.pictures.wanted.borrow().is_empty() && self.first_field(doc).is_none();
         let scene = Scene { w: w.max(self.view.w), h: h.max(self.view.h), canvas, items, links, apart, done, boxes, nodes: doc.count() as u32 };
         self.say(FromPage::Scene { scene });
         self.say(FromPage::Times { parts: [0, times[0], times[1], took] });

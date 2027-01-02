@@ -348,7 +348,7 @@ impl<'a> Layout<'a> {
         let ratio = match s.aspect_ratio {
             Some((own, true)) => n.ratio().or(Some(own)),
             Some((own, false)) => Some(own),
-            None => n.ratio().filter(|_| !matches!(r.what, What::Frame { keeps: false })),
+            None => n.ratio().filter(|_| !matches!(r.what, What::Frame { keeps: false } | What::Control)),
         };
         let inner = |len: Option<f32>, around: f32| len.map(|l| if s.box_sizing == BoxSizing::Border { (l - around).max(0.0) } else { l });
         let w = match space.fixed.0 {

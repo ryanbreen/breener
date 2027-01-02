@@ -139,6 +139,10 @@ fn accent(s: &Style) -> Rgba {
 }
 
 impl Painter<'_> {
+    /// Whether the page as a whole is dark.
+    pub(crate) fn is_all_dark(&self) -> bool {
+        self.tree.boxes.get(1).is_some_and(|b| self.is_dark(&b.style))
+    }
     fn is_dark(&self, s: &Style) -> bool {
         s.dark_scheme.1 || s.dark_scheme.0 && self.dark
     }
