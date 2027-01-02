@@ -172,7 +172,8 @@ all have 3,000. The ones that go first are expired, then those of the site with 
 `breener-store` has one way for all of it. A file is a list of changes, each with its length and a sum, and a value in memory is what they come to.
 Something new is added at the end, and when the file has grown to three times its size, it is written anew beside itself and takes its own place in
 one step. A crash at any moment leaves all changes up to some point. When the disk is full, the value in memory goes on and the next change
-tries to write all of it. Only the owner can read the files and their folder. A second window finds the files taken, and keeps its own in memory.
+tries to write all of it. Only the owner can read the files and their folder. A second Breener reads
+them and keeps what is new in memory, as only the first one writes.
 
 | File | Whose | Its limit |
 | --- | --- | --- |

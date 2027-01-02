@@ -28,13 +28,16 @@ passes when its picture is the same as that of its reference, pixel by pixel, or
 
 | Part | Pass | Fail | Not run |
 | --- | --- | --- | --- |
-| CSS 2 (`css/CSS2`) | 5,482 | 406 | 425 |
+| CSS 2 (`css/CSS2`) | 5,484 | 404 | 425 |
 | Cascade (`css/css-cascade`) | 26 | 8 | 18 |
-| Flexible boxes (`css/css-flexbox`) | 786 | 172 | 76 |
+| Flexible boxes (`css/css-flexbox`) | 787 | 171 | 76 |
 | Grid (`css/css-grid`) | 783 | 949 | 160 |
 | Tables (`css/css-tables`) | 113 | 40 | 48 |
-| Text (`css/css-text`) | 1,089 | 381 | 116 |
+| Text (`css/css-text`) | 1,088 | 382 | 116 |
 | Selectors (`css/selectors`) | 106 | 12 | 113 |
+| How HTML looks (`html/rendering`) | 218 | 71 | 78 |
+| Forms (`html/semantics/forms`) | 27 | 26 | 107 |
+| Going and coming (`html/browsers`) | 1 | 0 | 3 |
 
 Those that were not run need scripts, or else paper, somebody's hands, or settings of a browser. What most of the failures have in common:
 
@@ -43,7 +46,39 @@ Those that were not run need scripts, or else paper, somebody's hands, or settin
   This is most of the rest in CSS 2, and many of the tests of text.
 - **Text:** automatic hyphenation, `text-autospace`, `word-space-transform`, `hanging-punctuation`, ligatures, and the scripts of South and Southeast Asia.
 - **Lines from top to bottom** (`writing-mode`), in all parts.
+- **Forms and their looks:** lists whose button and options a page draws by itself (`appearance: base-select`), sliders from top to bottom, and buttons that are
+  flexible boxes or grids inside.
 - **Smaller ones:** `::first-line`, `background-attachment: fixed`, margins beside `clear`, `visibility: collapse` in flexible boxes, and the last baseline.
+
+## Cookies, forms, and logins
+
+Most of web-platform-tests for cookies and forms are scripts, and Breener runs none yet. But many of them are tables: what goes in, and what has to come out.
+`scripts/cases.py` reads 1,252 such cases from the tables of `cookies` (attributes, names, values, sizes, order, encoding, paths, and prefixes) and of
+`html/semantics/forms` (every check of a field), and `breener-suite cases` gives them to the same code that a page uses. 1,251 come out right. The
+other one has a step of 3e-15 for the value 17, which a number of 64 bits cannot hold.
+
+`scripts/chance.py` has a second, small description of cookies and of sending forms, written from the standards apart from the code. It makes cases by chance, and both have to
+agree: 80,000 series of cookies and 80,000 forms, all of them the same.
+
+What a person does was tried against a server with five sites of its own, by a window without a screen, a pointer, and keys, and what counts is the bytes that the server got:
+
+| Part | Cases |
+| --- | --- |
+| Filling in and sending: every control, by hand and by keys, Tab and Return, three kinds of body, other character sets, files, and what stops a form | 68 |
+| Cookies between sites: domains, paths, `SameSite`, redirects, pictures of others, prefixes, limits, and the end of a session | 48 |
+| Logins: Basic and Digest, asking again, a form with redirects through three sites, keeping and filling a password, and who does not get it | 23 |
+| Downloads and going on with one, the next start, private tabs, clearing, and a form that leaves HTTPS | 10 |
+| What was written is there again after going back, and another site does not get it | 3 |
+
+All of them pass.
+
+**A crash at each write.** A store is cut off after each byte that it writes, over several series of changes with the file written anew between them, and opened again. It always has the
+changes up to some point, never half of one, and goes on from there. The same with a disk that is full.
+
+## Pages and processes that mean harm
+
+`breener-suite hostile` has 21 pages, servers, and processes of pages that want to end the window, to hold it, or to get where they may not, and all are
+held off. `hostile-messages` makes what a page's process could say by chance, the messages for forms, passwords, and files among them.
 
 ## Pages that nobody would write
 
