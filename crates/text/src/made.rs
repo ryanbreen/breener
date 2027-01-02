@@ -33,6 +33,21 @@ impl Letters {
     pub fn iter(&self) -> impl Iterator<Item = char> + '_ {
         self.0.iter().flat_map(|(at, some)| (0..64).filter(move |n| some >> n & 1 == 1).filter_map(move |n| char::from_u32(at * 64 + n)))
     }
+    /// The letters of a text with those around them: whoever needs one sign of a formula needs others soon.
+    pub fn around(text: &str) -> Self {
+        let mut own = Self::default();
+        for c in text.chars().map(u32::from) {
+            let all = match c {
+                0x2000..=0x2bff => 0x2000..=0x2bff,
+                0x1d400..=0x1d7ff => 0x1d400..=0x1d7ff,
+                _ => c & !255..=c | 255,
+            };
+            if !own.has(c) {
+                all.filter_map(char::from_u32).for_each(|c| own.add(c));
+            }
+        }
+        own
+    }
     /// The letters of most of Europe with the signs that go with them. Whoever needs one needs others soon.
     pub fn usual() -> Self {
         (0x20..0x180).chain(0x300..0x400).chain(0x2010..0x2040).filter_map(char::from_u32).collect()

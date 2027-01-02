@@ -316,7 +316,7 @@ impl Fonts {
         let (known, font) = all.entry(number).or_default();
         if font.is_none() || text.chars().any(|c| !known.has(c as u32)) {
             known.join(&Letters::usual());
-            known.join(&text.chars().collect());
+            known.join(&Letters::around(text));
             *font = (self.load)(number.into(), Ask::Letters(&known.iter().collect::<String>())).and_then(|b| Font::parse(&b).ok()).map(Rc::new);
         }
         font.clone()
@@ -452,6 +452,9 @@ impl Fonts {
         }
         let inside = |r: &[(u32, u32)]| r.is_empty() || r.iter().any(|r| r.0 <= c as u32 && c as u32 <= r.1);
         let own = chain.faces.iter().find(|(f, r)| inside(r) && self.has(*f, c, spec.size)).map(|f| f.0);
+        // A sign of a font of pictures is nowhere else, and the page has it before that font came. Looking for it would read
+        // all fonts there are. Only the last one of these, the sign of the maker, is in the fonts of the system.
+        let own = own.or_else(|| chain.faces.first().filter(|_| ('\u{e000}'..'\u{f8ff}').contains(&c)).map(|f| f.0));
         let found = own.or_else(|| {
             // The first font that is there decides what the others are like.
             let like = spec.families.iter().find_map(|f| match f {

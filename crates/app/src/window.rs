@@ -161,6 +161,8 @@ pub struct Window {
     waits: Option<u64>,
     /// The tab and the page whose text was drawn last, and whether that was all of it.
     filled: (u64, u64, bool),
+    /// Whether a timer is on its way that moves the sign of a page that is being read.
+    progress: bool,
     /// Another program uses this window, and the size that it wants a page to have.
     pub remote: Option<Remote>,
     pub fixed: Option<(u32, u32)>,
@@ -272,6 +274,7 @@ impl Window {
             ticks: None,
             waits: None,
             filled: (0, 0, false),
+            progress: false,
             remote: None,
             fixed: None,
         })
@@ -397,7 +400,8 @@ impl Window {
             ui.set_title(title.clone());
             self.title = title;
         }
-        if loading {
+        if loading && !self.progress {
+            self.progress = true;
             ui.timer(PROGRESS, 100, 0);
         }
         self.address.set_focused(self.focus == Focus::Address && self.focused);
@@ -1334,7 +1338,10 @@ impl Window {
             }
             UiEvent::Timer { id: TOOLTIP, .. } => self.tooltip.tick(ui.now_ms()),
             UiEvent::Timer { id: TOAST, .. } => self.toast.take().is_some(),
-            UiEvent::Timer { id: PROGRESS, .. } => self.b.tab().is_some_and(|t| t.loading),
+            UiEvent::Timer { id: PROGRESS, .. } => {
+                self.progress = false;
+                self.b.tab().is_some_and(|t| t.loading)
+            }
             UiEvent::Timer { id: remote::REST, .. } => {
                 self.rested(ui);
                 false
@@ -1448,7 +1455,7 @@ impl App for Window {
         if changed {
             let wait = match event {
                 UiEvent::Layout | UiEvent::Timer { id: TICK, .. } => None,
-                _ => self.wait(matches!(event, UiEvent::Poll)),
+                _ => self.wait(matches!(event, UiEvent::Poll | UiEvent::Timer { id: PROGRESS, .. })),
             };
             if let Some(long) = wait {
                 (self.waits, changed) = (Some(self.waits.map_or(long, |w| w.min(long))), false);
