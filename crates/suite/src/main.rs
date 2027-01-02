@@ -2,6 +2,7 @@
 //! where they come from and how many pass.
 
 mod damage;
+mod hostile;
 mod html;
 mod reftest;
 
@@ -18,10 +19,19 @@ breener-suite page NUMBER                 the text of one of them
 breener-suite least NUMBER                that page cut down to what it takes to fail
 breener-suite show FILE                   one page from a file
 breener-suite damage FOLDER COUNT         each file of a folder, damaged so many times
-breener-suite deep [KIND]                 a hundred thousand tags in each other";
+breener-suite deep [KIND]                 a hundred thousand tags in each other
+breener-suite hostile [NAME...]           pages, servers, and processes of pages that want to end or hold the window
+breener-suite hostile-pages COUNT [FIRST]     pages made by chance with extreme sizes, in a window without a screen
+breener-suite hostile-messages COUNT [FIRST]  what the process of a page could say, made by chance";
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // The window that these tests open starts its other processes as this program.
+    match arguments.first().map(String::as_str) {
+        Some("--page") => return hostile::be_page(),
+        Some("--net") => return breener_net::serve(std::io::stdin(), std::io::stdout(), breener_net::Places::default()),
+        _ => {}
+    }
     let show = arguments.iter().any(|a| a == "--show");
     let words: Vec<&str> = arguments.iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
     match words[..] {
@@ -34,6 +44,11 @@ fn main() {
         ["least", n] => damage::least(number(n)),
         ["show", file] => damage::one(file),
         ["damage", folder, count] => end(damage::files(Path::new(folder), number(count))),
+        ["hostile", ref names @ ..] => end(hostile::known(names)),
+        ["hostile-pages", count, ref first @ ..] => end(hostile::many("pages", first.first().map_or(0, |n| number(n)), number(count))),
+        ["hostile-messages", count, ref first @ ..] => end(hostile::many("messages", first.first().map_or(0, |n| number(n)), number(count))),
+        ["hostile-one", name] => hostile::one(name),
+        ["hostile-some", kind, first, to] => hostile::some(kind, number(first), number(to)),
         ["deep", ref kind @ ..] => end(damage::deep(kind.first().copied())),
         _ => {
             eprintln!("{HELP}");

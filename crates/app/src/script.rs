@@ -47,8 +47,9 @@ fn named(name: &str) -> Option<Key> {
     })
 }
 
-struct Play {
-    window: Window,
+/// A window without a screen, and hands for it.
+pub struct Play {
+    pub window: Window,
     ui: Ui,
     surface: Surface,
     size: (u32, u32),
@@ -56,6 +57,33 @@ struct Play {
     held: bool,
 }
 impl Play {
+    /// With so many pixels of the screen in one of the window, or as many as this screen has.
+    pub fn new(options: Options, addresses: &[String], scale: Option<u32>) -> Result<Self, Failed> {
+        let make = |w: u32, h: u32| Surface::new(w as usize, h as usize, Format::BGRX).map_err(|e| format!("{e:?}"));
+        // The screen says how many pixels of it make one of the window.
+        let scale = match scale {
+            Some(s) => s,
+            None => make(1, 1)?.ui_scale(),
+        };
+        let size = (SIZE.0 as u32 * scale, SIZE.1 as u32 * scale);
+        let surface = make(size.0, size.1)?;
+        let mut play = Self { window: Window::new(options, addresses)?, ui: Ui::new(size, scale, 0), surface, size, time: 1000, held: false };
+        play.send(&UiEvent::Layout);
+        Ok(play)
+    }
+    /// The news of the pages, and the next frame of whatever moves.
+    pub fn poll(&mut self) {
+        self.time += 8;
+        self.send(&UiEvent::Poll);
+        self.send(&UiEvent::Frame { elapsed_ms: 8 });
+    }
+    /// Draw the window, and wait until the device is done with it.
+    pub fn draw(&mut self) -> Result<(), Failed> {
+        let Self { window, surface, .. } = self;
+        surface.batch(|fb| window.draw(fb, Theme::active()));
+        surface.wait().map_err(|e| format!("a frame: {e}"))?;
+        Ok(())
+    }
     fn send(&mut self, e: &UiEvent<'_>) {
         self.window.event(e, &mut self.ui);
     }
@@ -65,17 +93,19 @@ impl Play {
         self.held = down;
         self.send(&UiEvent::Pointer(i));
     }
-    /// Frames for this long, with the news of the pages between them.
+    /// Frames for this long, with the news of the pages between them. They are drawn, as what a frame asks for and does not
+    /// get yet is there in a later one.
     fn run(&mut self, most: u64, mut until: impl FnMut(&Window) -> bool) {
         let start = Instant::now();
         // The timers that bring something: open tabs are written down, and folders are read.
         self.send(&UiEvent::Timer { id: 5, missed: 0 });
         while start.elapsed() < Duration::from_millis(most) && !until(&self.window) {
             std::thread::sleep(Duration::from_millis(8));
-            self.time += 8;
-            self.send(&UiEvent::Poll);
             self.send(&UiEvent::Timer { id: 6, missed: 0 });
-            self.send(&UiEvent::Frame { elapsed_ms: 8 });
+            self.poll();
+            if let Err(e) = self.draw() {
+                eprintln!("breener: {e}");
+            }
         }
     }
     fn write(&mut self, path: &str) -> Result<(), Failed> {
@@ -97,7 +127,7 @@ impl Play {
         std::fs::write(path, libimg_encode::encode(&image).map_err(|e| format!("{e:?}"))?)?;
         Ok(())
     }
-    fn line(&mut self, line: &str) -> Result<(), Failed> {
+    pub fn line(&mut self, line: &str) -> Result<(), Failed> {
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         let numbers: Vec<i32> = rest.split(' ').filter_map(|n| n.parse().ok()).collect();
         match (word, &numbers[..]) {
@@ -178,16 +208,9 @@ impl Play {
 
 pub fn run(path: &str, options: Options, addresses: &[String]) -> Result<(), Failed> {
     let script = std::fs::read_to_string(path)?;
-    let make = |w: u32, h: u32| Surface::new(w as usize, h as usize, Format::BGRX).map_err(|e| format!("{e:?}"));
-    // The screen says how many pixels of it make one of the window.
-    let scale = make(1, 1)?.ui_scale();
-    let size = (SIZE.0 as u32 * scale, SIZE.1 as u32 * scale);
-    let surface = make(size.0, size.1)?;
     libbui::clipboard::connect(&BOARD);
-    let mut window = Window::new(options, addresses)?;
-    window.keep_passwords(Box::new(crate::vault::InMemory::default()));
-    let mut play = Play { window, ui: Ui::new(size, scale, 0), surface, size, time: 1000, held: false };
-    play.send(&UiEvent::Layout);
+    let mut play = Play::new(options, addresses, None)?;
+    play.window.keep_passwords(Box::new(crate::vault::InMemory::default()));
     for line in script.lines() {
         play.line(line.trim())?;
     }

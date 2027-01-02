@@ -130,6 +130,7 @@ dependencies = [
  "breener-css",
  "breener-dom",
  "breener-html",
+ "breener-net",
  "breener-page",
  "breener-picture",
  "breener-url",

@@ -1,7 +1,7 @@
 //! The pictures and the shapes of a page, and which of them are on the graphics device. What takes long to make is made
 //! by a thread of the page's own, which the window waits for only a moment and can leave behind.
 
-use crate::account::{Account, Hold};
+use crate::account::{Account, Gate, Hold};
 use breener_page::scene::Color;
 use breener_picture::paint::{Canvas, Ink, Path, Rule};
 use breener_picture::{Image, Rgba};
@@ -10,7 +10,7 @@ use libimg::Decoded;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 /// How many things of a page may be on the graphics device at once, and how many bytes of them. Breenix gives a program
@@ -20,6 +20,8 @@ const BYTES: usize = if cfg!(target_os = "breenix") { 80 << 20 } else { 240 << 2
 /// How many shapes a page may have that are ready to be drawn, and their bytes.
 const SHAPES: usize = 2000;
 const SHAPE_BYTES: usize = 160 << 20;
+/// A shape of fewer steps than this is made in far less than a millisecond.
+const SMALL: usize = 1 << 17;
 /// How many shapes may wait to be made.
 const WAITING: usize = 64;
 
@@ -34,6 +36,16 @@ pub enum Tile {
 }
 pub const SIDE: i32 = 128;
 impl Tile {
+    /// About how much there is to do for it.
+    fn steps(&self) -> usize {
+        let (w, h) = self.size();
+        let each = match self {
+            Self::Flat(_) => 1,
+            Self::Round { blur, .. } => 2 + 4 * (*blur).max(0) as usize,
+            Self::Shape(points, ..) => 2 + points.len() / 8,
+        };
+        w.saturating_mul(h).saturating_mul(each)
+    }
     fn size(&self) -> (usize, usize) {
         let (w, h) = match self {
             Self::Flat(_) => (SIDE, SIDE),
@@ -328,14 +340,14 @@ impl Shelf {
     pub fn shape(&mut self, tile: Tile, until: Instant, may: &mut dyn FnMut(usize) -> bool) -> Option<&Texture> {
         let id = match self.shapes.get(&tile) {
             Some(id) => *id,
-            None => self.ask(tile)?,
+            None => self.ask(tile, until)?,
         };
         if self.things.get(&id)?.image.is_none() {
             self.collect(Some(until), id);
         }
         self.ready(id, may)
     }
-    fn ask(&mut self, tile: Tile) -> Option<u64> {
+    fn ask(&mut self, tile: Tile, until: Instant) -> Option<u64> {
         let (w, h) = tile.size();
         let bytes = w * h * 4;
         if w == 0 || h == 0 || self.worker.as_ref().is_some_and(|w| w.waiting >= WAITING) {
@@ -363,7 +375,8 @@ impl Shelf {
         self.last += 1;
         let id = SHAPE + self.last;
         let mut image = None;
-        if self.at_once {
+        // A small one is made here in less time than it takes to wake somebody else, as long as there is time.
+        if self.at_once || tile.steps() <= SMALL && Instant::now() < until {
             image = tile.make(&AtomicBool::new(false)).and_then(|i| pack(i.w, i.h, i.pixels.into_flattened()));
         } else {
             let w = self.worker.get_or_insert_with(|| worker(self.wake.clone()));
@@ -396,16 +409,21 @@ impl Shelf {
     }
 }
 
+/// How many shapes are made at once for all pages. The largest takes some 200 MB while it is made, and the thread of a
+/// page that is closed goes on for a moment.
+static MAKING: LazyLock<Gate> = LazyLock::new(|| Gate::new(2));
+
 fn worker(wake: Option<Wake>) -> Worker {
     let ((jobs, get), (give, done)) = (channel::<(u64, Tile)>(), channel());
     let (gone, late) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (own_gone, own_late) = (gone.clone(), late.clone());
     std::thread::spawn(move || {
         for (id, tile) in get {
+            let _turn = MAKING.enter(1);
             if own_gone.load(Ordering::Relaxed) {
                 return;
             }
-            let image = tile.make(&own_gone).and_then(|i| pack(i.w, i.h, i.pixels.into_flattened()));
+            let image = tile.make(&own_gone).filter(|_| !own_gone.load(Ordering::Relaxed)).and_then(|i| pack(i.w, i.h, i.pixels.into_flattened()));
             if give.send((id, image)).is_err() {
                 return;
             }
