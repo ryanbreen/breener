@@ -43,6 +43,7 @@ pub mod catalog {
             ("symbol", ["Symbol.ttf", "", "", ""]),
             ("arial unicode ms", ["Arial Unicode.ttf", "", "", ""]),
             ("apple symbols", ["Apple Symbols.ttf", "", "", ""]),
+            ("zapf dingbats", ["ZapfDingbats.ttf", "", "", ""]),
             ("sf hebrew", ["SFHebrew.ttf", "", "", ""]),
             ("applegothic", ["AppleGothic.ttf", "", "", ""]),
             ("sf armenian", ["SFArmenian.ttf", "", "", ""]),
@@ -67,7 +68,7 @@ pub mod catalog {
         pub const MATH: &str = "stix two text";
         pub const PICTURES: &str = "/System/Library/Fonts/Apple Color Emoji.ttc";
         pub const FALLBACK: &[&str] = &[
-            "arial", "arial unicode ms", "apple symbols", "stix two text", "sf hebrew", "applegothic", "sf armenian", "sf georgian", "noto sans syriac",
+            "arial", "arial unicode ms", "apple symbols", "zapf dingbats", "stix two text", "sf hebrew", "applegothic", "sf armenian", "sf georgian", "noto sans syriac",
             "noto sans thaana", "noto sans mongolian", "noto sans gothic", "noto sans coptic", "noto sans egyptian hieroglyphs", "noto sans cuneiform",
             "khmer sangam mn", "lao sangam mn", "kokonor", "gurmukhi mt", "kefa",
         ];
@@ -83,19 +84,21 @@ pub mod catalog {
         pub const FAMILIES: &[Entry] = &[
             ("noto serif", ["NotoSerif-Regular.ttf", "NotoSerif-Bold.ttf", "NotoSerif-Italic.ttf", "NotoSerif-BoldItalic.ttf"]),
             ("noto sans", ["NotoSans-Regular.ttf", "NotoSans-Bold.ttf", "NotoSans-Italic.ttf", "NotoSans-BoldItalic.ttf"]),
-            ("dejavu sans mono", ["DejaVuSansMono.ttf", "DejaVuSansMono-Bold.ttf", "", ""]),
-            ("dejavu sans", ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "", ""]),
+            ("dejavu sans mono", ["DejaVuSansMono.ttf", "DejaVuSansMono-Bold.ttf", "DejaVuSansMono-Oblique.ttf", "DejaVuSansMono-BoldOblique.ttf"]),
+            ("dejavu sans", ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf"]),
             ("roboto", ["Roboto-Regular.ttf", "Roboto-Bold.ttf", "Roboto-Italic.ttf", ""]),
             ("merriweather", ["Merriweather-Regular.ttf", "", "", ""]),
             ("hack", ["Hack-Regular.ttf", "", "", ""]),
+            ("noto sans cjk", ["NotoSansCJK-Regular.ttf", "", "", ""]),
+            ("noto sans math", ["NotoSansMath-Regular.ttf", "", "", ""]),
         ];
         pub const SERIF: &str = "noto serif";
         pub const SANS: &str = "noto sans";
         pub const MONO: &str = "dejavu sans mono";
         pub const CURSIVE: &str = "noto serif";
-        pub const MATH: &str = "dejavu sans";
+        pub const MATH: &str = "noto sans math";
         pub const PICTURES: &str = "";
-        pub const FALLBACK: &[&str] = &["noto sans", "dejavu sans", "noto serif", "dejavu sans mono", "roboto", "hack"];
+        pub const FALLBACK: &[&str] = &["noto sans", "dejavu sans", "noto serif", "noto sans cjk", "noto sans math", "dejavu sans mono", "roboto", "hack"];
         pub const SAME: &[(&str, &str)] = &[
             ("arial", "noto sans"), ("helvetica", "noto sans"), ("helvetica neue", "noto sans"), ("verdana", "dejavu sans"), ("times", "noto serif"),
             ("times new roman", "noto serif"), ("georgia", "merriweather"), ("courier", "dejavu sans mono"), ("courier new", "dejavu sans mono"),

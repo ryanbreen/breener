@@ -69,6 +69,11 @@ pub fn run(job: &Job, options: Options) -> Result<(), Failed> {
     let mut b = Browser::new(options, (w as f32, h as f32), job.scale, job.dark)?;
     b.open(Some(url), true);
     settle(&mut b, true, Duration::from_secs(60), Duration::from_millis(30));
+    // A page that its scripts make can have nothing to read yet when all of it is there.
+    let start = Instant::now();
+    while b.tab().is_some_and(|t| t.times.first.is_none() && !t.gone) && start.elapsed() < Duration::from_secs(3) {
+        settle(&mut b, true, Duration::from_millis(100), Duration::from_millis(50));
+    }
     let mut surface = Surface::new(device(w), device(h), Format::BGRX).map_err(|e| format!("{e:?}"))?;
     let mut tools = Tools::default();
     if let Some(y) = job.scroll {
