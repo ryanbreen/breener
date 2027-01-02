@@ -5,8 +5,10 @@
 //! text that is directly in it, where a line can have several. An element without a box has its name alone. What is
 //! inside of a drawing, of a list to choose from, or of the head is left out.
 
+use crate::after::{around, matrix};
 use breener_dom::{a, Document, NodeId, Ns};
 use breener_layout::{BoxId, Frag, Piece, Tree};
+use breener_picture::svg::{both, Matrix, SAME};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -48,9 +50,11 @@ fn owner(tree: &Tree, mut id: BoxId) -> Option<NodeId> {
     }
 }
 
-fn gather(tree: &Tree, f: &Frag, x: f32, y: f32, all: &mut HashMap<NodeId, Found>) {
+fn gather(tree: &Tree, f: &Frag, x: f32, y: f32, turned: &Matrix, all: &mut HashMap<NodeId, Found>) {
     let (x, y) = crate::paint::corner(tree, f, x, y);
-    let own = [x, y, f.w, f.h];
+    let more = if matches!(f.piece, Piece::Box) { matrix(&tree[f.id].style, (x, y), (f.w, f.h)) } else { None };
+    let turned = &more.map_or(*turned, |m| both(*turned, m));
+    let own = if *turned == SAME { [x, y, f.w, f.h] } else { around(turned, &[x, y, f.w, f.h]) };
     match f.piece {
         Piece::Box | Piece::Shape { .. } => {
             if let Some(n) = tree[f.id].node {
@@ -58,21 +62,20 @@ fn gather(tree: &Tree, f: &Frag, x: f32, y: f32, all: &mut HashMap<NodeId, Found
             }
         }
         Piece::Text(ref t) => {
-            if let Some(n) = owner(tree, f.id).filter(|_| f.w > 0.0 && !t.sign) {
+            if let Some(n) = owner(tree, f.id).filter(|_| f.w > 0.0 && !t.sign && !t.shown.trim().is_empty()) {
                 all.entry(n).or_default().lines.push(own);
             }
         }
         Piece::Line => {}
     }
     for c in &f.children {
-        gather(tree, c, x, y, all);
+        gather(tree, c, x, y, turned, all);
     }
 }
 
-
 pub fn list(doc: &Document, tree: &Tree, root: &Frag) -> String {
     let mut all = HashMap::new();
-    gather(tree, root, 0.0, 0.0, &mut all);
+    gather(tree, root, 0.0, 0.0, &SAME, &mut all);
     let mut out = String::new();
     let Some(html) = doc.html() else { return out };
     let put = |out: &mut String, r: &Rect| {

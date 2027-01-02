@@ -61,6 +61,10 @@ pub struct FontFace {
     pub weight: (u16, u16),
     pub italic: bool,
     pub ranges: Vec<(u32, u32)>,
+    /// How much larger all of it is drawn.
+    pub adjust: f32,
+    /// How far its lines go up and down and how far they are apart, as parts of its size, in place of what the font says.
+    pub lines: [Option<f32>; 3],
     pub media: Option<usize>,
 }
 #[derive(Debug, Default)]
@@ -423,7 +427,7 @@ impl Builder<'_> {
     }
 
     fn font(&mut self, t: &[Token], place: &Place) {
-        let mut out = FontFace { family: "".into(), urls: Vec::new(), weight: (400, 400), italic: false, ranges: Vec::new(), media: place.media };
+        let mut out = FontFace { family: "".into(), urls: Vec::new(), weight: (400, 400), italic: false, ranges: Vec::new(), adjust: 1.0, lines: [None; 3], media: place.media };
         let c = Context::default();
         let mut list: Vec<Item> = Vec::new();
         items(t, &mut |item| list.push(item));
@@ -470,6 +474,18 @@ impl Builder<'_> {
                 }
                 "font-style" => out.italic = value.first().is_some_and(|t| t.is_ident("italic") || t.is_ident("oblique")),
                 "unicode-range" => out.ranges = ranges(value),
+                "size-adjust" | "ascent-override" | "descent-override" | "line-gap-override" => {
+                    let part = match value {
+                        [Token::Percent(p)] if *p >= 0.0 => Some(p / 100.0),
+                        _ => None,
+                    };
+                    match name.as_ref() {
+                        "ascent-override" => out.lines[0] = part,
+                        "descent-override" => out.lines[1] = part,
+                        "line-gap-override" => out.lines[2] = part,
+                        _ => out.adjust = part.filter(|p| *p > 0.0).unwrap_or(1.0),
+                    }
+                }
                 _ => {}
             }
         }

@@ -440,8 +440,7 @@ impl Page {
         let mut state = Loaded::Failed;
         if let Some(bytes) = bytes {
             for f in faces {
-                if let Some(number) = self.fonts.add(&f, &bytes) {
-                    self.say(FromPage::OwnFont { number, bytes: Bytes(bytes.clone()) });
+                if self.fonts.add(&f, &bytes).is_some() {
                     state = Loaded::Here(());
                 }
             }
@@ -673,10 +672,14 @@ impl Page {
             }
             for u in &f.urls {
                 if let Some(name) = u.strip_prefix("local:") {
-                    if self.fonts.local(name).is_some() {
-                        break;
+                    if !self.own_fonts.contains_key(u) {
+                        let bytes = self.fonts.local(name).and_then(|n| self.fonts.bytes(n as u16));
+                        self.own_font(u, bytes);
                     }
-                    continue;
+                    match self.own_fonts.get(u) {
+                        Some(Loaded::Here(())) => break,
+                        _ => continue,
+                    }
                 }
                 match self.own_fonts.get(u) {
                     Some(Loaded::Failed) => continue,
@@ -712,6 +715,7 @@ impl Page {
             Some(i) => FromPage::Picture { id, w: i.w, h: i.h, opaque: i.opaque, pixels: Bytes(i.pixels.into_flattened()) },
             None => FromPage::Forget { id },
         }));
+        made.extend(self.fonts.fresh().into_iter().map(|(number, bytes)| FromPage::OwnFont { number, bytes: Bytes(bytes) }));
         made.into_iter().for_each(|m| self.say(m));
         let done = complete && self.requests.is_empty() && self.pictures.wanted.borrow().is_empty();
         let scene = Scene { w: w.max(self.view.w), h: h.max(self.view.h), canvas, items, links, done, boxes, nodes: doc.count() as u32 };

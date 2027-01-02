@@ -1,10 +1,12 @@
 //! Which font draws which character, and how wide it is there. A font comes as bytes from whoever may open files.
 
+use crate::vary::{letters, vary, Want};
+use crate::woff::{build, Table};
 use crate::{color, kerned, system};
-use breener_css::style::Family;
+use breener_css::style::{Family, Script};
 use breener_css::{FontFace, Style};
 use libfont::Font;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -46,10 +48,11 @@ pub struct Spec {
     pub weight: u16,
     pub italic: bool,
     pub size: f32,
+    pub script: Script,
 }
 impl Spec {
     pub fn of(s: &Style) -> Self {
-        Self { families: s.font_family.clone(), weight: s.font_weight, italic: s.italic, size: s.font_size }
+        Self { families: s.font_family.clone(), weight: s.font_weight, italic: s.italic, size: s.font_size, script: s.script }
     }
 }
 
@@ -59,7 +62,11 @@ struct Web {
     italic: bool,
     ranges: Vec<(u32, u32)>,
     number: u16,
+    /// What it is made from for each weight, and whether also for each size.
+    axes: Option<(Vec<Table>, Vec<(u32, u16)>, bool)>,
 }
+/// More fonts than this are not made from those of a page that have axes.
+const MOST_MADE: usize = 256;
 /// The fonts for one kind of text, in the order in which they are asked for a character.
 struct Chain {
     /// Each with the characters that it is for, if the page says so.
@@ -74,18 +81,35 @@ struct Sized {
 /// The number of the font that has pictures for characters. Nobody reads it as a whole.
 pub const COLOR: u16 = u16::MAX;
 
+/// Put what a page says of a font's size and lines into it.
+fn adjust(tables: &mut [Table], face: &FontFace) -> Option<()> {
+    system::lines(tables, face.lines)?;
+    let head = tables.iter_mut().find(|t| &t.0 == b"head")?;
+    let em = f32::from(u16::from_be_bytes(head.1.get(18..20)?.try_into().ok()?));
+    let em = (em / face.adjust).round().clamp(16.0, 16384.0) as u16;
+    head.1.get_mut(18..20)?.copy_from_slice(&em.to_be_bytes());
+    Some(())
+}
+
 /// Gives a font by its number, or so many bytes of it from some place on.
 type Load = Box<dyn Fn(usize, Option<(u32, u32)>) -> Option<Vec<u8>>>;
-type ChainKey = (Vec<String>, u16, bool);
+type ChainKey = (Vec<String>, u16, bool, Script);
 pub struct Fonts {
     load: Load,
     /// The fonts that were asked for, by number. Those that the page brought come behind those of the system.
     known: RefCell<HashMap<u16, Option<Rc<Font>>>>,
     color: OnceCell<Option<color::Color>>,
     web: RefCell<Vec<Web>>,
+    /// Those that were made from one of a page with axes: from which, for which weight, and for which size in quarters of
+    /// a pixel, or 0 for one that is the same for all.
+    made: RefCell<HashMap<(u16, u16, u16), u16>>,
+    origin: RefCell<HashMap<u16, (u16, u16)>>,
+    /// Fonts that whoever draws does not have yet.
+    fresh: RefCell<Vec<(u16, Vec<u8>)>>,
+    last: Cell<usize>,
     chains: RefCell<HashMap<ChainKey, Rc<Chain>>>,
     /// The same by the address of a list of families, which nearly all elements share.
-    near: RefCell<HashMap<(*const Family, u16, bool), (Rc<[Family]>, Rc<Chain>)>>,
+    near: RefCell<HashMap<(*const Family, u16, bool, Script), (Rc<[Family]>, Rc<Chain>)>>,
     sized: RefCell<HashMap<(u16, i32), Box<Sized>>>,
     metrics: RefCell<HashMap<(u16, u32), Metrics>>,
     /// Pixels of the screen in one of CSS. Text is measured at the size at which it is drawn.
@@ -100,6 +124,10 @@ impl Fonts {
             known: RefCell::default(),
             color: OnceCell::new(),
             web: RefCell::default(),
+            made: RefCell::default(),
+            origin: RefCell::default(),
+            fresh: RefCell::default(),
+            last: Cell::new(system::COUNT),
             chains: RefCell::default(),
             near: RefCell::default(),
             sized: RefCell::default(),
@@ -115,15 +143,57 @@ impl Fonts {
         self.scale = scale;
         self.metrics.borrow_mut().clear();
     }
-    /// Take a font that the page brought. Its number is given back, for whoever draws with it.
-    pub fn add(&self, face: &FontFace, bytes: &[u8]) -> Option<u16> {
-        let font = Font::parse(&kerned(bytes)).ok()?;
-        let number = u16::try_from(system::COUNT + self.web.borrow().len()).ok().filter(|n| *n != COLOR)?;
-        self.known.borrow_mut().insert(number, Some(Rc::new(font)));
-        self.web.borrow_mut().push(Web { family: face.family.to_lowercase(), weight: face.weight, italic: face.italic, ranges: face.ranges.clone(), number });
+    /// Take a font that the page brought.
+    pub fn add(&self, face: &FontFace, bytes: &[u8]) -> Option<()> {
+        let mut tables = system::alone(bytes, 0, |t| system::kept(t) || matches!(t, b"fvar" | b"avar" | b"gvar"))?;
+        adjust(&mut tables, face)?;
+        let has = |name: &[u8; 4]| tables.iter().any(|t| &t.0 == name);
+        let axes = (has(b"fvar") && has(b"gvar")).then(|| {
+            let sizes = tables.iter().any(|t| &t.0 == b"fvar" && t.1.windows(4).any(|w| w == b"opsz"));
+            letters(&tables, (0x20..0x3_0000).chain(0xf_0000..0xf_2000)).map(|l| (tables.clone(), l, sizes))
+        }).flatten();
+        let number = self.keep(tables)?;
+        self.web.borrow_mut().push(Web { family: face.family.to_lowercase(), weight: face.weight, italic: face.italic, ranges: face.ranges.clone(), number, axes });
         self.chains.borrow_mut().clear();
         self.near.borrow_mut().clear();
+        Some(())
+    }
+    /// Give a font the next number.
+    fn keep(&self, tables: Vec<Table>) -> Option<u16> {
+        let bytes = kerned(&build(tables.into_iter().filter(|t| system::kept(&t.0)).collect())?).into_owned();
+        let font = Font::parse(&bytes).ok()?;
+        let number = u16::try_from(self.last.get()).ok().filter(|n| *n != COLOR)?;
+        self.last.set(self.last.get() + 1);
+        self.known.borrow_mut().insert(number, Some(Rc::new(font)));
+        self.fresh.borrow_mut().push((number, bytes));
         Some(number)
+    }
+    /// The fonts that came since this was asked last, for whoever draws with them.
+    pub fn fresh(&self) -> Vec<(u16, Vec<u8>)> {
+        self.fresh.take()
+    }
+    /// The font for a weight and a size out of one that has axes for them.
+    fn made(&self, web: u16, weight: u16, size: f32) -> u16 {
+        let all = self.web.borrow();
+        let Some((w, (tables, letters, sizes))) = all.iter().find(|w| w.number == web).and_then(|w| Some((w, w.axes.as_ref()?))) else { return web };
+        let weight = weight.clamp(w.weight.0, w.weight.1);
+        let quarter = if *sizes { (size.clamp(1.0, 400.0) * 4.0).round() as u16 } else { 0 };
+        let key = (web, weight, quarter);
+        if let Some(n) = self.made.borrow().get(&key) {
+            return *n;
+        }
+        let full = self.made.borrow().len() >= MOST_MADE;
+        let want = Want { weight: weight.into(), size: f32::from(quarter) / 4.0 };
+        let number = if full { None } else { vary(tables.clone(), want, letters).and_then(|t| self.keep(t)) }.unwrap_or(web);
+        self.made.borrow_mut().insert(key, number);
+        if *sizes {
+            self.origin.borrow_mut().insert(number, (web, weight));
+        }
+        number
+    }
+    fn sized(&self, f: Face, size: f32) -> Face {
+        let origin = self.origin.borrow().get(&f.number).copied();
+        Face { number: origin.map_or_else(|| system::sized(f.number, size), |(web, weight)| self.made(web, weight, size)), ..f }
     }
     /// The number of a font of the system by its name, for `local()`.
     pub fn local(&self, name: &str) -> Option<usize> {
@@ -133,6 +203,10 @@ impl Fonts {
         (face.bold, face.slant).eq(&(false, false)).then_some(face.number.into())
     }
 
+    /// The bytes of a font of the system, for a page that names one as its own.
+    pub fn bytes(&self, number: u16) -> Option<Vec<u8>> {
+        (self.load)(number.into(), None)
+    }
     pub fn font(&self, number: u16) -> Option<Rc<Font>> {
         if let Some(f) = self.known.borrow().get(&number) {
             return f.clone();
@@ -164,24 +238,25 @@ impl Fonts {
     }
 
     fn chain(&self, spec: &Spec) -> Rc<Chain> {
-        let near = (spec.families.as_ptr(), spec.weight, spec.italic);
+        let near = (spec.families.as_ptr(), spec.weight, spec.italic, spec.script);
+        let [serif, sans] = system::plain(spec.script);
         if let Some((_, c)) = self.near.borrow().get(&near) {
             return c.clone();
         }
         let names: Vec<String> = spec.families.iter().map(|f| match f {
             Family::Name(n) => n.to_lowercase(),
-            Family::Serif => system::SERIF.into(),
+            Family::Serif => serif.into(),
             Family::Fantasy => system::FANTASY.into(),
             Family::System => system::SYSTEM.into(),
             Family::Rounded => system::ROUNDED.into(),
             Family::SystemSerif => system::SYSTEM_SERIF.into(),
             Family::Code => system::CODE.into(),
-            Family::Sans => system::SANS.into(),
+            Family::Sans => sans.into(),
             Family::Mono => system::MONO.into(),
             Family::Cursive => system::CURSIVE.into(),
             Family::Math => system::MATH.into(),
         }).collect();
-        let key = (names, spec.weight, spec.italic);
+        let key = (names, spec.weight, spec.italic, spec.script);
         let known = self.chains.borrow().get(&key).cloned();
         let chain = known.unwrap_or_else(|| {
             let mut faces: Vec<(Face, Rc<[(u32, u32)]>)> = Vec::new();
@@ -197,7 +272,7 @@ impl Fonts {
                 own.sort_by_key(|w| off(w));
                 let best = own.first().map(|w| off(w));
                 for w in own.into_iter().filter(|w| Some(off(w)) == best) {
-                    let face = Face { number: w.number, bold: spec.weight >= 600 && w.weight.1 < 600, slant: spec.italic && !w.italic };
+                    let face = Face { number: self.made(w.number, spec.weight, spec.size), bold: spec.weight >= 600 && w.weight.1 < 600, slant: spec.italic && !w.italic };
                     faces.push((face, w.ranges.clone().into()));
                 }
                 if best.is_none() {
@@ -205,7 +280,7 @@ impl Fonts {
                 }
             }
             if faces.is_empty() || faces.iter().all(|f| !f.1.is_empty()) {
-                faces.extend(self.system(system::SERIF, spec.weight, spec.italic, spec.size).map(|f| (f, Rc::from([]))));
+                faces.extend(self.system(serif, spec.weight, spec.italic, spec.size).map(|f| (f, Rc::from([]))));
             }
             Rc::new(Chain { faces, known: RefCell::default() })
         });
@@ -226,26 +301,32 @@ impl Fonts {
     }
 
     fn has(&self, face: Face, c: char, size: f32) -> bool {
-        self.font(system::sized(face.number, size)).is_some_and(|f| f.glyph_for(c as u32) != 0)
+        self.font(self.sized(face, size).number).is_some_and(|f| f.glyph_for(c as u32) != 0)
     }
 
     /// The font that gives a line its height: the first one that is there. None if the system has no font at all.
     pub fn first(&self, spec: &Spec) -> Option<Face> {
         let chain = self.chain(spec);
         let space = |f: &&(Face, Rc<[(u32, u32)]>)| f.1.is_empty() || f.1.iter().any(|r| r.0 <= 32 && r.1 >= 32);
-        chain.faces.iter().find(space).or(chain.faces.first()).map(|f| Face { number: system::sized(f.0.number, spec.size), ..f.0 })
+        chain.faces.iter().find(space).or(chain.faces.first()).map(|f| self.sized(f.0, spec.size))
     }
     /// The font for a character.
     pub fn face(&self, spec: &Spec, c: char) -> Option<Face> {
         let chain = self.chain(spec);
-        let sized = |f: Face| Face { number: system::sized(f.number, spec.size), ..f };
+        let sized = |f: Face| self.sized(f, spec.size);
         if let Some(&f) = chain.known.borrow().get(&c) {
             return Some(sized(f));
         }
         let inside = |r: &[(u32, u32)]| r.is_empty() || r.iter().any(|r| r.0 <= c as u32 && c as u32 <= r.1);
         let own = chain.faces.iter().find(|(f, r)| inside(r) && self.has(*f, c, spec.size)).map(|f| f.0);
         let found = own.or_else(|| {
-            system::FALLBACK.iter().find_map(|f| self.system(f, spec.weight, spec.italic, spec.size).filter(|f| self.has(*f, c, spec.size)))
+            let serif = spec.families.iter().rev().find_map(|f| match f {
+                Family::Serif | Family::SystemSerif => Some(true),
+                Family::Name(_) => None,
+                _ => Some(false),
+            }).unwrap_or(true);
+            let own = if spec.script == Script::Other { None } else { Some(system::plain(spec.script)[usize::from(!serif)]) };
+            own.iter().chain(system::first_for(c, serif)).chain(system::FALLBACK).find_map(|f| self.system(f, spec.weight, spec.italic, spec.size).filter(|f| self.has(*f, c, spec.size)))
         }).or_else(|| {
             let is_picture = c as u32 >= 0x2000 && self.colored().is_some_and(|f| f.has(c));
             is_picture.then_some(Face { number: COLOR, ..Face::default() })

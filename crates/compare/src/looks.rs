@@ -150,7 +150,8 @@ impl<'a> Looks<'a> {
                 std::fs::write(folder.join(format!("{}-{name}.txt", page.name)), &s.places)?;
             }
         }
-        let lists: Vec<Vec<Element>> = all.iter().map(|s| places::read(&s.places)).collect();
+        let mut lists: Vec<Vec<Element>> = all.iter().map(|s| places::read(&s.places)).collect();
+        places::uncut(&mut lists);
         let (causes, off) = beside_both(&lists[0], [&lists[1], &lists[2]]);
         let between = places::off(&lists[1], &lists[2], &places::pairs(&lists[1], &lists[2]));
         let sums = [places::sum(&off[0]), places::sum(&off[1]), places::sum(&between)];

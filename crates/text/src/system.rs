@@ -2,7 +2,7 @@
 //! out of it. A file can hold several fonts, and one font can hold all of its weights and sizes.
 
 use crate::kerning::tables_at;
-use crate::vary::{vary, Want};
+use crate::vary::{letters, vary, Want};
 
 /// One font of a family: its file, which one it is in there, how bold it is, and whether it leans.
 pub type Member = (&'static str, u32, u16, bool);
@@ -10,6 +10,7 @@ pub type Member = (&'static str, u32, u16, bool);
 #[cfg(target_os = "macos")]
 mod own {
     use super::Member;
+    use breener_css::style::Script;
     pub const FOLDERS: &[&str] = &["/System/Library/Fonts/", "/System/Library/Fonts/Supplemental/"];
     #[rustfmt::skip]
     pub const FAMILIES: &[(&str, &[Member])] = &[
@@ -133,6 +134,17 @@ mod own {
         ("noto sans egyptian hieroglyphs", &[("NotoSansEgyptianHieroglyphs-Regular.ttf", 0, 400, false)]),
         ("noto sans cuneiform", &[("NotoSansCuneiform-Regular.ttf", 0, 400, false)]),
         ("impact", &[("Impact.ttf", 0, 400, false)]),
+        ("noto sans kannada", &[("NotoSansKannada.ttc", 3, 400, false), ("NotoSansKannada.ttc", 6, 700, false)]),
+        ("noto sans oriya", &[("NotoSansOriya.ttc", 0, 400, false), ("NotoSansOriya.ttc", 1, 700, false)]),
+        ("noto sans myanmar", &[("NotoSansMyanmar.ttc", 6, 400, false), ("NotoSansMyanmar.ttc", 1, 700, false)]),
+        ("kannada mn", &[("Kannada MN.ttc", 0, 400, false), ("Kannada MN.ttc", 1, 700, false)]),
+        ("khmer mn", &[("Khmer MN.ttc", 0, 400, false), ("Khmer MN.ttc", 1, 700, false)]),
+        ("lao mn", &[("Lao MN.ttc", 0, 400, false), ("Lao MN.ttc", 1, 700, false)]),
+        ("malayalam mn", &[("Malayalam MN.ttc", 0, 400, false), ("Malayalam MN.ttc", 1, 700, false)]),
+        ("oriya mn", &[("Oriya MN.ttc", 0, 400, false), ("Oriya MN.ttc", 1, 700, false)]),
+        ("sinhala mn", &[("Sinhala MN.ttc", 0, 400, false), ("Sinhala MN.ttc", 1, 700, false)]),
+        (".han", &[("Hiragino Sans GB.ttc", 0, 400, false), ("Hiragino Sans GB.ttc", 2, 700, false)]),
+        ("hiragino kaku gothic pron", &[("ヒラギノ角ゴシック W3.ttc", 2, 400, false), ("ヒラギノ角ゴシック W6.ttc", 2, 700, false)]),
         ("kefa", &[("KefaIII.ttf", 0, 400, false)]),
     ];
     /// Fonts that hold all weights, and some all sizes. A name with a dot is for the system, and no page can say it.
@@ -150,8 +162,6 @@ mod own {
         (".armenian", "SFArmenian.ttf", false),
         (".georgian", "SFGeorgian.ttf", false),
     ];
-    pub const SERIF: &str = "times";
-    pub const SANS: &str = "helvetica";
     pub const MONO: &str = "menlo";
     pub const CURSIVE: &str = "apple chancery";
     pub const FANTASY: &str = "papyrus";
@@ -161,18 +171,49 @@ mod own {
     pub const SYSTEM_SERIF: &str = ".serif";
     pub const CODE: &str = ".code";
     pub const PICTURES: &str = "/System/Library/Fonts/Apple Color Emoji.ttc";
+    /// What `serif` and `sans-serif` are where the text is in one of these languages.
+    pub fn plain(script: Script) -> [&'static str; 2] {
+        match script {
+            Script::Japanese => ["hiragino mincho pron", "hiragino kaku gothic pron"],
+            Script::Chinese => ["songti sc", ".han"],
+            Script::Korean => ["applemyungjo", "apple sd gothic neo"],
+            Script::Hindi => ["kohinoor devanagari", "kohinoor devanagari"],
+            Script::Other => ["times", "helvetica"],
+        }
+    }
+    /// Who is asked for a character of this kind that no font of the page has, before all others.
+    pub fn first_for(c: char, serif: bool) -> &'static [&'static str] {
+        match (c, serif) {
+            ('\u{2e80}'..='\u{303f}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{fe30}'..='\u{fe4f}' | '\u{ff00}'..='\u{ff60}', false) => &[".han"],
+            ('\u{2e80}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{fe30}'..='\u{fe4f}' | '\u{ff00}'..='\u{ff60}', true) => &["songti sc"],
+            ('\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7af}', false) => &["apple sd gothic neo"],
+            ('\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7af}', true) => &["applemyungjo"],
+            ('\u{2200}'..='\u{22ff}', false) => &["helvetica", "apple symbols"],
+            ('\u{2200}'..='\u{22ff}', true) => &["times new roman", "apple symbols"],
+            (_, true) => &["times", "times new roman", "kannada mn", "malayalam mn", "oriya mn", "sinhala mn", "khmer mn", "lao mn"],
+            _ => &[],
+        }
+    }
     pub const FALLBACK: &[&str] = &[
-        "helvetica", "arial", "lucida grande", "arial hebrew", "geeza pro", "thonburi", "apple symbols", "zapf dingbats", "stix two text", "arial unicode ms",
-        "applegothic", ".armenian", ".georgian", "noto sans syriac", "noto sans thaana", "noto sans mongolian", "noto sans gothic", "noto sans coptic",
-        "noto sans egyptian hieroglyphs", "noto sans cuneiform", "khmer sangam mn", "lao sangam mn", "kokonor", "gurmukhi mt", "kefa",
+        "helvetica", "lucida grande", "geeza pro", "thonburi", "hiragino kaku gothic pron", "zapf dingbats", "apple symbols", "stix two text",
+        "kohinoor devanagari", "kohinoor bangla", "tamil sangam mn", "kohinoor telugu", "noto sans kannada", "malayalam sangam mn", "kohinoor gujarati",
+        "mukta mahee", "noto sans oriya", "sinhala sangam mn", "noto sans myanmar", "khmer sangam mn", "lao sangam mn", "kailasa", "noto sans armenian", "kefa",
+        "galvji", "noto sans syriac", "noto sans thaana", "noto sans mongolian", "noto sans gothic", "noto sans coptic", "noto sans egyptian hieroglyphs",
+        "noto sans cuneiform", "arial unicode ms",
     ];
-    pub const SAME: &[(&str, &str)] = &[("liberation sans", "arial"), ("liberation serif", "times new roman")];
+    /// Libfont does not know the kind of outlines that PingFang has.
+    pub const SAME: &[(&str, &str)] = &[
+        ("liberation sans", "arial"), ("liberation serif", "times new roman"), ("pingfang sc", ".han"), ("pingfang tc", ".han"), ("pingfang hk", ".han"),
+    ];
+    /// Fonts that stand for one with other lines: how far those go up and down, as parts of the size.
+    pub const LINES: &[(&str, f32, f32)] = &[(".han", 1.06, 0.34)];
     /// Families whose lines are a bit higher than the font says.
     pub const HIGHER: &[&str] = &["times", "helvetica", "courier"];
 }
 #[cfg(not(target_os = "macos"))]
 mod own {
     use super::Member;
+    use breener_css::style::Script;
     pub const FOLDERS: &[&str] = &["/usr/share/fonts/"];
     pub const FAMILIES: &[(&str, &[Member])] = &[
         ("noto serif", &[("NotoSerif-Regular.ttf", 0, 400, false), ("NotoSerif-Bold.ttf", 0, 700, false), ("NotoSerif-Italic.ttf", 0, 400, true), ("NotoSerif-BoldItalic.ttf", 0, 700, true)]),
@@ -184,8 +225,12 @@ mod own {
         ("hack", &[("Hack-Regular.ttf", 0, 400, false)]),
     ];
     pub const VARIABLE: &[(&str, &str, bool)] = &[];
-    pub const SERIF: &str = "noto serif";
-    pub const SANS: &str = "noto sans";
+    pub fn plain(_: Script) -> [&'static str; 2] {
+        ["noto serif", "noto sans"]
+    }
+    pub fn first_for(_: char, _: bool) -> &'static [&'static str] {
+        &[]
+    }
     pub const MONO: &str = "dejavu sans mono";
     pub const CURSIVE: &str = "noto serif";
     pub const FANTASY: &str = "noto serif";
@@ -201,6 +246,7 @@ mod own {
         ("times new roman", "noto serif"), ("georgia", "merriweather"), ("courier", "dejavu sans mono"), ("courier new", "dejavu sans mono"),
         ("liberation sans", "noto sans"), ("liberation serif", "noto serif"),
     ];
+    pub const LINES: &[(&str, f32, f32)] = &[];
     pub const HIGHER: &[&str] = &[];
 }
 pub use own::*;
@@ -256,33 +302,53 @@ pub fn font(number: usize, read: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec
 }
 fn made(number: usize, read: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     let open = |file: &str| FOLDERS.iter().find_map(|d| read(&format!("{d}{file}")));
-    let kept = |t: &[u8; 4]| matches!(t, b"head" | b"hhea" | b"maxp" | b"cmap" | b"hmtx" | b"loca" | b"glyf" | b"kern" | b"GPOS" | b"GDEF" | b"CFF ") || t == crate::vary::PLACE;
     if let Some(n) = number.checked_sub(PLAIN) {
         let (_, file, _) = VARIABLE.get(n / WEIGHTS / SIZES)?;
         let bytes = open(file)?;
         let step = n % SIZES;
-        let all = plain(&bytes, 0, |_| true)?;
+        let all = alone(&bytes, 0, |_| true)?;
         let all = match step {
             0 => all,
             _ => {
                 let size = if step <= QUARTERS { 6.0 + (step - 1) as f32 / 4.0 } else { f32::from(LARGE[step - 1 - QUARTERS]) };
                 // These fonts have thousands of signs beside their letters.
-                let letters = (0x20..0x0700).chain(0x10a0..0x1100).chain(0x1c90..0x1cc0).chain(0x1e00..0x2c00).chain(0x2d00..0x2d30).chain(0xfb00..0xfb50);
-                vary(all, Want { weight: (n / SIZES % WEIGHTS + 1) as f32 * 100.0, size }, letters)?
+                let usual = (0x20..0x0700).chain(0x10a0..0x1100).chain(0x1c90..0x1cc0).chain(0x1e00..0x2c00).chain(0x2d00..0x2d30).chain(0xfb00..0xfb50);
+                let letters = letters(&all, usual)?;
+                vary(all, Want { weight: (n / SIZES % WEIGHTS + 1) as f32 * 100.0, size }, &letters)?
             }
         };
         return crate::woff::build(all.into_iter().filter(|t| kept(&t.0)).collect());
     }
     let mut first = 0;
-    for (_, all) in FAMILIES {
+    for (name, all) in FAMILIES {
         if let Some(m) = all.get(number - first) {
-            return crate::woff::build(plain(&open(m.0)?, m.1, kept)?);
+            let mut tables = alone(&open(m.0)?, m.1, kept)?;
+            if let Some((_, up, down)) = LINES.iter().find(|l| l.0 == *name) {
+                lines(&mut tables, [Some(*up), Some(*down), Some(0.0)])?;
+            }
+            return crate::woff::build(tables);
         }
         first += all.len();
     }
     None
 }
-fn plain(bytes: &[u8], which: u32, kept: impl Fn(&[u8; 4]) -> bool) -> Option<Vec<([u8; 4], Vec<u8>)>> {
+/// Put how far lines go up and down, and how far they are apart, into a font, as parts of its size.
+pub(crate) fn lines(tables: &mut [([u8; 4], Vec<u8>)], parts: [Option<f32>; 3]) -> Option<()> {
+    let em = tables.iter().find(|t| &t.0 == b"head").and_then(|t| Some(u16::from_be_bytes(t.1.get(18..20)?.try_into().ok()?)))?;
+    let hhea = tables.iter_mut().find(|t| &t.0 == b"hhea")?;
+    for (n, part) in parts.into_iter().enumerate() {
+        if let Some(part) = part {
+            let v = (part * f32::from(em)).round() as i16;
+            hhea.1.get_mut(4 + 2 * n..6 + 2 * n)?.copy_from_slice(&(if n == 1 { -v } else { v }).to_be_bytes());
+        }
+    }
+    Some(())
+}
+/// Whether anybody here reads a table of a font.
+pub(crate) fn kept(t: &[u8; 4]) -> bool {
+    matches!(t, b"head" | b"hhea" | b"maxp" | b"cmap" | b"hmtx" | b"loca" | b"glyf" | b"kern" | b"GPOS" | b"GDEF" | b"CFF ") || t == crate::vary::PLACE
+}
+pub(crate) fn alone(bytes: &[u8], which: u32, kept: impl Fn(&[u8; 4]) -> bool) -> Option<Vec<([u8; 4], Vec<u8>)>> {
     let word = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
     let start = if bytes.starts_with(b"ttcf") { word(12 + 4 * which as usize)? as usize } else { 0 };
     tables_at(bytes, start)?.into_iter().filter(|t| kept(&t.0)).map(|(name, at, len)| Some((name, bytes.get(at..at.checked_add(len)?)?.to_vec()))).collect()

@@ -24,6 +24,8 @@ pub struct Element {
     pub display: String,
     pub position: String,
     pub float: String,
+    /// Text that does not fit ends with dots here. The others say where all of it would be, and we where the rest is.
+    pub cut: bool,
 }
 
 fn with(a: Rect, b: Rect) -> Rect {
@@ -60,13 +62,26 @@ pub fn read(text: &str) -> Vec<Element> {
         let mut looks = looks.split(',').map(str::to_owned);
         let mut look = || looks.next().unwrap_or_default();
         let at = if parent == n { 0 } else { all[parent].kids.len() as u32 };
-        all.push(Element { name: name.to_owned(), parent, at, kids: Vec::new(), place, lines: lines(rects.collect()), display: look(), position: look(), float: look() });
+        all.push(Element { name: name.to_owned(), parent, at, kids: Vec::new(), place, lines: lines(rects.collect()), display: look(), position: look(), float: look(), cut: look() == "cut" });
         if parent != n {
             all[parent].kids.push(n);
         }
         open.push(n);
     }
     all
+}
+/// Take the lines of text away that some of these lists have no honest places for.
+pub fn uncut(lists: &mut [Vec<Element>]) {
+    let Some((first, others)) = lists.split_first_mut() else { return };
+    for o in others {
+        for (n, at) in pairs(first, o).into_iter().enumerate() {
+            if let Some(at) = at.filter(|at| o[*at].cut) {
+                first[n].lines.clear();
+                first[n].cut = true;
+                o[at].lines.clear();
+            }
+        }
+    }
 }
 /// The way to an element from the root.
 pub fn path(all: &[Element], mut n: usize) -> Vec<u32> {

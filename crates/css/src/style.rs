@@ -140,6 +140,28 @@ pub enum Family {
     SystemSerif,
     Code,
 }
+/// The languages whose letters have fonts of their own for the plain names of CSS.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Script {
+    #[default]
+    Other,
+    Japanese,
+    Chinese,
+    Korean,
+    Hindi,
+}
+impl Script {
+    /// By the value of `lang`.
+    pub fn of(lang: &str) -> Self {
+        match &*lang.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase() {
+            "ja" => Self::Japanese,
+            "zh" | "yue" | "wuu" => Self::Chinese,
+            "ko" => Self::Korean,
+            "hi" | "mr" | "ne" => Self::Hindi,
+            _ => Self::Other,
+        }
+    }
+}
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum LineHeight {
     Normal,
@@ -525,6 +547,8 @@ pub struct Style {
     pub italic: bool,
     /// The size was said as a length, or comes from one that was. It is the same for fixed fonts then.
     pub exact_size: bool,
+    /// Not a property: what the nearest `lang` says.
+    pub script: Script,
     pub variant: Variant,
     pub line_height: LineHeight,
     pub letter_spacing: f32,
@@ -715,6 +739,7 @@ impl Style {
             font_weight: 400,
             italic: false,
             exact_size: false,
+            script: Script::Other,
             variant: Variant::Normal,
             line_height: LineHeight::Normal,
             letter_spacing: 0.0,

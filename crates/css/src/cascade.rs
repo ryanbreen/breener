@@ -320,6 +320,8 @@ impl Cascade {
                 Some(l) => (l.computed.style.clone(), l.filter, l.container),
                 None => (first.clone(), Filter::default(), Display::Block),
             };
+            let script = e.any_attr(a::LANG).map(Script::of).filter(|s| *s != above.script);
+            let above = script.map_or(above.clone(), |script| Rc::new(Style { script, ..(*above).clone() }));
             self.candidates(e, &mut found);
             matched.clear();
             for &n in &found {
@@ -541,6 +543,7 @@ impl Cascade {
         }
         let fixed = |s: &Style| *s.font_family == [Family::Mono];
         s.exact_size = parent.exact_size;
+        s.script = parent.script;
         let scale = match (fixed(parent), fixed(&s)) {
             _ if parent.exact_size => 1.0,
             (false, true) => 13.0 / 16.0,

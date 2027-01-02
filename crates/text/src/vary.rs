@@ -344,8 +344,8 @@ fn track(trak: &[u8], size: f32) -> Option<f32> {
 }
 
 /// The glyphs of these characters and those that they are made of.
-fn used(font: &libfont::Font, glyf: impl Fn(usize) -> Option<(usize, usize)>, data: &[u8], letters: &[(u32, u16)]) -> Vec<bool> {
-    let mut out = vec![false; usize::from(font.num_glyphs())];
+fn used(count: usize, glyf: impl Fn(usize) -> Option<(usize, usize)>, data: &[u8], letters: &[(u32, u16)]) -> Vec<bool> {
+    let mut out = vec![false; count];
     let mut todo: Vec<usize> = letters.iter().map(|l| usize::from(l.1)).chain([0]).collect();
     while let Some(n) = todo.pop() {
         if out.get(n) != Some(&false) {
@@ -380,11 +380,15 @@ fn cmap(letters: &[(u32, u16)]) -> Vec<u8> {
     out
 }
 
-/// The tables of the plain font with the letters of CHARACTERS. The rest of its glyphs are empty.
-pub fn vary(mut tables: Vec<Table>, want: Want, characters: impl Iterator<Item = u32>) -> Option<Vec<Table>> {
+/// The glyph of each of these characters that the font has.
+pub fn letters(tables: &[Table], characters: impl Iterator<Item = u32>) -> Option<Vec<(u32, u16)>> {
     let needed = |t: &&Table| matches!(&t.0, b"head" | b"hhea" | b"maxp" | b"cmap" | b"hmtx" | b"loca" | b"glyf");
     let font = libfont::Font::parse(&crate::woff::build(tables.iter().filter(needed).cloned().collect())?).ok()?;
-    let letters: Vec<(u32, u16)> = characters.map(|c| (c, font.glyph_for(c))).filter(|l| l.1 != 0).collect();
+    Some(characters.map(|c| (c, font.glyph_for(c))).filter(|l| l.1 != 0).collect())
+}
+
+/// The tables of the plain font with these letters. The rest of its glyphs are empty.
+pub fn vary(mut tables: Vec<Table>, want: Want, letters: &[(u32, u16)]) -> Option<Vec<Table>> {
     let of = |name: &[u8; 4]| tables.iter().find(|t| &t.0 == name).map(|t| &*t.1);
     let at = place(of(b"fvar")?, of(b"avar"), want)?;
     let (gvar, glyf, loca, hmtx) = (of(b"gvar")?, of(b"glyf")?, of(b"loca")?, of(b"hmtx")?);
@@ -393,7 +397,7 @@ pub fn vary(mut tables: Vec<Table>, want: Want, characters: impl Iterator<Item =
     let wide = (u16_at(of(b"hhea")?, 34)? as usize).max(1);
     let more = of(b"trak").and_then(|t| track(t, want.size)).unwrap_or(0.0);
     let offset = |n: usize| if long { u32_at(loca, 4 * n) } else { Some(u16_at(loca, 2 * n)? as usize * 2) };
-    let used = used(&font, |n| Some((offset(n)?, offset(n + 1)?)), glyf, &letters);
+    let used = used(count, |n| Some((offset(n)?, offset(n + 1)?)), glyf, letters);
     let (mut new, mut places, mut widths) = (Vec::with_capacity(glyf.len() * 2), Vec::with_capacity(4 * count + 4), Vec::with_capacity(4 * count));
     for n in 0..count {
         places.extend((new.len() as u32).to_be_bytes());
@@ -424,7 +428,7 @@ pub fn vary(mut tables: Vec<Table>, want: Want, characters: impl Iterator<Item =
         match &*name {
             b"glyf" => *data = std::mem::take(&mut new),
             b"loca" => *data = std::mem::take(&mut places),
-            b"cmap" => *data = cmap(&letters),
+            b"cmap" => *data = cmap(letters),
             b"hmtx" => *data = std::mem::take(&mut widths),
             b"head" => data.get_mut(50..52)?.copy_from_slice(&[0, 1]),
             b"hhea" => data.get_mut(34..36)?.copy_from_slice(&(count as u16).to_be_bytes()),
