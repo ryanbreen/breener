@@ -386,8 +386,9 @@ impl Page {
     fn is_away(&self) -> bool {
         self.complete && self.w.hidden.get()
     }
+    /// Whether it is too early for the first picture. An empty one would make the next one wait.
     fn blocked(&self) -> bool {
-        self.shown.is_none() && self.first.is_some_and(|f| f.elapsed() < PATIENCE) && self.sight.look.borrow().waits_for_sheets()
+        self.shown.is_none() && (matches!(self.body, Body::Unread(_)) || self.first.is_some_and(|f| f.elapsed() < PATIENCE) && self.sight.look.borrow().waits_for_sheets())
     }
 
     fn fetch(&mut self, url: Url, what: Want) {
