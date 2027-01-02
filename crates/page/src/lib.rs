@@ -45,8 +45,15 @@ pub struct Line {
     to: Box<dyn FnMut(FromPage)>,
     /// What came while something else was waited for.
     held: VecDeque<ToPage>,
+    /// How long it took until the window had what was said, which is no work of the page.
+    saying: Duration,
 }
 impl Line {
+    fn say(&mut self, m: FromPage) {
+        let start = Instant::now();
+        (self.to)(m);
+        self.saying += start.elapsed();
+    }
     fn font(&mut self, number: u16, part: Option<(u32, u32)>) -> Option<Vec<u8>> {
         (self.to)(FromPage::Font { number, part });
         loop {
@@ -131,7 +138,7 @@ const FRAME: Duration = Duration::from_millis(16);
 
 /// Run a page until the window hangs up.
 pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>, options: Options) {
-    let line = Rc::new(RefCell::new(Line { from, to, held: VecDeque::new() }));
+    let line = Rc::new(RefCell::new(Line { from, to, held: VecDeque::new(), saying: Duration::ZERO }));
     let other = line.clone();
     let fonts = Fonts::new(1.0, Box::new(move |n, part| other.borrow_mut().font(u16::try_from(n).ok()?, part)));
     let w = Rc::new(World::new());
@@ -228,7 +235,7 @@ fn escaped(text: &str) -> String {
 
 impl Page {
     fn say(&self, m: FromPage) {
-        (self.line.borrow_mut().to)(m);
+        self.line.borrow_mut().say(m);
     }
     /// The engine, if scripts may run.
     fn engine(&mut self) -> Option<&mut Engine> {
@@ -807,11 +814,12 @@ impl Page {
             let rest = if self.complete { self.took / 4 } else { (self.took * 2).min(Duration::from_secs(1)) };
             if !self.blocked() && self.shown.is_none_or(|s| s.elapsed() >= rest && s.elapsed() >= FRAME) {
                 let start = Instant::now();
+                self.line.borrow_mut().saying = Duration::ZERO;
                 self.sight.settle();
                 self.observe();
                 self.draw();
                 self.repaint = false;
-                self.took = start.elapsed();
+                self.took = start.elapsed().saturating_sub(self.line.borrow().saying);
                 self.shown = Some(Instant::now());
                 self.framed = self.shown;
             }

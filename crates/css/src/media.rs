@@ -185,7 +185,7 @@ fn value_of(name: &str, env: &Env) -> Option<Value> {
         "overflow-block" => Value::Word("scroll"),
         "overflow-inline" => Value::Word("scroll"),
         "color-gamut" | "dynamic-range" => Value::Word(if name == "color-gamut" { "srgb" } else { "standard" }),
-        "forced-colors" | "inverted-colors" | "scripting" => Value::Word("none"),
+        "forced-colors" | "inverted-colors" => Value::Word("none"),
         "display-mode" => Value::Word("browser"),
         _ => return None,
     })

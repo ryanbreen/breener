@@ -77,12 +77,16 @@ impl Play {
         self.held = down;
         self.send(&UiEvent::Pointer(i));
     }
-    /// Frames for this long, with the news of the pages between them.
+    /// Frames for this long, with the news of the pages between them. They are drawn, as what a frame asks for and does not
+    /// get yet is there in a later one.
     fn run(&mut self, most: u64, mut until: impl FnMut(&Window) -> bool) {
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(most) && !until(&self.window) {
             std::thread::sleep(Duration::from_millis(8));
             self.poll();
+            if let Err(e) = self.draw() {
+                eprintln!("breener: {e}");
+            }
         }
     }
     fn write(&mut self, path: &str) -> Result<(), Failed> {

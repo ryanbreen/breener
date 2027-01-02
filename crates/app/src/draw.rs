@@ -23,7 +23,7 @@ pub fn read_font(bytes: &[u8]) -> Option<Font> {
 }
 
 /// How many steps a frame has. One is about what it takes to compare two places. The busiest of the pages that
-/// docs/tests.md names takes a tenth of them.
+/// docs/tests.md names takes a twentieth of them.
 pub const STEPS: u64 = 60_000_000;
 /// How long a frame waits for shapes that are being made, and how long it draws letters that it has not drawn before.
 /// What is late comes with the next frame.

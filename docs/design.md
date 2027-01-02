@@ -9,7 +9,7 @@ parts that are still missing will go, and what is measured. What is real today a
 | --- | --- | --- |
 | The window | Controls, tabs, history, scrolling, drawing, copied text, and font files | The screen, the keyboard, files that it opens itself |
 | One for each page load | HTML, styles, layout, and pictures of one page | Its two pipes, and nothing else by what its code does |
-| The network | HTTP, TLS, redirects, and the cache in memory and on disk | The network and the folder of the cache |
+| The network | HTTP, TLS, redirects, and the cache in memory and on disk | The network and the folder of the cache, and no address that `may` refuses |
 
 All three are the same file, started again with `--page` or `--net`, with an empty environment and two pipes. A page starts in a
 process that was made ready before, so a new page does not wait for one. Going to another page always means another process, so
@@ -18,13 +18,55 @@ two sites never share memory.
 **Messages** are made by one macro in `breener-wire` from plain Rust types. Each has its length in front, at most 256 MiB, and is
 read on arrival like something from a stranger: a length that does not fit, a number that means nothing, or text that is not
 UTF-8 ends the conversation, and with it the page. Each message of a page belongs to a load, so one that comes late is dropped.
-A page asks the window for an address, and the window asks the network: a page reaches `http` and `https` alone, its first
-request must be its own address, and only a page that is a file may ask for files.
+A page asks the window for an address, and the window asks the network. Its first request must be its own address.
 
 **What a page does to the rest.** The page sends a list of things to draw, in the order in which they are seen, and the window draws
 from that list by itself for every frame. So a page that computes for ten seconds, or for ever, still scrolls, and its tab can be
 closed. One that ends leaves a card in its tab that says so, with a button to load it again. Other tabs notice nothing. Every
 process has a thread for what it is told and one for what it says, so the window never waits for a pipe.
+
+## What no page can do
+
+A page's process can send anything, and a server can too. These rules hold for all that they send, and each has one place in the code.
+New kinds of messages, of things to draw, and of requests have to go through the same places.
+
+**No page makes the window or the network work or remember as much as it likes.**
+
+- *One account for each page* (`account.rs`) has all that the window keeps for it: messages that nobody heard yet, its list, its pictures,
+  its fonts, and answers on their way to it. It holds 768 MB. A page that wants more ends, with a card that says why. A message is counted
+  by its length before any of it is read, and whoever reads pipes waits when 64 messages wait to be heard, so a page that never
+  stops talking is held back by its own pipe. The window listens for 12 ms at most before it looks at keys and the pointer again.
+- *Each frame has 60 million steps* (`STEPS` in `draw.rs`). Whatever in a frame grows with what a page sent pays from them before it is
+  done: walking the list, comparing places, letters, corners, and pixels of large areas. When they are used up, the rest of the page is left
+  out of the frame. None of the twenty pages uses more than a twentieth.
+- *Shapes are made beside the window.* Shadows, round corners, and gradients that are larger than a small button are made by threads, two at
+  once for all pages, and stand in the next frame. What is ready stays within 160 MB. Pictures on the graphics device stay within 240 MB,
+  letters within 320 MB, and the system's fonts within 256 MB, for all tabs together, and less on Breenix.
+- *One kind of number for places on the screen* (`px.rs`). Its sums stop at a thousand million and cannot run over, and a place
+  from a page becomes one before anything is done with it.
+- *Answers have an end.* One is at most 128 MB, packed or not, and all for one page 512 MB. The pictures of a page take 192 MB together
+  when they are decoded, and its list 96 MB.
+
+**No page holds the network.** A tab has at most 48 workers and all tabs 64 together, but each tab always gets six, whatever others do. A
+connection has 20 seconds to come about, an answer 45 for its header, and each further KiB 30, so a server that sends a byte now and then is given
+up. The time in which the page itself does not read is not counted, and no more than 2 MB of an answer are on their way to it. A connection
+that carries many answers never waits for one of them. When a page goes away, each wait for it ends within 50 ms.
+
+**The window names the page that is on the screen.** The address line, the title, and the tab belong to the page that is seen,
+and change in the same moment as it does (`arrive` in `browser.rs`). Where a followed link leads is said as a notice until then. An address that somebody typed stays
+in the line, because the page before is covered at once. A page that cannot be started leaves a card with its own address, never the page before
+under a new name. When an address is too long for the line, the end of its host is what stays: first the registered domain, by the [Public
+Suffix List](origin.md), then the names before it.
+
+**Who may ask for what is one function** (`may` in `reach.rs`), for links, redirects, sheets, pictures, and fonts alike. Somebody at the keyboard goes anywhere. A
+page from the network never leads to a file. It also reaches nothing that is nearer to this computer than its own server: one from the
+internet no address of the house, and one from the house nothing on this computer. The network asks `may` for each connection, when the name has been looked
+up, so that a name which changes its address in between gains nothing. What one kind of page put into the cache is asked about in the same way.
+
+**`scripts/deps.py` removes only what it made:** links, in a folder that has its mark.
+
+`breener-suite hostile` tries all of this; see [tests.md](tests.md). One thing is left: a page's own process is not held to its memory by the system, as
+nothing that Breener can call safely does that yet. It is a process of its own, and the limits above are those of an honest one.
 
 **What is only a border in the code so far.** The operating system would still let a page's process open a file, because nobody takes
 that right away. It needs a call of the system for which Breener has no safe function yet (`sandbox_init` or its like on macOS,

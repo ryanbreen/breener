@@ -104,7 +104,7 @@ fn figures(b: &mut Browser, tools: &mut Tools, surface: &mut Surface) -> Result<
     b.scroll_to(0, 0.0);
     let scale = b.scale;
     let (mut sent, mut ended) = (Vec::new(), Vec::new());
-    let mut y = 0.0;
+    let (mut y, mut steps) = (0.0, 0);
     while sent.len() < 600 {
         y += 60.0;
         if !b.scroll_to(0, y) {
@@ -116,6 +116,7 @@ fn figures(b: &mut Browser, tools: &mut Tools, surface: &mut Surface) -> Result<
         let start = Instant::now();
         surface.batch(|fb| draw::draw(fb, tools, &mut t.brush, &scene, Area::new(0, 0, w, h), scale, t.scroll, &t.scrollers, &[]));
         sent.push(start.elapsed().as_secs_f64() * 1e3);
+        steps = steps.max(tools.steps);
         surface.wait().map_err(|e| format!("a frame: {e}"))?;
         ended.push(start.elapsed().as_secs_f64() * 1e3);
     }
@@ -126,6 +127,6 @@ fn figures(b: &mut Browser, tools: &mut Tools, surface: &mut Surface) -> Result<
     sent.sort_by(f64::total_cmp);
     ended.sort_by(f64::total_cmp);
     let of = |v: &[f64], part: usize| v[(v.len() * part / 100).min(v.len() - 1)];
-    println!("scrolling: {} frames, {:.1} ms to send and {:.1} ms to the end in the middle, {:.1} ms for 99 of 100, {:.1} ms at most, {late} longer than a 60th of a second", sent.len(), of(&sent, 50), of(&ended, 50), of(&ended, 99), ended[ended.len() - 1]);
+    println!("scrolling: {} frames, {:.1} ms to send and {:.1} ms to the end in the middle, {:.1} ms for 99 of 100, {:.1} ms at most, {late} longer than a 60th of a second; the busiest used {:.1} % of its steps", sent.len(), of(&sent, 50), of(&ended, 50), of(&ended, 99), ended[ended.len() - 1], steps as f64 * 100.0 / draw::STEPS as f64);
     Ok(())
 }

@@ -414,6 +414,8 @@ impl Window {
             self.seen = (t.number, t.turn);
             self.words = None;
             (self.chosen, self.stop) = (None, None);
+            // Another page can be under the pointer now.
+            self.hover = self.hover.take().and_then(|_| self.link(&self.hit(self.at.0, self.at.1)));
             if let (Some(what), Some(scene)) = (self.pressed, self.scene()) {
                 self.stop = scene.items.iter().position(|i| stop_of(i).is_some_and(|s| s.1 == Err(what)));
             }
