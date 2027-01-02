@@ -227,9 +227,10 @@ impl Fonts {
         self.scale = scale;
         self.metrics.borrow_mut().clear();
     }
-    /// Take a font that the page brought. Its number is given back, for whoever draws with it.
+    /// Take a font that the page brought, whose kerning was looked up (`kerned`). Its number is given back, for whoever
+    /// draws with it.
     pub fn add(&self, face: &FontFace, bytes: &[u8]) -> Option<u16> {
-        let font = Font::parse(&kerned(bytes)).ok()?;
+        let font = Font::parse(bytes).ok()?;
         let mut slots = self.slots.borrow_mut();
         let number = u16::try_from(slots.len()).ok()?;
         slots.push(Slot::Font(Rc::new(font)));
