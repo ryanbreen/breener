@@ -19,6 +19,7 @@ breener [--picture FILE] [--middle FILE] [--measure] ADDRESS
   --scroll Y       how far down the picture is
   --dark           as if the system were dark
   --script FILE    do with the window what the file says, and open none
+  --remote         a window that does what it reads, line by line, for another program
   --cache DIR      keep files from the network here
   --save DIR       write down every file as it came from the network
   --saved DIR      take files from such a directory alone, or only what is there with --save DIR";
@@ -28,7 +29,7 @@ fn main() {
     let mut job = picture::Job { url: String::new(), top: None, middle: None, size: (1280, 800), scale: 1.0, dark: false, measure: false, scroll: None };
     let mut addresses = Vec::new();
     let mut net = false;
-    let mut script = None;
+    let (mut script, mut remote) = (None, false);
     let mut all = std::env::args().skip(1);
     while let Some(a) = all.next() {
         let mut value = || all.next().unwrap_or_default();
@@ -36,6 +37,7 @@ fn main() {
             "--page" => return child::be_page(),
             "--net" => net = true,
             "--script" => script = Some(value()),
+            "--remote" => remote = true,
             "--cache" => options.cache = Some(PathBuf::from(value())),
             "--save" => options.save = Some(PathBuf::from(value())),
             "--saved" => options.saved = Some(PathBuf::from(value())),
@@ -76,6 +78,7 @@ fn main() {
     }
     let done = match script {
         Some(path) => script::run(&path, options, &addresses),
+        None if remote => window::run_remote(options, &addresses, job.size),
         None => window::run(options, &addresses),
     };
     if let Err(e) = done {

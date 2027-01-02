@@ -400,3 +400,37 @@ fn many_answers_on_one_connection() {
     }
     assert_eq!(count.load(Relaxed), 1);
 }
+
+#[test]
+fn a_page_loads_only_from_where_its_policy_lets_it() {
+    // One that counts whoever comes, and one with the page, which also sends on to the first.
+    let (away, came) = server(|tcp, _| good(tcp));
+    let (own, _) = server(move |mut tcp, _| {
+        while let Some(q) = question(&mut tcp) {
+            let path = q.split(' ').nth(1).unwrap().to_owned();
+            let head = match &*path {
+                "/page" => "200 OK\r\nContent-Security-Policy: sandbox; default-src http://127.0.0.1:*; font-src 'none'".to_owned(),
+                "/on" => format!("302 Found\r\nLocation: http://localhost:{away}/picture"),
+                _ => "200 OK".to_owned(),
+            };
+            let _ = tcp.write_all(format!("HTTP/1.1 {head}\r\nContent-Length: 2\r\nCache-Control: no-store\r\n\r\nok").as_bytes());
+        }
+    });
+    let mut net = Net::new();
+    let here = format!("http://127.0.0.1:{own}");
+    let mut ask = |id: u32, url: String, site: &str, rank: u8, tab: u32| {
+        send(&mut net.to, &ToNet::Get { id, url, site: site.to_owned(), rank, mode: Mode::Usual, tab, who: Who::Person }).unwrap();
+        net.wait(id, Duration::from_secs(5), true).expect("an answer").error.is_none()
+    };
+    assert!(ask(1, format!("{here}/page"), &here, 0, 1));
+    let elsewhere = format!("http://localhost:{away}/x");
+    for rank in [1, 2, 3] {
+        assert!(!ask(10 + u32::from(rank), elsewhere.clone(), &here, rank, 1), "{rank}");
+    }
+    assert!(!ask(20, format!("{here}/on"), &here, 3, 1));
+    assert_eq!(came.load(Relaxed), 0);
+    // Its own sheets and pictures come, its fonts do not, and another tab, or another page of this one, has no such policy.
+    assert!(ask(30, format!("{here}/a"), &here, 1, 1) && ask(31, format!("{here}/a"), &here, 3, 1) && !ask(32, format!("{here}/a"), &here, 2, 1));
+    assert!(ask(40, elsewhere.clone(), &here, 3, 2) && ask(41, elsewhere.clone(), "http://localhost", 3, 1));
+    assert!(ask(50, format!("{here}/plain"), &here, 0, 1) && ask(51, elsewhere, &here, 3, 1));
+}

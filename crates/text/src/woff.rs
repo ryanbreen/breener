@@ -71,7 +71,7 @@ impl<'a> Bytes<'a> {
 
 pub type Table = ([u8; 4], Vec<u8>);
 
-fn build(mut tables: Vec<Table>) -> Option<Vec<u8>> {
+pub(crate) fn build(mut tables: Vec<Table>) -> Option<Vec<u8>> {
     if tables.iter().any(|t| &t.0 == b"CFF ") {
         tables = crate::cff::convert(tables)?;
     }

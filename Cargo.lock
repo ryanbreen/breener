@@ -30,6 +30,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "breener-compare"
+version = "0.1.0"
+dependencies = [
+ "breener-net",
+ "breener-picture",
+ "breener-url",
+ "breener-wire",
+ "libimg",
+ "libimg-encode",
+ "libjson",
+]
+
+[[package]]
 name = "breener-css"
 version = "0.1.0"
 dependencies = [

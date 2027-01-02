@@ -207,7 +207,8 @@ impl Layout<'_> {
             let auto = sides.map(|n| own.margin[n].is_auto());
             let mut item = Item { id, margin, auto, base: 0.0, min: 0.0, max: f32::INFINITY, size: 0.0, grow: own.flex_grow, shrink: own.flex_shrink, done: false, frag: Frag::new(id, crate::Piece::Line), out: Out::new() };
             let (border, padding) = self.edges(id, w);
-            let clips = own.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
+            // What is replaced never scrolls.
+            let clips = !matches!(self.tree[id].kind, Kind::Replaced(_)) && own.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
             if row {
                 let ax = border[1] + border[3] + padding[1] + padding[3];
                 let margins = margin[0] + margin[1];
@@ -239,7 +240,7 @@ impl Layout<'_> {
                         // A picture that has a height is not narrower than what goes with that, nor than its own width.
                         let natural = match &self.tree[id].kind {
                             Kind::Replaced(r) => self.replaced_size(id, r, &Space { loose: (true, false), open: (true, false), ..space }).0 + ax,
-                            _ => self.inner_widths(id).0 + ax,
+                            _ => by_ratio().unwrap_or_else(|| self.inner_widths(id).0 + ax),
                         };
                         let least = replaced.map_or(natural, |r| r.min(natural));
                         own_width.map_or(least, |w| least.min(w)).min(item.max)

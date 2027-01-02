@@ -16,7 +16,7 @@ mod tree;
 pub use flow::Floats;
 pub use math::{LINE, ROOT};
 pub use images::{choose, svg_size, Natural};
-pub use tree::{build, BoxId, Child, Item, Kind, LBox, Marker, Replaced, Run, Source, Tree, What};
+pub use tree::{Dot, build, is_list, BoxId, Child, Item, Kind, LBox, Marker, Replaced, Run, Source, Tree, What};
 
 use breener_css::style::*;
 use breener_css::{Len, Style};
@@ -41,6 +41,8 @@ pub struct Text {
     pub pinned: Vec<breener_text::Pinned>,
     /// Whether a blank follows in the text.
     pub blank: bool,
+    /// Whether it is the sign of a list's item, and not of the document.
+    pub sign: bool,
 }
 #[derive(Clone, Debug)]
 pub enum Piece {
@@ -79,6 +81,8 @@ pub struct Frag {
     pub padding: [f32; 4],
     /// The lines that a cell shares with others, in a table whose borders collapse.
     pub edges: Option<Box<[Edge; 4]>>,
+    /// For a box with a `legend` in its border: how far below its top the border begins, and from where to where the legend is.
+    pub notch: Option<Box<[f32; 3]>>,
     /// How far `position: relative` moves it.
     pub shift: (f32, f32),
 }
@@ -132,6 +136,7 @@ impl Frag {
             border: [0.0; 4],
             padding: [0.0; 4],
             edges: None,
+            notch: None,
             shift: (0.0, 0.0),
         }
     }
@@ -253,10 +258,27 @@ impl<'a> Layout<'a> {
         let mut out = Out::new();
         let space = Space { fixed: (Some(self.window.0), Some(self.window.1)), ..Space::new(self.window.0, Some(self.window.1)) };
         let mut root = self.boxed(0, &space, None, &mut out).0;
+        if self.quirks == Quirks::Yes {
+            self.fill(&mut root);
+        }
         // What is placed in nothing nearer is placed in the window.
         root.h = root.h.max(self.window.1);
         self.place_all(&mut root, out, (0.0, 0.0, self.window.0, self.window.1));
         root
+    }
+
+    /// In the old mode the document and its body are at least as high as the window.
+    fn fill(&self, root: &mut Frag) {
+        let free = |s: &Style| s.height.is_auto() && s.float == Float::None && !s.is_placed() && matches!(s.display, Display::Block | Display::Flex | Display::Grid);
+        let window = self.window.1;
+        let Some(html) = root.children.iter_mut().find(|f| matches!(f.piece, Piece::Box) && free(self.style(f.id))) else { return };
+        let more = window - html.h;
+        if more > 0.0 {
+            html.h += more;
+            if let Some(body) = html.children.iter_mut().rfind(|f| matches!(f.piece, Piece::Box) && f.h > 0.0).filter(|f| free(self.style(f.id))) {
+                body.h += more;
+            }
+        }
     }
 
     fn style(&self, id: BoxId) -> &'a Style {
@@ -272,14 +294,14 @@ impl<'a> Layout<'a> {
             // The margins in the root of the document end at it.
             || s.column_span || b.parent == id || b.parent == 0
             || matches!(self.style(b.parent).display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
-            || !matches!(s.align_content, Place::Normal)
+            || !matches!(s.align_content, Place::Normal) || s.contain != (false, false)
     }
     /// Whether what is placed inside a box is placed by it.
     fn holds_placed(s: &Style) -> bool {
         s.position != Position::Static || Self::holds_fixed(s)
     }
     fn holds_fixed(s: &Style) -> bool {
-        !s.transform.is_empty() || s.translate.is_some() || s.rotate != 0.0 || s.scale != (1.0, 1.0) || !s.filter.is_empty()
+        !s.transform.is_empty() || s.translate.is_some() || s.rotate != 0.0 || s.scale != (1.0, 1.0) || !s.filter.is_empty() || s.contain != (false, false)
     }
 
     fn edges(&self, id: BoxId, w: f32) -> ([f32; 4], [f32; 4]) {
@@ -342,11 +364,16 @@ impl<'a> Layout<'a> {
         let s = self.style(id);
         let (border, padding) = self.edges(id, space.w);
         let (ax, ay) = (border[1] + border[3] + padding[1] + padding[3], border[0] + border[2] + padding[0] + padding[2]);
-        let n = r.natural;
+        let mut n = r.natural;
+        if let What::Dot(_) = r.what {
+            // As wide as the room that it takes in a line, and as high as it is.
+            let (up, wide) = self.dot(s);
+            n = images::Natural { width: Some(up), height: Some(wide), ratio: None };
+        }
         let ratio = match s.aspect_ratio {
             Some((own, true)) => n.ratio().or(Some(own)),
             Some((own, false)) => Some(own),
-            None => n.ratio().filter(|_| !matches!(r.what, What::Frame { keeps: false })),
+            None => n.ratio().filter(|_| !matches!(r.what, What::Frame { keeps: false } | What::Bar(_) | What::Check { .. })),
         };
         let inner = |len: Option<f32>, around: f32| len.map(|l| if s.box_sizing == BoxSizing::Border { (l - around).max(0.0) } else { l });
         let w = match space.fixed.0 {
@@ -455,8 +482,13 @@ impl<'a> Layout<'a> {
             if let Kind::Replaced(r) = &b.kind {
                 let tall = self.room_above(id, 0);
                 let fills = tall.filter(|_| s.height.is_auto()).and_then(|h| self.stretched(id, h));
-                let (w, _) = self.replaced_size(id, r, &Space { fixed: (None, fills), ..Space::new(f32::INFINITY, tall) });
-                let w = if w.is_finite() { w } else { r.natural.width.unwrap_or(0.0) };
+                // One that has only a relation of its sides asks for no room: it takes what there is.
+                let n = r.natural;
+                if n.ratio.is_some() && n.width.is_none() && n.height.is_none() && s.width.is_auto() && fills.is_none() && s.height.of(tall).is_none() {
+                    return (around, around);
+                }
+                // A part of a room that hangs on it says nothing.
+                let (w, _) = self.replaced_size(id, r, &Space { fixed: (None, fills), loose: (s.width.has_part(), false), ..Space::new(f32::INFINITY, tall) });
                 let w = w + around;
                 // One that is a part of its room can become as narrow as that is.
                 return if s.width.has_part() || s.max_width.has_part() { (around, w) } else { (w, w) };
@@ -474,7 +506,8 @@ impl<'a> Layout<'a> {
                 }
             }
             let (min, max) = self.inner_widths(id);
-            (min + around, max.max(min) + around)
+            // A field that is a part of its room can become as narrow as that is.
+            (if b.yields && s.width.has_part() { 0.0 } else { min } + around, max.max(min) + around)
         };
         let (mut min, mut max) = match (own, &s.width) {
             (Some(w), _) if matches!(b.kind, Kind::Replaced(_)) && s.max_width.has_part() => (around.min(w), w),
@@ -507,13 +540,21 @@ impl<'a> Layout<'a> {
         if let Some(w) = s.field {
             return (w, w);
         }
+        // What is in a box whose width can be asked for has no say in that.
+        if s.container != Container::No && !matches!(s.display, Display::Table | Display::InlineTable) {
+            return (0.0, 0.0);
+        }
         self.depth.set(self.depth.get() + 1);
-        let out = match s.display {
+        let mut out = match s.display {
             Display::Table | Display::InlineTable => self.table_widths(id),
             Display::Flex | Display::InlineFlex => self.flex_widths(id),
             Display::Grid | Display::InlineGrid => self.grid_widths(id),
             _ => self.flow_widths(id),
         };
+        if let Some(l) = self.tree[id].legend {
+            let own = self.widths_with_margins(l);
+            out = (out.0.max(own.0), out.1.max(own.1));
+        }
         self.depth.set(self.depth.get() - 1);
         match (s.column_count, s.column_width) {
             (None, None) => out,
@@ -590,45 +631,73 @@ impl<'a> Layout<'a> {
             }
         };
         frag.w = w;
-        let inner_w = (w - ax).max(0.0);
+        let mut inner_w = (w - ax).max(0.0);
+        if s.overflow[1] == Overflow::Scroll {
+            inner_w = (inner_w - s.bars[0]).max(0.0);
+        }
         let plain = matches!(s.display, Display::Block | Display::FlowRoot | Display::ListItem | Display::InlineBlock);
-        let inner_h = height.filter(|_| !(space.vague && plain)).map(|h| (h - ay).max(0.0))
+        // A legend stands in the border above, which then takes as much room as it does.
+        let mut legend = b.legend.map(|l| {
+            let mut own = Out::new();
+            let f = self.alone(l, &Space::shrink(inner_w, None), &mut own);
+            (l, f, own)
+        });
+        let high = legend.as_ref().map_or(0.0, |(l, f, _)| f.h + self.style(*l).margin[0].or_zero(inner_w) + self.style(*l).margin[2].or_zero(inner_w));
+        let spill = (high - border[0]).max(0.0);
+        let inner_h = height.filter(|_| !(space.vague && plain)).map(|h| (h - ay - spill).max(0.0))
             // A box that nobody wrote is not there for a height in percent.
             .or(space.h.filter(|_| b.node.is_none() && s.display == Display::Block && !space.vague));
-        let corner = (border[3] + padding[3], border[0] + padding[0]);
+        let corner = (border[3] + padding[3], border[0] + padding[0] + spill);
         let first = out.len();
         let mut left = below;
-        let inside = match s.display {
-            Display::Table | Display::InlineTable => self.table(id, inner_w, inner_h, &mut *out),
-            Display::Flex | Display::InlineFlex => self.flex(id, inner_w, inner_h, space, &mut *out),
-            Display::Grid | Display::InlineGrid => self.grid(id, inner_w, inner_h, space, &mut *out),
-            _ if s.column_count.is_some() || s.column_width.is_some() => self.columns(id, inner_w, inner_h, out),
-            _ => {
-                let open_below = height.is_none() && border[2] == 0.0 && padding[2] == 0.0;
-                match around.filter(|_| !self.apart(id)) {
-                    Some((floats, at)) => {
-                        let open_above = border[0] == 0.0 && padding[0] == 0.0;
-                        let (inside, strut) = self.flow(id, inner_w, inner_h, floats, (at.0 + corner.0, at.1 + corner.1), open_above, open_below, out);
-                        if open_below {
-                            left = strut.join(below);
+        let mut around = around.filter(|_| !self.apart(id));
+        let mut inside = loop {
+            let inside = match s.display {
+                Display::Table | Display::InlineTable => self.table(id, inner_w, inner_h, &mut *out),
+                Display::Flex | Display::InlineFlex => self.flex(id, inner_w, inner_h, space, &mut *out),
+                Display::Grid | Display::InlineGrid => self.grid(id, inner_w, inner_h, space, &mut *out),
+                _ if s.column_count.is_some() || s.column_width.is_some() => self.columns(id, inner_w, inner_h, out),
+                _ => {
+                    let open_below = height.is_none() && border[2] == 0.0 && padding[2] == 0.0;
+                    match around.as_mut() {
+                        Some((floats, at)) => {
+                            let open_above = border[0] == 0.0 && padding[0] == 0.0;
+                            let (inside, strut) = self.flow(id, inner_w, inner_h, floats, (at.0 + corner.0, at.1 + corner.1), open_above, open_below, out);
+                            if open_below {
+                                left = strut.join(below);
+                            }
+                            inside
                         }
-                        inside
-                    }
-                    None => {
-                        let mut floats = Floats::default();
-                        let (mut inside, _) = self.flow(id, inner_w, inner_h, &mut floats, (0.0, 0.0), false, false, out);
-                        // A box that is apart is as tall as the floats in it.
-                        inside.h = inside.h.max(floats.bottom());
-                        inside
+                        None => {
+                            let mut floats = Floats::default();
+                            let (mut inside, _) = self.flow(id, inner_w, inner_h, &mut floats, (0.0, 0.0), false, false, out);
+                            // A box that is apart is as tall as the floats in it.
+                            inside.h = inside.h.max(floats.bottom());
+                            inside
+                        }
                     }
                 }
+            };
+            // A bar that has to come leaves less room beside it.
+            if s.overflow[1] == Overflow::Auto && s.bars[0] > 0.0 && inner_w == (w - ax).max(0.0) && inner_h.is_some_and(|h| inside.h > h + 0.5) {
+                inner_w = (inner_w - s.bars[0]).max(0.0);
+                out.truncate(first);
+                continue;
             }
+            break inside;
         };
+        if s.bars[1] > 0.0 && (s.overflow[0] == Overflow::Scroll || s.overflow[0] == Overflow::Auto && self.right(&inside.children) > inner_w + 0.5) {
+            inside.h += s.bars[1];
+        }
         shift(out, first, corner.0, corner.1);
         if let Some(w) = inside.w {
             frag.w = w + ax;
         }
-        let mut natural = inside.h + ay;
+        if let Some(n) = s.field_lines {
+            let rise = self.rise(s);
+            inside.h = n * (rise.above + rise.below);
+        }
+        let mut natural = if s.container == Container::Both && !table { 0.0 } else { inside.h } + ay + spill;
         if let (None, Some((r, auto))) = (height, s.aspect_ratio) {
             // A box with a ratio grows with what is in it, unless it cuts that off.
             let by_width = if s.box_sizing == BoxSizing::Border && !auto { frag.w / r } else { (frag.w - ax) / r + ay };
@@ -645,7 +714,7 @@ impl<'a> Layout<'a> {
         }
         frag.children = inside.children.into();
         // What is left of a height can go above the content.
-        let free = frag.h - ay - inside.h;
+        let free = frag.h - ay - spill - inside.h;
         let down = match s.align_content {
             Place::Center if free > 0.0 => free / 2.0,
             Place::End | Place::FlexEnd if free > 0.0 => free,
@@ -658,6 +727,21 @@ impl<'a> Layout<'a> {
         shift(out, first, 0.0, down);
         frag.base = inside.base.map(|b| b + corner.1 + down);
         frag.last = inside.last.map(|b| b + corner.1 + down);
+        if let Some((l, mut f, mut own)) = legend.take() {
+            let m = |n: usize| self.style(l).margin[n].or_zero(inner_w);
+            let free = (inner_w - f.w - m(1) - m(3)).max(0.0);
+            let autos = (self.style(l).margin[3].is_auto(), self.style(l).margin[1].is_auto());
+            let over = match (autos, self.style(l).justify_self) {
+                ((true, true), _) | ((false, false), Place::Center) => free / 2.0,
+                ((true, false), _) | ((false, false), Place::Right | Place::End | Place::FlexEnd) => free,
+                _ => if s.is_rtl() && self.style(l).justify_self != Place::Left { free } else { 0.0 },
+            };
+            (f.x, f.y) = (corner.0 + m(3) + over, m(0) + ((border[0] - high) / 2.0).max(0.0));
+            frag.notch = Some(Box::new([(high - border[0]).max(0.0) / 2.0, f.x, f.x + f.w]));
+            shift(&mut own, 0, f.x, f.y);
+            out.extend(own);
+            frag.children.insert(0, f);
+        }
         if b.marker.is_some() {
             self.put_marker(&mut frag);
         }
@@ -668,6 +752,14 @@ impl<'a> Layout<'a> {
         self.relative(&mut frag, space);
         self.depth.set(self.depth.get() - 1);
         (frag, left)
+    }
+
+    /// How far to the right something goes.
+    fn right(&self, all: &[Frag]) -> f32 {
+        all.iter().map(|f| {
+            let cut = matches!(f.piece, Piece::Box) && self.style(f.id).clips();
+            f.x + if cut { f.w } else { f.w.max(self.right(&f.children)) }
+        }).fold(0.0, f32::max)
     }
 
     /// A table with its captions, which stand outside of its border.

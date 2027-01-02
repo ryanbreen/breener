@@ -44,6 +44,8 @@ pub enum News {
     File(u64, u32, File),
     /// Something is ready that the last frame of a page went without.
     Ready(u64),
+    /// A line from the program that started this one.
+    Told(String),
 }
 
 /// Where everybody puts what they have to say, and the pipe that wakes the window.

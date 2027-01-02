@@ -7,24 +7,39 @@ use std::borrow::Cow;
 /// The bytes of a font with its kerning in the old table, or as they were when it has none to add.
 pub fn kerned(bytes: &[u8]) -> Cow<'_, [u8]> {
     let more = || {
-        let pairs = pairs(bytes, &Font::parse(bytes).ok()?).filter(|p| !p.is_empty())?;
+        let known = tables(bytes)?;
+        let old = known.iter().find(|t| &t.0 == b"kern").and_then(|t| bytes.get(t.1..t.1.checked_add(4)?));
+        if !known.iter().any(|t| &t.0 == b"GPOS") && old != Some(&[0, 1, 0, 0]) {
+            return None;
+        }
+        // A table in the form of Apple is none for libfont, but may keep it from taking the font.
+        let plain = with_table(bytes, &table(&[]))?;
+        let pairs = pairs(bytes, &Font::parse(&plain).ok()?).filter(|p| !p.is_empty()).or_else(|| of_apple(bytes))?;
         with_table(bytes, &table(&pairs)).filter(|b| Font::parse(b).is_ok())
     };
     more().map_or(Cow::Borrowed(bytes), Cow::Owned)
 }
 
-fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn u16_at(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*b.get(at)?, *b.get(at.checked_add(1)?)?]))
 }
-fn u32_at(b: &[u8], at: usize) -> Option<usize> {
+/// A number with 14 bits behind its point.
+fn part(b: &[u8], at: usize) -> Option<f32> {
+    Some(f32::from(u16_at(b, at)? as i16) / 16384.0)
+}
+pub(crate) fn u32_at(b: &[u8], at: usize) -> Option<usize> {
     Some((u16_at(b, at)? as usize) << 16 | u16_at(b, at + 2)? as usize)
 }
 
 /// The tables of a font: name, and where they stand.
 pub fn tables(b: &[u8]) -> Option<Vec<([u8; 4], usize, usize)>> {
-    (0..u16_at(b, 4)? as usize)
+    tables_at(b, 0)
+}
+/// The same for a font that begins at this place of a file with several.
+pub fn tables_at(b: &[u8], start: usize) -> Option<Vec<([u8; 4], usize, usize)>> {
+    (0..u16_at(b, start.checked_add(4)?)? as usize)
         .map(|n| {
-            let at = 12 + 16 * n;
+            let at = start + 12 + 16 * n;
             let name = b.get(at..at + 4)?.try_into().ok()?;
             Some((name, u32_at(b, at + 8)?, u32_at(b, at + 12)?))
         })
@@ -33,11 +48,32 @@ pub fn tables(b: &[u8]) -> Option<Vec<([u8; 4], usize, usize)>> {
 
 /// The letters whose pairs are looked up.
 fn letters() -> impl Iterator<Item = u32> {
-    [0x20..0x7f, 0xa0..0x180, 0x384..0x3cf, 0x400..0x460, 0x1e80..0x1e86, 0x2010..0x2027, 0x2039..0x203b].into_iter().flatten()
+    [0x20..0x7f, 0xa0..0x180, 0x384..0x3cf, 0x400..0x460, 0x531..0x58a, 0x1e80..0x1e86, 0x2010..0x2027, 0x2039..0x203b].into_iter().flatten()
 }
 
 /// What a glyph is in a table of coverage.
-fn covered(b: &[u8], at: usize, g: u16) -> Option<usize> {
+/// The pairs of a table `kern` in the form that Apple gave it. Only its plain lists are read.
+fn of_apple(bytes: &[u8]) -> Option<Vec<(u16, u16, i16)>> {
+    let (_, at, len) = tables(bytes)?.into_iter().find(|t| &t.0 == b"kern")?;
+    let b = bytes.get(at..at.checked_add(len)?)?;
+    let mut out = std::collections::BTreeMap::new();
+    let (many, mut at) = (u32_at(b, 4).filter(|_| b.starts_with(&[0, 1, 0, 0]))?, 8);
+    for _ in 0..many {
+        // Any of the upper bits says that it is for lines from top to bottom, across the line, or for a font with axes.
+        if u16_at(b, at + 4)? == 0 {
+            for n in 0..u16_at(b, at + 8)? as usize {
+                let pair = at + 16 + 6 * n;
+                let v = u16_at(b, pair + 4)? as i16;
+                let sum = out.entry((u16_at(b, pair)?, u16_at(b, pair + 2)?)).or_insert(0i16);
+                *sum = sum.saturating_add(v);
+            }
+        }
+        at = at.checked_add(u32_at(b, at)?.max(8))?;
+    }
+    Some(out.into_iter().filter(|p| p.1 != 0).map(|((l, r), v)| (l, r, v)).collect())
+}
+
+pub(crate) fn covered(b: &[u8], at: usize, g: u16) -> Option<usize> {
     let count = u16_at(b, at + 2)? as usize;
     let wide = if u16_at(b, at)? == 1 { 2 } else { 6 };
     let (mut lo, mut hi) = (0, count);
@@ -117,6 +153,7 @@ fn lookups(b: &[u8]) -> Option<Vec<usize>> {
 fn pairs(bytes: &[u8], font: &Font) -> Option<Vec<(u16, u16, i16)>> {
     let (_, at, len) = tables(bytes)?.into_iter().find(|t| &t.0 == b"GPOS")?;
     let b = bytes.get(at..at.checked_add(len)?)?;
+    let more = More::open(bytes);
     let mut glyphs: Vec<u16> = letters().map(|c| font.glyph_for(c)).filter(|g| *g != 0).collect();
     glyphs.sort_unstable();
     glyphs.dedup();
@@ -148,7 +185,7 @@ fn pairs(bytes: &[u8], font: &Font) -> Option<Vec<(u16, u16, i16)>> {
                 }
                 if let Some(at) = covered(b, p.cover, first) {
                     left = left.saturating_sub(p.size(b, at));
-                    p.values(b, first, at, &glyphs, |n, v| {
+                    p.values(b, more.as_ref(), first, at, &glyphs, |n, v| {
                         if !std::mem::replace(&mut known[n], true) {
                             all[row + n] += i32::from(v);
                         }
@@ -164,6 +201,46 @@ fn pairs(bytes: &[u8], font: &Font) -> Option<Vec<(u16, u16, i16)>> {
     Some(out)
 }
 
+/// How numbers of a font with axes change where it stands between their ends: the store of `GDEF`, and how much each of its
+/// regions counts.
+struct More<'a> {
+    store: &'a [u8],
+    shares: Vec<f32>,
+}
+impl<'a> More<'a> {
+    fn open(bytes: &'a [u8]) -> Option<Self> {
+        let all = tables(bytes)?;
+        let of = |name: &[u8; 4]| all.iter().find(|t| &t.0 == name).and_then(|t| bytes.get(t.1..t.1.checked_add(t.2)?));
+        let (place, gdef) = (of(crate::vary::PLACE)?, of(b"GDEF")?);
+        let store = gdef.get(Some(u32_at(gdef, 14)?).filter(|at| *at != 0 && u16_at(gdef, 2) >= Some(3))?..)?;
+        let place: Vec<f32> = place.chunks_exact(2).map(|v| part(v, 0)).collect::<Option<_>>()?;
+        let list = u32_at(store, 2)?;
+        let axes = Some(u16_at(store, list)? as usize).filter(|n| *n == place.len())?;
+        let shares = (0..u16_at(store, list + 2)? as usize).map(|n| {
+            let side = |k: usize| (0..axes).map(|a| part(store, list + 4 + 6 * (n * axes + a) + 2 * k)).collect::<Option<Vec<f32>>>();
+            Some(crate::vary::share(&place, &side(1)?, Some((&side(0)?, &side(2)?))))
+        }).collect::<Option<_>>()?;
+        Some(Self { store, shares })
+    }
+    /// The change that the record at this place names.
+    fn of(&self, b: &[u8], at: usize) -> Option<i16> {
+        let (outer, inner) = (u16_at(b, at)? as usize, u16_at(b, at + 2)? as usize);
+        let s = self.store;
+        let data = u32_at(s, 8 + 4 * outer).filter(|_| u16_at(b, at + 4) == Some(0x8000) && Some(outer) < u16_at(s, 6).map(usize::from))?;
+        let (words, regions) = (u16_at(s, data + 2)? as usize, u16_at(s, data + 4)? as usize);
+        if words & 0x8000 != 0 || inner >= u16_at(s, data)? as usize {
+            return None;
+        }
+        let row = data + 6 + 2 * regions + inner * (regions + words);
+        let mut sum = 0.0;
+        for n in 0..regions {
+            let v = if n < words { u16_at(s, row + 2 * n)? as i16 } else { i16::from(*s.get(row + words + n)? as i8) };
+            sum += f32::from(v) * self.shares.get(u16_at(s, data + 6 + 2 * n)? as usize)?;
+        }
+        Some(sum.round() as i16)
+    }
+}
+
 /// One subtable of kerning by pairs.
 struct Part {
     at: usize,
@@ -172,6 +249,8 @@ struct Part {
     /// How many bytes one record takes, and where the number that is wanted stands in what is said of the first glyph.
     record: usize,
     skip: usize,
+    /// Where it says how the number changes in a font with axes.
+    change: Option<usize>,
     /// The classes of the letters as second glyphs, for a part by classes.
     classes: Vec<usize>,
 }
@@ -187,7 +266,7 @@ impl Part {
             false => Vec::new(),
         };
         let record = 2 * (one.count_ones() + two.count_ones()) as usize + if by_class { 0 } else { 2 };
-        Some(Self { at, cover: at + u16_at(b, at + 2)? as usize, by_class, record, skip: 2 * (one & 3).count_ones() as usize, classes })
+        Some(Self { at, cover: at + u16_at(b, at + 2)? as usize, by_class, record, skip: 2 * (one & 3).count_ones() as usize, change: (one & 0x40 != 0).then(|| 2 * (one & 0x3f).count_ones() as usize), classes })
     }
     /// How many numbers `values` looks at.
     fn size(&self, b: &[u8], covered: usize) -> usize {
@@ -197,21 +276,28 @@ impl Part {
         u16_at(b, self.at + 10 + 2 * covered).and_then(|s| u16_at(b, self.at + s as usize)).unwrap_or(0) as usize
     }
     /// What it says of this glyph, which stands at this place of its coverage, with each of these after it, by their numbers.
-    fn values(&self, b: &[u8], first: u16, covered: usize, glyphs: &[u16], mut each: impl FnMut(usize, i16)) -> Option<()> {
-        let number = |at: usize| u16_at(b, at + self.skip).map(|v| v as i16);
+    fn values(&self, b: &[u8], more: Option<&More>, first: u16, covered: usize, glyphs: &[u16], mut each: impl FnMut(usize, i16)) -> Option<()> {
+        let number = |at: usize, from: usize| {
+            let v = u16_at(b, at + self.skip)? as i16;
+            let change = || {
+                let place = u16_at(b, at + self.change?).filter(|p| *p != 0)?;
+                more?.of(b, from + usize::from(place))
+            };
+            Some(change().map_or(v, |c| v.saturating_add(c)))
+        };
         if self.by_class {
             let (ones, twos) = (u16_at(b, self.at + 12)? as usize, u16_at(b, self.at + 14)? as usize);
             let one = class(b, self.at + u16_at(b, self.at + 8)? as usize, first);
             let row = self.at + 16 + one * twos * self.record;
             for (n, two) in self.classes.iter().enumerate().filter(|c| one < ones && *c.1 < twos) {
-                each(n, number(row + two * self.record)?);
+                each(n, number(row + two * self.record, self.at)?);
             }
         } else {
             let set = self.at + u16_at(b, self.at + 10 + 2 * covered)? as usize;
             for n in 0..u16_at(b, set)? as usize {
                 let here = set + 2 + n * self.record;
                 if let Ok(n) = glyphs.binary_search(&u16_at(b, here)?) {
-                    each(n, number(here + 2)?);
+                    each(n, number(here + 2, set)?);
                 }
             }
         }
@@ -238,7 +324,7 @@ fn table(pairs: &[(u16, u16, i16)]) -> Vec<u8> {
 
 /// The font with this table as its `kern`, and without what nothing here reads.
 fn with_table(b: &[u8], kern: &[u8]) -> Option<Vec<u8>> {
-    let kept: Vec<_> = tables(b)?.into_iter().filter(|t| !matches!(&t.0, b"kern" | b"GPOS" | b"GSUB" | b"GDEF" | b"kerx" | b"morx")).collect();
+    let kept: Vec<_> = tables(b)?.into_iter().filter(|t| !matches!(&t.0, b"kern" | b"GPOS" | b"GSUB" | b"GDEF" | b"kerx" | b"morx") && &t.0 != crate::vary::PLACE).collect();
     let mut all: Vec<([u8; 4], &[u8])> = Vec::new();
     for (name, at, len) in kept {
         all.push((name, b.get(at..at.checked_add(len)?)?));
@@ -280,7 +366,7 @@ mod tests {
         assert_eq!((covered(&b, p.cover, 5), covered(&b, p.cover, 9)), (Some(0), None));
         let all = |b: &[u8], p: &Part| {
             let mut out = Vec::new();
-            p.values(b, 5, 0, &[5, 9], |n, v| out.push((n, v)));
+            p.values(b, None, 5, 0, &[5, 9], |n, v| out.push((n, v)));
             out
         };
         assert_eq!(all(&b, &p), [(1, -40)]);

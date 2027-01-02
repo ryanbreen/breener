@@ -16,11 +16,13 @@ pub struct Context {
     pub ch: f32,
     pub line: f32,
     pub viewport: (f32, f32),
+    /// The container around, or the window where there is none.
+    pub near: (f32, f32),
     pub dark: bool,
 }
 impl Default for Context {
     fn default() -> Self {
-        Self { em: 16.0, rem: 16.0, ex: 0.5, ch: 0.5, line: 19.2, viewport: (1000.0, 800.0), dark: false }
+        Self { em: 16.0, rem: 16.0, ex: 0.5, ch: 0.5, line: 19.2, viewport: (1000.0, 800.0), near: (1000.0, 800.0), dark: false }
     }
 }
 
@@ -55,19 +57,24 @@ impl Len {
     pub const ZERO: Self = Self::Px(0.0);
 
     /// The length in pixels, where a part is of WHOLE. None for a word, and for a part of something unknown.
-    pub fn of(&self, whole: Option<f32>) -> Option<f32> {
+    pub fn exact(&self, whole: Option<f32>) -> Option<f32> {
         Some(bounded(match self {
             Self::Px(px) => *px,
             Self::Part(part) => part * whole?,
             Self::Mix(px, part) => px + part * whole?,
             Self::Calc(calc) => match &**calc {
-                Calc::Least(all) => all.iter().map(|l| l.of(whole)).try_fold(f32::INFINITY, |m, l| Some(m.min(l?)))?,
-                Calc::Most(all) => all.iter().map(|l| l.of(whole)).try_fold(f32::NEG_INFINITY, |m, l| Some(m.max(l?)))?,
-                Calc::Sum(x, y) => x.of(whole)? + y.of(whole)?,
-                Calc::Times(x, n) => x.of(whole)? * n,
+                Calc::Least(all) => all.iter().map(|l| l.exact(whole)).try_fold(f32::INFINITY, |m, l| Some(m.min(l?)))?,
+                Calc::Most(all) => all.iter().map(|l| l.exact(whole)).try_fold(f32::NEG_INFINITY, |m, l| Some(m.max(l?)))?,
+                Calc::Sum(x, y) => x.exact(whole)? + y.exact(whole)?,
+                Calc::Times(x, n) => x.exact(whole)? * n,
             },
             _ => return None,
         }))
+    }
+    /// The same as boxes have it: other browsers count in parts of 64 of a pixel and leave out what is less, which adds
+    /// up to some pixels in a long list.
+    pub fn of(&self, whole: Option<f32>) -> Option<f32> {
+        self.exact(whole).map(whole_parts)
     }
     /// The same with 0 where there is no length.
     pub fn or_zero(&self, whole: f32) -> f32 {
@@ -113,6 +120,7 @@ enum Math {
 
 fn unit(n: f32, unit: &str, c: &Context) -> Option<Math> {
     let (w, h) = (c.viewport.0 / 100.0, c.viewport.1 / 100.0);
+    let (near_w, near_h) = (c.near.0 / 100.0, c.near.1 / 100.0);
     Some(Math::Length(Len::Px(n * match unit {
         "px" => 1.0,
         "em" => c.em,
@@ -122,10 +130,14 @@ fn unit(n: f32, unit: &str, c: &Context) -> Option<Math> {
         "cap" | "rcap" => 0.7 * c.em,
         "ic" | "ric" => c.em,
         "lh" | "rlh" => c.line,
-        "vw" | "svw" | "lvw" | "dvw" | "vi" | "svi" | "lvi" | "dvi" | "cqw" | "cqi" => w,
-        "vh" | "svh" | "lvh" | "dvh" | "vb" | "svb" | "lvb" | "dvb" | "cqh" | "cqb" => h,
-        "vmin" | "svmin" | "lvmin" | "dvmin" | "cqmin" => w.min(h),
-        "vmax" | "svmax" | "lvmax" | "dvmax" | "cqmax" => w.max(h),
+        "vw" | "svw" | "lvw" | "dvw" | "vi" | "svi" | "lvi" | "dvi" => w,
+        "cqw" | "cqi" => near_w,
+        "vh" | "svh" | "lvh" | "dvh" | "vb" | "svb" | "lvb" | "dvb" => h,
+        "cqh" | "cqb" => near_h,
+        "vmin" | "svmin" | "lvmin" | "dvmin" => w.min(h),
+        "cqmin" => near_w.min(near_h),
+        "vmax" | "svmax" | "lvmax" | "dvmax" => w.max(h),
+        "cqmax" => near_w.max(near_h),
         "in" => 96.0,
         "cm" => 96.0 / 2.54,
         "mm" => 96.0 / 25.4,
@@ -296,6 +308,11 @@ fn scaled(m: Math, n: f32) -> Math {
         Math::Angle(x) => Math::Angle(x * n),
         Math::Length(l) => Math::Length(l.times(n)),
     }
+}
+
+/// A length without what is less than a part of 64 of a pixel.
+pub fn whole_parts(n: f32) -> f32 {
+    (n * 64.0).trunc() / 64.0
 }
 
 fn bounded(n: f32) -> f32 {

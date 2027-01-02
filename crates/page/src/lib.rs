@@ -6,21 +6,19 @@ pub use breener_wire as wire;
 
 /// How many bytes one picture can have on its way to the window.
 pub const PICTURE: usize = 96 << 20;
-/// How many fonts a page can bring, and how large they are together.
-const FONTS: usize = 64;
-const FONT_BYTES: usize = 48 << 20;
 /// How much memory the list of a page can take in the window. What is more is left out at its end.
 pub(crate) const LIST: usize = 96 << 20;
 
-pub use breener_text::catalog::paths;
+pub use breener_text::{font, PICTURES};
 mod after;
 mod gallery;
 mod press;
 pub mod paint;
+mod places;
 pub mod scene;
 
-use breener_css::style::{Family, Overflow};
-use breener_css::{Cascade, Env, FontFace, Media, Sheet, Style, Styles, Tree as SheetTree};
+use breener_css::style::{Container, Family, Overflow};
+use breener_css::{Cascade, Env, FontFace, Media, Sheet, Sizes, Style, Styles, Tree as SheetTree};
 use breener_dom::{a, Document, Kind, NodeId, Quirks};
 use breener_html::encoding::{Decoder, Encoding};
 use breener_html::Parser;
@@ -101,6 +99,8 @@ pub struct Page {
     sheets: HashMap<Rc<str>, Loaded<Rc<Sheet>>>,
     inline: HashMap<NodeId, (usize, Rc<Sheet>)>,
     own_fonts: HashMap<Rc<str>, Loaded<()>>,
+    /// The room in the boxes whose sizes rules ask for, as it was last.
+    sizes: Sizes,
     faces: Vec<FontFace>,
     /// The sheets as they were asked last, and for what.
     cascade: Option<(Vec<Rc<SheetTree>>, Env, Quirks, Cascade)>,
@@ -113,11 +113,11 @@ pub struct Page {
     first: Option<Instant>,
     shown: Option<Instant>,
     took: Duration,
-    /// How many fonts the window has from this page, and their bytes.
-    sent_fonts: (usize, usize),
 }
 
 const MAIN: u32 = 0;
+/// How often a page is laid out at most until the sizes that its rules ask for stay the same.
+const TURNS: u32 = 5;
 /// How long a page waits for its sheets before it shows itself without them.
 const PATIENCE: Duration = Duration::from_secs(4);
 
@@ -143,6 +143,7 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
         sheets: HashMap::new(),
         inline: HashMap::new(),
         own_fonts: HashMap::new(),
+        sizes: Sizes::default(),
         faces: Vec::new(),
         cascade: None,
         pictures: Pictures::default(),
@@ -154,7 +155,6 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
         first: None,
         shown: None,
         took: Duration::ZERO,
-        sent_fonts: (0, 0),
     };
     loop {
         let held = p.line.borrow_mut().held.pop_front();
@@ -300,6 +300,10 @@ impl Page {
                 if let Body::Done(doc) = &mut self.body {
                     self.dirty |= doc.with_index(what).is_some_and(|n| press::press(doc, n));
                 }
+            }
+            ToPage::Places => {
+                let text = self.laid.as_ref().zip(self.doc()).map_or_else(String::new, |((tree, root), doc)| places::list(doc, tree, root, self.view.h));
+                self.say(FromPage::Places { text });
             }
             ToPage::Anchor { name } => {
                 self.anchor = Some(name);
@@ -452,19 +456,11 @@ impl Page {
 
     /// A font that the page brought, for each face that names it.
     fn own_font(&mut self, key: &Rc<str>, bytes: Option<Vec<u8>>) {
-        let faces: Vec<_> = self.faces.iter().filter(|f| f.urls.contains(key)).cloned().collect();
+        let faces: Vec<_> = self.faces.iter().cloned().enumerate().filter(|f| f.1.urls.contains(key)).collect();
         let mut state = Loaded::Failed;
-        // The window gets it with its kerning looked up, so that it only has to read it.
-        let bytes = bytes.map(|b| breener_text::kerned(&b).into_owned());
         if let Some(bytes) = bytes {
-            for f in faces {
-                let (count, size) = (self.sent_fonts.0 + 1, self.sent_fonts.1 + bytes.len());
-                if count > FONTS || size > FONT_BYTES {
-                    break;
-                }
-                if let Some(number) = self.fonts.add(&f, &bytes) {
-                    self.say(FromPage::OwnFont { number, bytes: Bytes(bytes.clone()) });
-                    self.sent_fonts = (count, size);
+            for (n, f) in faces {
+                if self.fonts.add(&f, n, &bytes).is_some() {
                     state = Loaded::Here(());
                 }
             }
@@ -634,38 +630,53 @@ impl Page {
         }
         let Some((_, _, _, cascade)) = &self.cascade else { return };
         self.faces = cascade.fonts.clone();
-        let styles: Styles = cascade.styles(doc, None, &|s: &Style| self.fonts.units(s), &resolve);
-        let styled = start.elapsed();
-        let seen: RefCell<Vec<Rc<str>>> = RefCell::default();
-        let natural = |u: &str| {
-            let own = self.pictures.natural(u);
-            if own.is_none() && !u.is_empty() {
-                seen.borrow_mut().push(u.into());
+        self.fonts.set_named(cascade.forms.clone());
+        // What rules say by the size of a box is known only when that box has its place, so a page with such rules may
+        // be laid out more than once. Most often the sizes of the last time are still right.
+        let asks = cascade.asks_sizes();
+        let mut left = if asks { TURNS } else { 1 };
+        let (tree, root, styled) = loop {
+            let styles: Styles = cascade.styles(doc, None, &|s: &Style| self.fonts.units(s), &resolve, &self.sizes);
+            let styled = start.elapsed();
+            let seen: RefCell<Vec<Rc<str>>> = RefCell::default();
+            let natural = |u: &str| {
+                let own = self.pictures.natural(u);
+                if own.is_none() && !u.is_empty() {
+                    seen.borrow_mut().push(u.into());
+                }
+                own
+            };
+            let urgent: RefCell<Vec<Rc<str>>> = RefCell::default();
+            let instead = |u: &str, of: &str| {
+                let own = self.pictures.natural(u)?;
+                urgent.borrow_mut().push(of.into());
+                Some(own)
+            };
+            let source = Source { doc, styles: &styles, resolve: &resolve, natural: &natural, instead: &instead, window: (self.view.w, self.view.scale) };
+            let tree = build(&source);
+            let (seen, urgent) = (seen.take(), urgent.take());
+            for u in &urgent {
+                self.pictures.lazy.remove(u);
             }
-            own
+            self.pictures.note(seen);
+            self.pictures.note(urgent);
+            let drawn = |n: &NodeId| doc.el(*n).is_some_and(|e| e.ns == breener_dom::Ns::Svg);
+            self.pictures.styles = doc.all(doc.root()).filter(drawn).filter_map(|n| Some((n, styles.of(n)?.style.clone()))).collect();
+            let Some(tree) = tree else { return };
+            let root = Layout::new(&tree, &self.fonts, (self.view.w, self.view.h), quirks).page();
+            left -= 1;
+            if asks {
+                let mut sizes = Sizes::default();
+                rooms(&tree, &root, &mut sizes);
+                let same = sizes == self.sizes;
+                self.sizes = sizes;
+                if !same && left > 0 {
+                    continue;
+                }
+            }
+            break (tree, root, styled);
         };
-        let urgent: RefCell<Vec<Rc<str>>> = RefCell::default();
-        let instead = |u: &str, of: &str| {
-            let own = self.pictures.natural(u)?;
-            urgent.borrow_mut().push(of.into());
-            Some(own)
-        };
-        let source = Source { doc, styles: &styles, resolve: &resolve, natural: &natural, instead: &instead, window: (self.view.w, self.view.scale) };
-        let tree = build(&source);
-        let (seen, urgent) = (seen.take(), urgent.take());
-        for u in &urgent {
-            self.pictures.lazy.remove(u);
-        }
-        self.pictures.note(seen);
-        self.pictures.note(urgent);
-        let drawn = |n: &NodeId| doc.el(*n).is_some_and(|e| e.ns == breener_dom::Ns::Svg);
-        self.pictures.styles = doc.all(doc.root()).filter(drawn).filter_map(|n| Some((n, styles.of(n)?.style.clone()))).collect();
-        let Some(tree) = tree else { return };
         self.want_fonts(&tree, doc);
-        let root = {
-            let layout = Layout::new(&tree, &self.fonts, (self.view.w, self.view.h), quirks);
-            layout.page()
-        };
         let placed = start.elapsed();
         self.laid = Some((tree, root));
         let us = |d: Duration| d.as_micros().min(u128::from(u32::MAX)) as u32;
@@ -697,10 +708,14 @@ impl Page {
             }
             for u in &f.urls {
                 if let Some(name) = u.strip_prefix("local:") {
-                    if self.fonts.local(name).is_some() {
-                        break;
+                    if !self.own_fonts.contains_key(u) {
+                        let bytes = self.fonts.local(name).and_then(|n| self.fonts.bytes(n as u16));
+                        self.own_font(u, bytes);
                     }
-                    continue;
+                    match self.own_fonts.get(u) {
+                        Some(Loaded::Here(())) => break,
+                        _ => continue,
+                    }
                 }
                 match self.own_fonts.get(u) {
                     Some(Loaded::Failed) => continue,
@@ -737,6 +752,9 @@ impl Page {
             Some(i) => FromPage::Picture { id, w: i.w, h: i.h, opaque: i.opaque, pixels: Bytes(i.pixels.into_flattened()) },
             None => FromPage::Forget { id },
         }));
+        for (number, bytes) in self.fonts.fresh() {
+            self.say(FromPage::OwnFont { number, bytes: Bytes(bytes) });
+        }
         let done = complete && self.requests.is_empty() && self.pictures.wanted.borrow().is_empty();
         let scene = Scene { w: w.max(self.view.w), h: h.max(self.view.h), canvas, items, links, done, boxes, nodes: doc.count() as u32 };
         self.say(FromPage::Scene { scene });
@@ -773,6 +791,15 @@ fn same_tree(a: &Rc<SheetTree>, b: &Rc<SheetTree>) -> bool {
         (None, None) => true,
         _ => false,
     })
+}
+/// The room in each box whose size rules may ask for.
+fn rooms(tree: &Tree, f: &Frag, out: &mut Sizes) {
+    let b = &tree[f.id];
+    if let (true, Some(n)) = (b.style.container != Container::No && matches!(f.piece, breener_layout::Piece::Box), b.node) {
+        let (e, p) = (f.border, f.padding);
+        out.0.entry(n).or_insert(((f.w - e[1] - e[3] - p[1] - p[3]).max(0.0), (f.h - e[0] - e[2] - p[0] - p[2]).max(0.0)));
+    }
+    f.children.iter().for_each(|c| rooms(tree, c, out));
 }
 /// How far down the first box of one of these elements is.
 fn find(tree: &Tree, f: &Frag, nodes: &HashSet<NodeId>, y: f32) -> Option<f32> {

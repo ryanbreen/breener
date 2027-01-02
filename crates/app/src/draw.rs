@@ -22,6 +22,10 @@ type Key = (u16, bool);
 pub fn read_font(bytes: &[u8]) -> Option<Font> {
     Font::parse(bytes).ok()
 }
+/// The bytes of a font of the system.
+pub fn bytes(number: u16) -> Option<Vec<u8>> {
+    breener_page::font(number.into(), |path| std::fs::metadata(path).ok().filter(|m| m.len() <= crate::browser::FONT as u64).and_then(|_| std::fs::read(path).ok()))
+}
 
 /// How many steps a frame has. One is about what it takes to compare two places. The busiest of the pages that
 /// docs/tests.md names takes less than a tenth of them.
@@ -232,6 +236,8 @@ pub struct Tools {
     losses: u64,
     /// Whether a frame waits for all that it needs, as a picture in a file has to. A window does not.
     pub patient: bool,
+    /// Whether the last frame went without something that comes with the next one.
+    pub late: bool,
     /// The steps of the last frame.
     pub steps: u64,
 }
@@ -239,7 +245,7 @@ impl Default for Tools {
     fn default() -> Self {
         let mut shelf = Shelf::default();
         shelf.at_once = true;
-        Self { fonts: HashMap::new(), open: 0, faces: HashMap::new(), shelf, losses: 0, patient: true, steps: 0 }
+        Self { fonts: HashMap::new(), open: 0, faces: HashMap::new(), shelf, losses: 0, patient: true, late: false, steps: 0 }
     }
 }
 impl Tools {
@@ -263,7 +269,7 @@ impl Tools {
             return Some(brush.faces.entry(key).or_insert_with(|| Face::new(f, key.1, true)));
         }
         let f = self.fonts.entry(key.0).or_insert_with(|| {
-            breener_page::paths(usize::from(key.0)).iter().filter(|_| key.0 != breener_text::COLOR).find_map(|p| std::fs::read(p).ok()).and_then(|b| {
+            bytes(key.0).and_then(|b| {
                 self.open += b.len();
                 // With the same kerning as the page measured with.
                 Font::parse(&breener_text::kerned(&b)).ok()
@@ -742,7 +748,9 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
     texts.flush(fb, tools, brush, &mut budget);
     fb.pop_clip();
     tools.steps = budget.used();
-    if !brush.shelf.end() && budget.late {
+    let waits = brush.shelf.end();
+    tools.late = waits || budget.late;
+    if !waits && budget.late {
         if let Some(wake) = &brush.shelf.wake {
             wake();
         }

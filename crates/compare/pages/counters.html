@@ -1,0 +1,3 @@
+<!doctype html><meta charset=utf-8><title>Counters</title>
+<style>body{font:16px/1.5 Georgia;margin:30px;counter-reset:h}h2{counter-increment:h;counter-reset:s;font-size:22px}h2::before{content:counter(h) ". "}h3{counter-increment:s;font-size:17px}h3::before{content:counter(h) "." counter(s,lower-alpha) " ";color:#a33}ol{list-style:none;counter-reset:i;padding:0}ol li{counter-increment:i}ol li::before{content:counters(i,".") " ";font-weight:bold}li::marker{color:red}ul li::marker{content:"\2192  "}</style>
+<h2>First part</h2><h3>One</h3><h3>Two</h3><h2>Second part</h2><h3>One</h3><ol><li>a<ol><li>b<li>c</ol><li>d</ol><ul><li>an arrow<li>another</ul>

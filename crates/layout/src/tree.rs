@@ -36,8 +36,20 @@ pub enum What {
     /// Something that this browser does not show yet, as an empty frame.
     Frame { keeps: bool },
     Check { round: bool, on: bool },
+    /// The color that is chosen.
+    Swatch(breener_css::Rgba),
     /// A bar and how much of it is full, from 0 to 1.
     Bar(f32),
+    /// The sign beside the summary of details.
+    Turn { open: bool },
+    /// The sign of a list's item: a disc, a circle, or a square.
+    Dot(Dot),
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Dot {
+    Disc,
+    Circle,
+    Square,
 }
 
 #[derive(Clone, Debug)]
@@ -76,15 +88,22 @@ pub struct LBox {
     pub children: Vec<Child>,
     /// The sign of a list's item, when it stands beside the text.
     pub marker: Option<Marker>,
+    /// The `legend` of a `fieldset`, which stands in its border.
+    pub legend: Option<BoxId>,
     /// The box around it in the tree. For the box at the top, itself.
     pub parent: BoxId,
     /// How many columns and rows a cell spans, or a column.
     pub span: (u32, u32),
+    /// Whether the sheets made it, and the document knows nothing of it.
+    pub made: bool,
+    /// Whether it gives way where it is a part of its room, as the fields of a form do.
+    pub yields: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Marker {
     pub text: Vec<char>,
-    pub image: Option<Rc<str>>,
+    /// The box of a picture in its place.
+    pub image: Option<BoxId>,
     pub style: Rc<Style>,
 }
 
@@ -165,6 +184,17 @@ impl Filling {
 
 /// How much smaller the letters are that stand low or high.
 const SMALLER: f32 = 0.71;
+/// The same for the first step, and for both of the first two, as the usual font for formulas has them.
+const STEPS: [f32; 3] = [1.0, 0.7, 0.55];
+/// A size that is some steps smaller.
+fn smaller(scale: f32, steps: i32) -> f32 {
+    let here = STEPS.iter().position(|s| (s - scale).abs() < 0.001).map(|n| n as i32 + steps);
+    match here {
+        Some(n @ 0..=2) => STEPS[n as usize],
+        Some(n) if n > 2 => STEPS[2] * SMALLER.powi(n - 2),
+        _ => scale * SMALLER.powi(steps),
+    }
+}
 
 fn blank(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
@@ -172,7 +202,7 @@ fn blank(c: char) -> bool {
 
 impl<'a> Builder<'a> {
     fn add(&mut self, node: Option<NodeId>, style: Rc<Style>, kind: Kind, parent: BoxId) -> BoxId {
-        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, parent, span: (1, 1) });
+        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, legend: None, parent, span: (1, 1), made: false, yields: false });
         (self.boxes.len() - 1) as BoxId
     }
     fn style(&self, id: BoxId) -> &Rc<Style> {
@@ -366,10 +396,39 @@ impl<'a> Builder<'a> {
     fn nodes(&mut self, f: &mut Filling, parent: NodeId) {
         let doc = self.src.doc;
         let mut here = doc.first(parent);
+        if doc.is(parent, a::DETAILS) && doc.el(parent).is_some_and(|e| e.attr(a::OPEN).is_none()) {
+            // Only its summary is there.
+            while here.is_some_and(|n| !doc.is(n, a::SUMMARY)) {
+                here = here.and_then(|n| doc.next(n));
+            }
+            if here.is_none() {
+                self.summary(f, parent, false);
+            }
+            here.into_iter().for_each(|n| self.node(f, n));
+            return;
+        }
+        if doc.is(parent, a::DETAILS) && !doc.children(parent).any(|n| doc.is(n, a::SUMMARY)) {
+            self.summary(f, parent, true);
+        }
         while let Some(n) = here {
             self.node(f, n);
             here = doc.next(n);
         }
+    }
+    /// The line of details that have no summary of their own.
+    fn summary(&mut self, f: &mut Filling, n: NodeId, open: bool) {
+        let around = self.style(f.id);
+        let mut look = around.anonymous(Display::ListItem);
+        look.list_style = ListStyle::Name(if open { "disclosure-open" } else { "disclosure-closed" }.into());
+        look.list_position = ListPosition::Inside;
+        let style = Rc::new(look);
+        let own = self.add(None, style.clone(), Kind::Box, f.id);
+        let mut inside = Filling::new(own);
+        self.marker(&mut inside, n, &Computed { style, pseudos: Rc::new([]) });
+        self.text(&mut inside, "Details", own);
+        let children = self.finish(inside);
+        self.boxes[own as usize].children = children;
+        self.place(f, own);
     }
     fn node(&mut self, f: &mut Filling, n: NodeId) {
         match self.src.doc.kind(n) {
@@ -417,7 +476,12 @@ impl<'a> Builder<'a> {
             let parent = f.open.last().copied().unwrap_or(f.id);
             match self.replaced(n, e, s) {
                 Some(r) => {
-                    let own = self.add(Some(n), s.clone(), Kind::Replaced(r), parent);
+                    // A box to tick has neither a border nor room around it, whatever the page says.
+                    let style = match r.what {
+                        What::Check { .. } => Rc::new(Style { padding: [breener_css::Len::ZERO; 4], border_width: [0.0; 4], ..(**s).clone() }),
+                        _ => s.clone(),
+                    };
+                    let own = self.add(Some(n), style, Kind::Replaced(r), parent);
                     self.place(f, own);
                 }
                 None if s.display == Display::Ruby => self.ruby(f, n, c, parent),
@@ -472,7 +536,7 @@ impl<'a> Builder<'a> {
             self.formula.1 = d.eq_ignore_ascii_case("true");
         }
         if let Some((by, n)) = get("scriptlevel").and_then(|v| Some((v.trim().starts_with(['+', '-']), v.trim().parse::<i32>().ok()?.clamp(-10, 10)))) {
-            self.formula.0 = if by { self.formula.0 } else { 1.0 } * SMALLER.powi(n);
+            self.formula.0 = smaller(if by { self.formula.0 } else { 1.0 }, n);
         }
         let (scale, tall) = self.formula;
         let mut m = Math { part, scale, tall, text: Vec::new(), attrs: ATTRS.iter().filter_map(|a| Some((*a, get(a)?.into()))).collect() };
@@ -506,13 +570,13 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 let same = self.formula;
-                let smaller = (same.0 * SMALLER, false);
+                let less = (smaller(same.0, 1), false);
                 let yes = |name: &str| get(name).is_some_and(|v| v.eq_ignore_ascii_case("true"));
                 self.formula = match part {
-                    Part::Fraction => if same.1 { (same.0, false) } else { smaller },
-                    Part::Root if !is_row && count > 0 => (same.0 * SMALLER * SMALLER, false),
+                    Part::Fraction => if same.1 { (same.0, false) } else { less },
+                    Part::Root if !is_row && count > 0 => (smaller(same.0, 2), false),
                     Part::Limits(low, _) if count > 0 && yes(if low && count == 1 { "accentunder" } else { "accent" }) => (same.0, false),
-                    Part::Scripts(..) | Part::Limits(..) | Part::Many if count > 0 => smaller,
+                    Part::Scripts(..) | Part::Limits(..) | Part::Many if count > 0 => less,
                     _ => same,
                 };
                 self.depth += 1;
@@ -607,6 +671,9 @@ impl<'a> Builder<'a> {
     fn cell_of_formula(&mut self, inside: &mut Filling, n: NodeId, c: &Computed) {
         let doc = self.src.doc;
         let style = Rc::new(c.style.anonymous(Display::InlineMath));
+        // Its line is as high as the ink in it.
+        let own = &mut self.boxes[inside.id as usize];
+        own.style = Rc::new(Style { line_height: LineHeight::Px(0.0), ..(*own.style).clone() });
         let (scale, tall) = self.formula;
         let row = self.add(None, style, Kind::Math(Math { part: Part::Row, scale, tall, text: Vec::new(), attrs: Vec::new() }), inside.id);
         let mut children = Vec::new();
@@ -636,7 +703,25 @@ impl<'a> Builder<'a> {
             self.marker(&mut inside, n, c);
         }
         self.pseudo(&mut inside, n, c, Pseudo::Before);
-        if let Some(text) = self.control(n, e) {
+        if e.is(a::SELECT) && !is_list(e) {
+            self.choice(&mut inside, n, c);
+        } else if let Some(alt) = e.attr(a::ALT).filter(|_| e.is(a::IMG)) {
+            self.text(&mut inside, alt, own);
+        } else if e.is(a::INPUT) && e.attr(a::TYPE).is_some_and(|t| t.eq_ignore_ascii_case("file")) {
+            let mut look = c.style.anonymous(Display::InlineBlock);
+            (look.border_width, look.border_style) = ([1.0; 4], [BorderStyle::Solid; 4]);
+            look.border_color = std::array::from_fn(|_| breener_css::Color::Is(breener_css::Rgba([118, 118, 118, 255])));
+            look.bg_color = breener_css::Color::Is(breener_css::Rgba([239, 239, 239, 255]));
+            look.radius = std::array::from_fn(|_| (breener_css::Len::Px(3.0), breener_css::Len::Px(3.0)));
+            look.padding = [2.0, 7.0, 2.0, 7.0].map(breener_css::Len::Px);
+            look.margin[1] = breener_css::Len::Px(4.0);
+            look.control = true;
+            let button = self.small(own, look, "Choose File");
+            inside.run.items.push(Item::Atom(button));
+            inside.run.text.push('\u{fffc}');
+            inside.blank = false;
+            self.text(&mut inside, "No file chosen", own);
+        } else if let Some(text) = self.control(n, e) {
             let style = match (text.1, c.pseudo(Pseudo::Placeholder)) {
                 (true, Some(s)) => s.clone(),
                 _ => c.style.clone(),
@@ -657,7 +742,19 @@ impl<'a> Builder<'a> {
             self.nodes(&mut inside, n);
         }
         self.pseudo(&mut inside, n, c, Pseudo::After);
-        let children = self.finish(inside);
+        let mut children = self.finish(inside);
+        if e.is(a::FIELDSET) {
+            let doc = self.src.doc;
+            let is_legend = |c: &Child| matches!(c, Child::Block(b) if self.boxes[*b as usize].node.is_some_and(|n| doc.is(n, a::LEGEND)) && self.style(*b).float == Float::None && !self.style(*b).is_placed());
+            if let Some(Child::Block(b)) = children.iter().position(is_legend).map(|n| children.remove(n)) {
+                self.boxes[own as usize].legend = Some(b);
+            }
+            if c.style.display == Display::Block {
+                self.boxes[own as usize].style = Rc::new(Style { display: Display::FlowRoot, ..(*c.style).clone() });
+            }
+        }
+        let kind = e.attr(a::TYPE).unwrap_or("").to_ascii_lowercase();
+        self.boxes[own as usize].yields = e.ns == Ns::Html && (matches!(e.name, a::TEXTAREA | a::SELECT) || e.is(a::INPUT) && !matches!(&*kind, "submit" | "reset" | "button"));
         let number = |name: Atom, most: u32, least: u32| e.attr(name).and_then(|v| v.trim().parse::<u32>().ok()).map_or(1, |v| v.clamp(least, most));
         if matches!(e.name, a::TD | a::TH) && e.ns == Ns::Html {
             self.boxes[own as usize].span = (number(a::COLSPAN, 1000, 1), number(a::ROWSPAN, 65534, 0));
@@ -858,6 +955,7 @@ impl<'a> Builder<'a> {
         let style = own.cloned().unwrap_or_else(|| Rc::new(c.style.anonymous(Display::Inline)));
         let mut text: Vec<char> = Vec::new();
         let mut image = None;
+        let mut dot = None;
         match &style.content {
             Content::None => return,
             Content::Parts(parts) => text.extend(self.content(n, parts, &style).0.chars()),
@@ -866,20 +964,48 @@ impl<'a> Builder<'a> {
                 _ => match &c.style.list_style {
                     ListStyle::None => return,
                     ListStyle::Text(t) => text.extend(t.chars()),
+                    ListStyle::Name(name) if matches!(&**name, "disc" | "circle" | "square") => {
+                        dot = Some(match &**name { "disc" => Dot::Disc, "circle" => Dot::Circle, _ => Dot::Square });
+                    }
                     ListStyle::Name(name) => text.extend(marker_text(name, self.counters.get("list-item"), true).chars()),
                 },
             },
         }
-        if text.is_empty() && image.is_none() {
+        if text.is_empty() && image.is_none() && dot.is_none() {
             return;
         }
         if c.style.list_position == ListPosition::Inside {
             let mut own = (*style).clone();
             own.collapse = Collapse::Preserve;
             let p = self.add(None, Rc::new(own), Kind::Inline, f.id);
+            self.boxes[p as usize].made = true;
             f.run.items.push(Item::Open(p, true));
+            if let Some(d) = dot {
+                let own = self.add(None, Rc::new(self.style(p).anonymous(Display::InlineBlock)), Kind::Replaced(Replaced { what: What::Dot(d), natural: Natural::default() }), p);
+                f.run.items.push(Item::Atom(own));
+                f.run.text.push('\u{fffc}');
+            }
             if let Some(u) = image {
                 self.picture(f, u, p);
+                if let Some(Item::Atom(own)) = f.run.items.last() {
+                    let own = &mut self.boxes[*own as usize];
+                    let mut look = (*own.style).clone();
+                    look.margin[if look.is_rtl() { 3 } else { 1 }] = breener_css::Len::Px(crate::flow::BESIDE);
+                    own.style = Rc::new(look);
+                }
+            }
+            if let (ListStyle::Name(name), Content::Normal) = (&c.style.list_style, &self.style(p).content) {
+                if matches!(&**name, "disclosure-open" | "disclosure-closed") {
+                    let size = Some(c.style.font_size * 0.64);
+                    let what = Replaced { what: What::Turn { open: &**name == "disclosure-open" }, natural: Natural { width: size, height: size, ratio: None } };
+                    let mut look = self.style(p).anonymous(Display::InlineBlock);
+                    look.margin[1] = breener_css::Len::Px(c.style.font_size * 0.416);
+                    look.margin[2] = breener_css::Len::Px(c.style.font_size * 0.06);
+                    let own = self.add(None, Rc::new(look), Kind::Replaced(what), p);
+                    f.run.items.push(Item::Atom(own));
+                    f.run.text.push('\u{fffc}');
+                    text.clear();
+                }
             }
             let text: String = text.into_iter().collect();
             self.text(f, &text, p);
@@ -887,6 +1013,14 @@ impl<'a> Builder<'a> {
             f.blank = false;
             return;
         }
+        let image = image.map(|u| {
+            let natural = (self.src.natural)(&u).unwrap_or_default();
+            // One without a size of its own is as large as a letter.
+            let natural = if natural == Natural::default() { Natural { width: Some(style.font_size), height: Some(style.font_size), ratio: None } } else { natural };
+            self.add(None, Rc::new(style.anonymous(Display::InlineBlock)), Kind::Replaced(Replaced { what: What::Image(u), natural }), f.id)
+        }).or_else(|| dot.map(|d| {
+            self.add(None, Rc::new(style.anonymous(Display::InlineBlock)), Kind::Replaced(Replaced { what: What::Dot(d), natural: Natural::default() }), f.id)
+        }));
         self.boxes[f.id as usize].marker = Some(Marker { text, image, style });
     }
 
@@ -972,6 +1106,7 @@ impl<'a> Builder<'a> {
         };
         if matches!(s.display, Display::Inline | Display::Contents | Display::Ruby | Display::RubyText) {
             let own = self.add(None, s.clone(), Kind::Inline, parent);
+            self.boxes[own as usize].made = true;
             f.run.items.push(Item::Open(own, true));
             f.open.push(own);
             put(self, f, own);
@@ -979,6 +1114,7 @@ impl<'a> Builder<'a> {
             f.run.items.push(Item::Close(own, true));
         } else {
             let own = self.add(None, s.clone(), Kind::Box, parent);
+            self.boxes[own as usize].made = true;
             let mut inside = Filling::new(own);
             put(self, &mut inside, own);
             let children = self.finish(inside);
@@ -987,6 +1123,40 @@ impl<'a> Builder<'a> {
         }
         self.depth -= 1;
         self.counters.leave(self.depth + 1);
+    }
+
+    /// A box that nobody wrote, with a text in it.
+    fn small(&mut self, parent: BoxId, style: Style, text: &str) -> BoxId {
+        let own = self.add(None, Rc::new(style), Kind::Box, parent);
+        self.boxes[own as usize].made = true;
+        let mut f = Filling::new(own);
+        self.text(&mut f, text, own);
+        self.boxes[own as usize].children = self.finish(f);
+        own
+    }
+    /// What a list shows of which one line is seen: the line that is chosen, as wide as the widest of all.
+    fn choice(&mut self, f: &mut Filling, n: NodeId, c: &Computed) {
+        let doc = self.src.doc;
+        let options: Vec<NodeId> = doc.all(n).filter(|&o| doc.is(o, a::OPTION)).collect();
+        let text = |o: NodeId| {
+            let label = doc.el(o).and_then(|e| e.attr(Atom::new("label"))).filter(|l| !l.is_empty());
+            label.map_or_else(|| doc.text(o).split_whitespace().collect::<Vec<_>>().join(" "), str::to_owned)
+        };
+        let chosen = options.iter().rev().find(|&&o| doc.el(o).is_some_and(|e| e.attr(a::SELECTED).is_some())).or(options.first()).map(|&o| text(o)).unwrap_or_default();
+        let all: Vec<String> = options.iter().map(|&o| if doc.parent(o).is_some_and(|p| doc.is(p, a::OPTGROUP)) { "    ".to_owned() + &text(o) } else { text(o) }).collect();
+        let mut look = c.style.anonymous(Display::Block);
+        (look.line_height, look.wrap, look.collapse) = (LineHeight::Normal, Wrap::NoWrap, Collapse::Preserve);
+        if !c.style.plain {
+            look.padding = [1.0, 12.4, 1.0, 4.0].map(breener_css::Len::Px);
+        }
+        let mut hidden = look.clone();
+        (hidden.height, hidden.visibility) = (breener_css::Len::ZERO, Visibility::Hidden);
+        (hidden.padding[0], hidden.padding[2]) = (breener_css::Len::ZERO, breener_css::Len::ZERO);
+        let id = f.id;
+        for (look, text) in [(hidden, all.join("\n")), (look, if chosen.is_empty() { "\u{200b}".to_owned() } else { chosen })] {
+            let own = self.small(id, look, &text);
+            f.children.push(Child::Block(own));
+        }
     }
 
     /// The text that a control shows, and whether it is only a hint of what belongs there.
@@ -1000,11 +1170,18 @@ impl<'a> Builder<'a> {
             a::INPUT => {
                 let kind = e.attr(a::TYPE).unwrap_or("text").to_ascii_lowercase();
                 let value = e.attr(a::VALUE).filter(|v| !v.is_empty());
+                if matches!(&*kind, "checkbox" | "radio" | "range") || matches!(&*kind, "submit" | "reset" | "button") && value.is_none() && (e.attr(a::VALUE).is_some() || kind == "button") {
+                    return Some((String::new(), false));
+                }
                 Some(match (&*kind, value) {
                     ("submit", None) => ("Submit".into(), false),
                     ("reset", None) => ("Reset".into(), false),
-                    ("file", _) => ("Choose File".into(), false),
                     ("password", Some(v)) => ("\u{2022}".repeat(v.chars().count()), false),
+                    ("date", v) => {
+                        let parts: Vec<&str> = v.unwrap_or("").split('-').collect();
+                        (if let [y, m, d] = parts[..] { format!("{m}/{d}/{y}") } else { "mm/dd/yyyy".into() }, false)
+                    }
+                    ("time", None) => ("--:-- --".into(), false),
                     (_, Some(v)) => (v.into(), false),
                     (_, None) => hint().unwrap_or(("\u{200b}".into(), false)),
                 })
@@ -1012,12 +1189,6 @@ impl<'a> Builder<'a> {
             a::TEXTAREA => {
                 let text = doc.text(n);
                 Some(if text.is_empty() { hint().unwrap_or((text, false)) } else { (text, false) })
-            }
-            a::SELECT => {
-                let options: Vec<NodeId> = doc.all(n).filter(|&o| doc.is(o, a::OPTION)).collect();
-                let chosen = options.iter().find(|&&o| doc.el(o).is_some_and(|e| e.attr(a::SELECTED).is_some())).or(options.first());
-                let text = chosen.map(|&o| doc.text(o).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
-                Some((text + " \u{25be}", false))
             }
             _ => None,
         }
@@ -1064,18 +1235,22 @@ impl<'a> Builder<'a> {
                 let missing = found.as_ref().is_none_or(|r| r.natural == Natural::default());
                 // A picture that is not there shows its text in its place.
                 let alt = e.attr(a::ALT).is_some_and(|t| !t.is_empty());
-                if missing && alt && e.attr(a::WIDTH).is_none() && s.width.is_auto() && s.height.is_auto() {
+                if missing && alt && e.attr(a::WIDTH).is_none() && s.height.is_auto() && s.aspect_ratio.is_none() {
                     return None;
                 }
                 found.or(Some(Replaced { what: What::Image("".into()), natural: Natural::default() }))
             }
             a::INPUT => match &*e.attr(a::TYPE).unwrap_or("").to_ascii_lowercase() {
                 "image" => image(e.attr(a::SRC).map(str::to_owned)),
-                kind @ ("checkbox" | "radio") => {
+                "color" => {
+                    let chosen = e.attr(a::VALUE).and_then(|v| u32::from_str_radix(v.strip_prefix('#')?, 16).ok()).unwrap_or(0).to_be_bytes();
+                    Some(Replaced { what: What::Swatch(breener_css::Rgba([chosen[1], chosen[2], chosen[3], 255])), natural: Natural::default() })
+                }
+                kind @ ("checkbox" | "radio") if !s.plain => {
                     let size = Natural { width: Some(13.0), height: Some(13.0), ratio: None };
                     Some(Replaced { what: What::Check { round: kind == "radio", on: e.attr(a::CHECKED).is_some() }, natural: size })
                 }
-                "range" => Some(Replaced { what: What::Bar(0.5), natural: Natural { width: Some(129.0), height: Some(16.0), ratio: None } }),
+                "range" if !s.plain => Some(Replaced { what: What::Bar(0.5), natural: Natural { width: Some(129.0), height: Some(16.0), ratio: None } }),
                 _ => None,
             },
             a::VIDEO => {
@@ -1100,6 +1275,11 @@ impl<'a> Builder<'a> {
             _ => None,
         }
     }
+}
+
+/// Whether a `select` shows several of its lines.
+pub fn is_list(e: &Element) -> bool {
+    e.attr(Atom::new("multiple")).is_some() || e.attr(a::SIZE).and_then(|s| s.trim().parse::<u32>().ok()).is_some_and(|n| n > 1)
 }
 
 /// Text of blanks alone, which is nothing between the parts of a table or of a flex box even where blanks count.

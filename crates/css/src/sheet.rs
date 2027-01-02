@@ -1,7 +1,7 @@
 //! A style sheet as rules. Blocks inside blocks are taken apart here, so that the cascade sees one flat list:
 //! each rule with the media it needs and the layer it is in.
 
-use crate::media::{Cond, Media};
+use crate::media::{Around, Cond, Media};
 use crate::properties::{expand, longhands, modern, set};
 use crate::selector::{Reader, Selector, Space};
 use crate::style::{Prop, Style};
@@ -44,6 +44,8 @@ pub struct Rule {
     pub block: Rc<Block>,
     /// The place of its media in `Sheet::media`.
     pub media: Option<usize>,
+    /// The place of what it asks of the boxes around in `Sheet::around`.
+    pub around: Option<usize>,
     /// The place of its layer in `Sheet::layers`.
     pub layer: Option<usize>,
 }
@@ -61,15 +63,59 @@ pub struct FontFace {
     pub weight: (u16, u16),
     pub italic: bool,
     pub ranges: Vec<(u32, u32)>,
+    /// How much larger all of it is drawn.
+    pub adjust: f32,
+    /// How far its lines go up and down and how far they are apart, as parts of its size, in place of what the font says.
+    pub lines: [Option<f32>; 3],
     pub media: Option<usize>,
+}
+/// A name that a sheet gives to other forms of letters of a font, as in `@font-feature-values`.
+#[derive(Clone, Debug)]
+pub struct NamedForms {
+    pub family: Rc<str>,
+    pub kind: FormKind,
+    pub name: Rc<str>,
+    pub numbers: Vec<u16>,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FormKind {
+    Stylistic,
+    Set,
+    Character,
+    Swash,
+}
+impl FormKind {
+    pub(crate) fn read(word: &str) -> Option<Self> {
+        Some(match &*word.to_ascii_lowercase() {
+            "stylistic" => Self::Stylistic,
+            "styleset" => Self::Set,
+            "character-variant" => Self::Character,
+            "swash" => Self::Swash,
+            _ => return None,
+        })
+    }
+    /// What the font calls them, and with which value.
+    pub fn features(self, numbers: &[u16]) -> Vec<([u8; 4], u16)> {
+        let two = |a: u8, b: u8, n: u16| [a, b, b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8];
+        match (self, numbers) {
+            (Self::Set, all) => all.iter().filter(|n| (1..=20).contains(*n)).map(|n| (two(b's', b's', *n), 1)).collect(),
+            (Self::Character, [n, rest @ ..]) if (1..=99).contains(n) => vec![(two(b'c', b'v', *n), rest.first().copied().unwrap_or(1))],
+            (Self::Stylistic, [n, ..]) => vec![(*b"salt", *n)],
+            (Self::Swash, [n, ..]) => vec![(*b"swsh", *n), (*b"cswh", *n)],
+            _ => Vec::new(),
+        }
+    }
 }
 #[derive(Debug, Default)]
 pub struct Sheet {
     pub rules: Vec<Rule>,
     pub imports: Vec<Import>,
     pub fonts: Vec<FontFace>,
+    pub forms: Vec<NamedForms>,
     /// Media, each with the one around it.
     pub media: Vec<(Media, Option<usize>)>,
+    /// What rules ask of the boxes around, each with the one that is around it.
+    pub around: Vec<(Around, Option<usize>)>,
     /// Layers by their whole names, in the order in which they are first named.
     pub layers: Vec<Vec<Rc<str>>>,
 }
@@ -92,6 +138,7 @@ struct Builder<'a> {
 #[derive(Clone, Default)]
 struct Place {
     media: Option<usize>,
+    around: Option<usize>,
     layer: Option<usize>,
     depth: usize,
 }
@@ -260,7 +307,7 @@ impl Builder<'_> {
                         n = end + 1;
                     }
                     // A rule that nobody knows is as if it were not there.
-                    self.imports_done |= matches!(&**name, "media" | "supports" | "font-face" | "namespace" | "page" | "keyframes" | "counter-style" | "container" | "property" | "scope") || &**name == "layer" && t.get(end) == Some(&Token::Open('{'));
+                    self.imports_done |= matches!(&**name, "media" | "supports" | "font-face" | "font-feature-values" | "namespace" | "page" | "keyframes" | "counter-style" | "container" | "property" | "scope") || &**name == "layer" && t.get(end) == Some(&Token::Open('{'));
                 }
                 _ => {
                     self.imports_done = true;
@@ -308,7 +355,7 @@ impl Builder<'_> {
     fn push(&mut self, selectors: &Rc<[Selector]>, block: &mut Block, place: &Place) {
         if !block.is_empty() && self.sheet.rules.len() < MOST_RULES {
             let block = Rc::new(std::mem::take(block));
-            self.sheet.rules.push(Rule { selectors: selectors.clone(), block, media: place.media, layer: place.layer });
+            self.sheet.rules.push(Rule { selectors: selectors.clone(), block, media: place.media, around: place.around, layer: place.layer });
         }
     }
 
@@ -329,6 +376,11 @@ impl Builder<'_> {
             ("media", Some(block)) => {
                 let media = self.media(Media::read(head), place);
                 self.inside(block, Place { media: Some(media), ..deeper }, around);
+            }
+            ("container", Some(block)) => {
+                self.sheet.around.push((Around::read(head), place.around));
+                let own = self.sheet.around.len() - 1;
+                self.inside(block, Place { around: Some(own), ..deeper }, around);
             }
             ("supports", Some(block)) => {
                 let reader = self.reader.clone();
@@ -386,6 +438,29 @@ impl Builder<'_> {
                 self.reader.spaces.insert(prefix, space);
             }
             ("font-face", Some(block)) => self.font(block, place),
+            ("font-feature-values", Some(block)) => {
+                let families: Vec<Rc<str>> = commas(head).into_iter().map(|t| match trim(t) {
+                    [Token::Str(f)] => f.clone(),
+                    t => t.iter().filter_map(|t| if let Token::Ident(w) = t { Some(&**w) } else { None }).collect::<Vec<&str>>().join(" ").into(),
+                }).collect();
+                let mut n = 0;
+                while n < block.len() {
+                    let Token::At(kind) = &block[n] else { n += 1; continue };
+                    let open = until(block, n + 1, |t| *t == Token::Open('{'));
+                    if open >= block.len() {
+                        break;
+                    }
+                    let (inside, past) = block_of(block, open);
+                    n = past;
+                    let Some(kind) = FormKind::read(kind) else { continue };
+                    for one in inside.split(|t| *t == Token::Semicolon) {
+                        let [Token::Ident(name), rest @ ..] = trim(one) else { continue };
+                        let [Token::Colon, numbers @ ..] = trim(rest) else { continue };
+                        let numbers: Vec<u16> = numbers.iter().filter_map(|t| if let Token::Number(n, true) = t { Some(*n as u16) } else { None }).collect();
+                        self.sheet.forms.extend(families.iter().map(|f| NamedForms { family: f.clone(), kind, name: name.clone(), numbers: numbers.clone() }));
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -423,7 +498,7 @@ impl Builder<'_> {
     }
 
     fn font(&mut self, t: &[Token], place: &Place) {
-        let mut out = FontFace { family: "".into(), urls: Vec::new(), weight: (400, 400), italic: false, ranges: Vec::new(), media: place.media };
+        let mut out = FontFace { family: "".into(), urls: Vec::new(), weight: (400, 400), italic: false, ranges: Vec::new(), adjust: 1.0, lines: [None; 3], media: place.media };
         let c = Context::default();
         let mut list: Vec<Item> = Vec::new();
         items(t, &mut |item| list.push(item));
@@ -470,6 +545,18 @@ impl Builder<'_> {
                 }
                 "font-style" => out.italic = value.first().is_some_and(|t| t.is_ident("italic") || t.is_ident("oblique")),
                 "unicode-range" => out.ranges = ranges(value),
+                "size-adjust" | "ascent-override" | "descent-override" | "line-gap-override" => {
+                    let part = match value {
+                        [Token::Percent(p)] if *p >= 0.0 => Some(p / 100.0),
+                        _ => None,
+                    };
+                    match name.as_ref() {
+                        "ascent-override" => out.lines[0] = part,
+                        "descent-override" => out.lines[1] = part,
+                        "line-gap-override" => out.lines[2] = part,
+                        _ => out.adjust = part.filter(|p| *p > 0.0).unwrap_or(1.0),
+                    }
+                }
                 _ => {}
             }
         }
@@ -506,6 +593,7 @@ fn supports(t: &[Token], reader: &Reader) -> Option<bool> {
             }
         }
         [Token::Ident(_), ..] => {
+            // What the table of properties takes, and nothing else: a page leaves out its own way where this says yes.
             let mut out = Block::new();
             declaration(t, &mut out);
             Some(!out.is_empty())
@@ -631,9 +719,19 @@ mod tests {
     #[test]
     fn short_ones_are_taken_apart() {
         let all = rules("a { margin: 1px 2px; border: 1px solid; font: italic bold 12px/2 a, serif; flex: 1; background: url(a) no-repeat left / cover, red }");
-        assert_eq!(all[0].1.len(), 4 + 12 + 6 + 3 + 9);
+        // `font` has six parts of its own, and sets five back that it cannot name.
+        assert_eq!(all[0].1.len(), 4 + 12 + 11 + 3 + 9);
         assert_eq!(rules("a { margin: 1px solid; font: 12px; background: red, blue }"), []);
         assert_eq!(rules("a { margin: var(--x) } ")[0].1.len(), 4);
+    }
+
+    #[test]
+    fn forms_of_letters_have_names() {
+        let sheet = parse("@font-feature-values Font One, Two { @styleset { nice-style: 12 3; bad } @swash { fancy: 2; } @other { a: 1 } } a { color: red }", &|u| u.to_owned());
+        let all: Vec<_> = sheet.forms.iter().map(|f| (&*f.family, &*f.name, f.kind.features(&f.numbers))).collect();
+        let (set, swash) = (vec![(*b"ss12", 1), (*b"ss03", 1)], vec![(*b"swsh", 2), (*b"cswh", 2)]);
+        assert_eq!(all, [("Font One", "nice-style", set.clone()), ("Two", "nice-style", set), ("Font One", "fancy", swash.clone()), ("Two", "fancy", swash)]);
+        assert_eq!(sheet.rules.len(), 1);
     }
 
     #[test]

@@ -8,7 +8,8 @@ use crate::account::Hold;
 use crate::child::{self, File, Heard, Inbox, News, Process};
 use crate::draw::Brush;
 use breener_net::{may, FromNet, Mode, Space, ToNet, Who, LONGEST};
-use breener_page::paths;
+use breener_page::PICTURES;
+use breener_text::COLOR;
 use breener_page::scene::{FromPage, Item, Scene, ToPage, View, Want};
 use breener_url::Url;
 use breener_wire::Bytes;
@@ -46,6 +47,17 @@ pub struct Times {
     pub whole: Option<Duration>,
     /// As the page tells it: HTML, styles, boxes, and the list.
     pub parts: [u32; 4],
+}
+
+/// What of a page was on the screen already, for the one that asked to know it.
+#[derive(Clone, Copy, Default)]
+pub struct Drawn {
+    /// How many scenes there were before its own.
+    pub from: u64,
+    pub first: bool,
+    /// The area of the largest thing that was seen.
+    pub most: f32,
+    pub whole: bool,
 }
 
 /// Where a page that is on its way will stand in the history.
@@ -114,6 +126,7 @@ pub struct Tab {
     pub brush: Brush,
     pub zoom: f32,
     pub times: Times,
+    pub drawn: Drawn,
     told: f32,
     /// Counts up with each scene.
     pub turn: u64,
@@ -145,7 +158,7 @@ const ADDRESS: usize = 1 << 16;
 /// How many bytes may come for one page.
 const FOR_ONE: usize = 4 * LONGEST;
 /// The largest font of the system that a page gets as a whole, and how many bytes of them the window keeps at hand.
-const FONT: usize = 64 << 20;
+pub const FONT: usize = 64 << 20;
 const FONTS: usize = 96 << 20;
 /// How long the window listens before it looks at hands and eyes again.
 const LISTENS: Duration = Duration::from_millis(12);
@@ -171,6 +184,9 @@ pub struct Browser {
     /// A process that waits for the next page, so that it need not start then.
     spare: Option<(u64, Process<ToPage>)>,
     pub closed: Vec<Entry>,
+    /// What another program said, and where the elements of the page stand, if it asked for that.
+    pub told: Vec<String>,
+    pub places: Option<String>,
 }
 
 impl Browser {
@@ -193,6 +209,8 @@ impl Browser {
             fonts: HashMap::new(),
             spare: None,
             closed: Vec::new(),
+            told: Vec::new(),
+            places: None,
         };
         new.prepare();
         Ok(new)
@@ -200,6 +218,21 @@ impl Browser {
     /// What has a byte waiting when there is news.
     pub fn bell(&self) -> &PipeReader {
         &self.hear
+    }
+    /// Take lines from the standard input from now on, and what its end means.
+    pub fn obey(&self) {
+        let inbox = self.inbox.clone();
+        std::thread::spawn(move || {
+            let lines = std::io::stdin().lines().map_while(Result::ok).map(|line| inbox.put(News::Told(line))).count();
+            if lines > 0 {
+                inbox.put(News::Told("quit".into()));
+            }
+        });
+    }
+    pub fn ask_places(&self) {
+        if let Some(t) = self.tab() {
+            t.now.say(ToPage::Places);
+        }
     }
     pub fn net_pid(&self) -> Option<u32> {
         self.net.as_ref().map(Process::pid)
@@ -267,6 +300,7 @@ impl Browser {
             brush: Brush::default(),
             zoom: self.tab().map_or(1.0, |t| t.zoom),
             times: Times::default(),
+            drawn: Drawn::default(),
             told: 0.0,
             turn: 0,
         };
@@ -448,6 +482,8 @@ impl Browser {
             }
         }
         (tab.now, tab.title, tab.brush, tab.times) = (load, title, brush, times);
+        // What is empty until the page comes is not the page.
+        tab.drawn = Drawn { from: tab.turn + u64::from(scene.is_none()), ..Drawn::default() };
         (tab.gone, tab.notice, tab.loading, tab.told, tab.scroll) = (false, None, true, 0.0, (0.0, 0.0));
         tab.scrollers.clear();
         (tab.scene, tab._scene) = match scene {
@@ -559,6 +595,10 @@ impl Browser {
     fn hear(&mut self, news: News) -> bool {
         match news {
             News::Net(m) => self.hear_net(m),
+            News::Told(line) => {
+                self.told.push(line);
+                false
+            }
             News::NetGone => {
                 self.net = None;
                 let all: Vec<(u32, u64)> = self.asked.drain().collect();
@@ -685,7 +725,7 @@ impl Browser {
                 false
             }
             FromPage::Font { number, part: Some((from, len)) } => {
-                let bytes = paths(usize::from(number)).iter().find_map(|p| part(p, from, len));
+                let bytes = Some(PICTURES).filter(|p| number == COLOR && !p.is_empty()).and_then(|p| part(p, from, len));
                 if let Some(load) = self.tabs[at].load(next) {
                     load.say(ToPage::Font { number, bytes: bytes.map(Bytes) });
                 }
@@ -694,8 +734,7 @@ impl Browser {
             FromPage::Font { number, part: None } => {
                 let there = self.fonts.get(&number).cloned();
                 let bytes = there.unwrap_or_else(|| {
-                    let usual = |p: &&String| std::fs::metadata(p).is_ok_and(|m| m.len() <= FONT as u64);
-                    let new = paths(usize::from(number)).iter().filter(usual).find_map(|p| std::fs::read(p).ok()).map(Rc::new);
+                    let new = crate::draw::bytes(number).map(Rc::new);
                     let size = |f: &Option<Rc<Vec<u8>>>| f.as_ref().map_or(0, |b| b.len());
                     if self.fonts.values().map(size).sum::<usize>() + size(&new) > FONTS {
                         self.fonts.clear();
@@ -726,6 +765,10 @@ impl Browser {
                     self.scroll_to(at, y);
                 }
                 shown
+            }
+            FromPage::Places { text } => {
+                self.places = Some(text);
+                false
             }
             FromPage::Times { parts } => {
                 if !next {

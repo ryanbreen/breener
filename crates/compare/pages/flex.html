@@ -1,0 +1,7 @@
+<!doctype html><meta charset=utf-8><title>Flex</title>
+<style>body{font:15px/1.4 Helvetica;margin:20px}.f{display:flex;background:#eee;margin-bottom:12px}.f>*{background:#bcd;border:1px solid #567;padding:6px}.g{gap:10px}.w{flex-wrap:wrap}.w>*{width:180px}</style>
+<div class=f><div>one</div><div>two is longer</div><div>three</div></div><div class="f g"><div style=flex:1>1</div><div style=flex:2>2, twice the room</div><div style="flex:0 0 100px">100</div></div>
+<div class=f style=justify-content:space-between><div>left</div><div>middle</div><div>right</div></div><div class="f g" style=justify-content:center><div>in</div><div>the middle</div></div>
+<div class="f g w"><div>a</div><div>b with a text that takes a second line in it</div><div>c</div><div>d</div><div>e</div><div style=flex-grow:1>f grows</div><div>g</div></div>
+<div class=f><div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">A text that is much too long to be in a line with others, so it is cut off, and three dots say so, because its box may become smaller than what it holds, which is not so by itself, and this is the end of it, at last, after one more word</div><div style=flex-shrink:0>never smaller</div></div>
+<div class=f><div style=margin-right:auto>pushed away</div><div>others</div><div style=order:-1>first by its order</div></div>

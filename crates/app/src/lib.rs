@@ -9,6 +9,7 @@ mod icons;
 mod px;
 mod shelf;
 pub mod picture;
+pub mod remote;
 pub mod script;
 pub mod window;
 mod words;

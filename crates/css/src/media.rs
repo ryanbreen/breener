@@ -1,5 +1,6 @@
 //! Media queries level 4.
 
+use crate::style::Container;
 use crate::syntax::{commas, past_block, trim, Token};
 use crate::values::{length, number, part, Context};
 
@@ -46,11 +47,44 @@ impl Media {
     }
     pub fn holds(&self, env: &Env) -> bool {
         self.0.is_empty() || self.0.iter().any(|q| {
-            let inside = q.cond.as_ref().map_or(Some(true), |c| c.holds(&|t| feature(t, env)));
+            let inside = q.cond.as_ref().map_or(Some(true), |c| c.holds(&|t| feature(t, &|n| value_of(n, env), &Context::default())));
             match (q.kind, inside) {
                 (true, None) => false,
                 (kind, inside) => (kind && inside == Some(true)) != q.not,
             }
+        })
+    }
+}
+
+/// What a rule asks of the boxes around: one of these has to hold for the nearest box that can say it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Around(Vec<(Option<std::rc::Rc<str>>, Option<Cond>)>);
+impl Around {
+    pub fn read(t: &[Token]) -> Self {
+        Self(commas(t).into_iter().filter_map(|t| {
+            let t = trim(t);
+            let (name, rest) = match t {
+                [Token::Ident(n), rest @ ..] if !n.eq_ignore_ascii_case("not") => (Some(n.clone()), trim(rest)),
+                t => (None, t),
+            };
+            Some((name, if rest.is_empty() { None } else { Some(Cond::read(rest, true)?) }))
+        }).collect())
+    }
+    /// SIZE gives the size of the nearest box with a name that says its width, or both, and the size of its letters. PAGE
+    /// has the size of the root's letters, and that of the window.
+    pub fn holds(&self, page: &Context, size: &dyn Fn(Option<&str>, Container) -> Option<((f32, f32), f32)>) -> bool {
+        self.0.iter().any(|(name, cond)| {
+            let Some(cond) = cond else { return size(name.as_deref(), Container::No).is_some() };
+            let kind = if cond.tall() { Container::Both } else { Container::Width };
+            let Some(((w, h), em)) = size(name.as_deref(), kind) else { return false };
+            let value = |name: &str| Some(match name {
+                "width" | "inline-size" => Value::Number(w),
+                "height" | "block-size" => Value::Number(h),
+                "aspect-ratio" => Value::Number(w / h.max(1.0)),
+                "orientation" => Value::Word(if h >= w { "portrait" } else { "landscape" }),
+                _ => return None,
+            });
+            cond.holds(&|t| feature(t, &value, &Context { em, near: (w, h), ..*page })) == Some(true)
         })
     }
 }
@@ -141,6 +175,14 @@ impl Cond {
             _ => None,
         }
     }
+    /// Whether it asks for a height.
+    fn tall(&self) -> bool {
+        match self {
+            Self::Not(c) => c.tall(),
+            Self::And(all) | Self::Or(all) => all.iter().any(Self::tall),
+            Self::Feature(t) => t.iter().any(|t| matches!(t, Token::Ident(n) if ["height", "block-size", "aspect-ratio", "orientation"].iter().any(|w| n.to_ascii_lowercase().ends_with(w)))),
+        }
+    }
     pub fn holds(&self, feature: &dyn Fn(&[Token]) -> Option<bool>) -> Option<bool> {
         match self {
             Self::Not(c) => c.holds(feature).map(|b| !b),
@@ -188,9 +230,8 @@ fn value_of(name: &str, env: &Env) -> Option<Value> {
     })
 }
 
-fn amount(t: &[Token]) -> Option<f32> {
+fn amount(t: &[Token], c: &Context) -> Option<f32> {
     let t = trim(t);
-    let c = Context::default();
     if let [Token::Dim(n, unit)] = t {
         match &**unit {
             "dppx" | "x" => return Some(*n),
@@ -199,16 +240,16 @@ fn amount(t: &[Token]) -> Option<f32> {
             _ => {}
         }
     }
-    if let Some(n) = number(t, &c) {
+    if let Some(n) = number(t, c) {
         return Some(n);
     }
     if let Some(at) = t.iter().position(|t| *t == Token::Delim('/')) {
-        return Some(part(trim(&t[..at]), &c)? / number(trim(&t[at + 1..]), &c)?);
+        return Some(part(trim(&t[..at]), c)? / number(trim(&t[at + 1..]), c)?);
     }
-    length(t, &c)?.of(None)
+    length(t, c)?.exact(None)
 }
 
-fn feature(t: &[Token], env: &Env) -> Option<bool> {
+fn feature(t: &[Token], value_of: &dyn Fn(&str) -> Option<Value>, c: &Context) -> Option<bool> {
     let compare = |x: f32, op: &str, y: f32| match op {
         "<" => x < y,
         "<=" => x <= y,
@@ -220,7 +261,7 @@ fn feature(t: &[Token], env: &Env) -> Option<bool> {
         let name = name.to_ascii_lowercase();
         let rest = trim(rest);
         if rest.is_empty() {
-            return Some(match value_of(&name, env)? {
+            return Some(match value_of(&name)? {
                 Value::Number(n) => n != 0.0,
                 Value::Word(w) => w != "none" && w != "no-preference",
             });
@@ -234,8 +275,8 @@ fn feature(t: &[Token], env: &Env) -> Option<bool> {
                     None => (None, name),
                 },
             };
-            return match value_of(&name, env)? {
-                Value::Number(n) => Some(compare(n, least.unwrap_or("="), amount(value)?)),
+            return match value_of(&name)? {
+                Value::Number(n) => Some(compare(n, least.unwrap_or("="), amount(value, c)?)),
                 Value::Word(w) => match trim(value) {
                     [Token::Ident(v)] if least.is_none() => Some(v.eq_ignore_ascii_case(w)),
                     _ => None,
@@ -262,11 +303,11 @@ fn feature(t: &[Token], env: &Env) -> Option<bool> {
         return None;
     }
     let side = |t: &[Token]| match trim(t) {
-        [Token::Ident(name)] => match value_of(&name.to_ascii_lowercase(), env)? {
+        [Token::Ident(name)] => match value_of(&name.to_ascii_lowercase())? {
             Value::Number(n) => Some(n),
             Value::Word(_) => None,
         },
-        t => amount(t),
+        t => amount(t, c),
     };
     let sides: Vec<f32> = sides.iter().map(|t| side(t)).collect::<Option<_>>()?;
     Some(ops.iter().enumerate().all(|(n, op)| compare(sides[n], op, sides[n + 1])))

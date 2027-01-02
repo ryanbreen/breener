@@ -134,6 +134,33 @@ pub enum Family {
     Cursive,
     Fantasy,
     Math,
+    /// The one of the system's own windows, the same with round ends, its serif, and its font for code.
+    System,
+    Rounded,
+    SystemSerif,
+    Code,
+}
+/// The languages whose letters have fonts of their own for the plain names of CSS.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Script {
+    #[default]
+    Other,
+    Japanese,
+    Chinese,
+    Korean,
+    Hindi,
+}
+impl Script {
+    /// By the value of `lang`.
+    pub fn of(lang: &str) -> Self {
+        match &*lang.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase() {
+            "ja" => Self::Japanese,
+            "zh" | "yue" | "wuu" => Self::Chinese,
+            "ko" => Self::Korean,
+            "hi" | "mr" | "ne" => Self::Hindi,
+            _ => Self::Other,
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum LineHeight {
@@ -190,10 +217,26 @@ pub enum Image {
     Url(Rc<str>),
     Gradient(Rc<Gradient>),
 }
+/// How the colors of a gradient go.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Spread {
+    Straight,
+    /// From a place outwards, as a circle or in the shape of the box.
+    Round { circle: bool, reach: Reach, at: (Len, Len) },
+    /// Around a place. Parts of its stops are parts of the way around.
+    Around { at: (Len, Len) },
+}
+/// How far a round gradient goes: to a side or a corner, or as far as it says.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Reach {
+    To { far: bool, corner: bool },
+    Is(Len, Len),
+}
 #[derive(PartialEq, Debug)]
 pub struct Gradient {
-    pub round: bool,
-    /// The direction of a straight one in degrees, where 0 is up. Or a corner: right, and down.
+    pub shape: Spread,
+    /// The direction of a straight one in degrees, where 0 is up, or where one that goes around begins. Or a corner:
+    /// right, and down.
     pub angle: f32,
     pub corner: Option<(f32, f32)>,
     pub repeats: bool,
@@ -286,6 +329,15 @@ pub struct GridFlow {
     pub dense: bool,
 }
 
+/// Whether rules can ask for the size of a box: for its width, or for both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Container {
+    #[default]
+    No,
+    Width,
+    Both,
+}
+
 macro_rules! properties {
     ($($variant:ident $name:literal $inherited:ident [$($field:tt)*])*) => {
         /// A property that has a place of its own in a style.
@@ -320,6 +372,11 @@ properties! {
     FontWeight "font-weight" yes [font_weight]
     FontStyle "font-style" yes [italic]
     FontVariant "font-variant-caps" yes [variant]
+    FontNumeric "font-variant-numeric" yes [numeric]
+    FontAlternates "font-variant-alternates" yes [alternates]
+    FontLigatures "font-variant-ligatures" yes [separate]
+    FontFeatures "font-feature-settings" yes [features]
+    FontVariations "font-variation-settings" yes [axis_weight]
     LineHeight "line-height" yes [line_height]
     LetterSpacing "letter-spacing" yes [letter_spacing]
     WordSpacing "word-spacing" yes [word_spacing]
@@ -339,6 +396,9 @@ properties! {
     Visibility "visibility" yes [visibility]
     Cursor "cursor" yes [cursor]
     PointerEvents "pointer-events" yes [pointer_events]
+    Appearance "appearance" no [plain]
+    ContainerType "container-type" no [container]
+    ContainerName "container-name" no [container_name]
     ListStyleType "list-style-type" yes [list_style]
     ListStylePosition "list-style-position" yes [list_position]
     ListStyleImage "list-style-image" yes [list_image]
@@ -422,6 +482,7 @@ properties! {
     TransformOrigin "transform-origin" no [transform_origin]
     BoxShadow "box-shadow" no [shadows]
     Isolation "isolation" no [isolation]
+    Contain "contain" no [contain]
     Clip "clip" no [clip]
     ClipPath "clip-path" no [clip_path]
     Content "content" no [content]
@@ -463,10 +524,13 @@ properties! {
     ColumnCount "column-count" no [column_count]
     ColumnWidth "column-width" no [column_width]
     ColumnSpan "column-span" no [column_span]
+    ScrollbarWidth "scrollbar-width" no [bar_width]
+    ScrollbarColor "scrollbar-color" yes [bar_color]
     ColumnRuleWidth "column-rule-width" no [rule_width]
     ColumnRuleStyle "column-rule-style" no [rule_style]
     ColumnRuleColor "column-rule-color" no [rule_color]
     FieldWidth "-breener-field-width" no [field]
+    FieldLines "-breener-field-lines" no [field_lines]
     Control "-breener-control" no [control]
     LineClamp "-webkit-line-clamp" no [line_clamp]
     Fill "fill" yes [fill]
@@ -518,7 +582,20 @@ pub struct Style {
     pub font_size: f32,
     pub font_weight: u16,
     pub italic: bool,
+    /// The size was said as a length, or comes from one that was. It is the same for fixed fonts then.
+    pub exact_size: bool,
+    /// Not a property: what the nearest `lang` says.
+    pub script: Script,
     pub variant: Variant,
+    /// Features of fonts that are on or off: those for digits, and those that are named as the font does.
+    pub numeric: Rc<[([u8; 4], u16)]>,
+    /// Other forms of letters, by the names that a sheet gave them.
+    pub alternates: Rc<[(crate::FormKind, Rc<str>)]>,
+    pub features: Rc<[([u8; 4], u16)]>,
+    /// What `font-variation-settings` says of the weight, the one axis that it can set here.
+    pub axis_weight: Option<u16>,
+    /// Whether letters are not joined into one sign.
+    pub separate: bool,
     pub line_height: LineHeight,
     pub letter_spacing: f32,
     pub word_spacing: f32,
@@ -540,6 +617,10 @@ pub struct Style {
     pub visibility: Visibility,
     pub cursor: Cursor,
     pub pointer_events: PointerEvents,
+    /// Whether a control of a form does without the look that it has by itself.
+    pub plain: bool,
+    pub container: Container,
+    pub container_name: Rc<[Rc<str>]>,
     pub list_style: ListStyle,
     pub list_position: ListPosition,
     pub list_image: Image,
@@ -613,6 +694,8 @@ pub struct Style {
     pub transform_origin: (Len, Len),
     pub shadows: Rc<[Shadow]>,
     pub isolation: Isolation,
+    /// What `contain` keeps in the box: its layout, and what it paints.
+    pub contain: (bool, bool),
     /// The old `clip: rect()`: top, right, bottom, and left.
     pub clip: Option<[Len; 4]>,
     /// `inset()` of `clip-path`, the one shape that is known.
@@ -661,6 +744,13 @@ pub struct Style {
     pub rule_color: Color,
     /// How wide a field for text is when nothing says how wide it shall be.
     pub field: Option<f32>,
+    /// How many lines one has room for when nothing says how high it shall be.
+    pub field_lines: Option<f32>,
+    /// How wide and how high its bars for scrolling are, if the page says so. They take their room from what is in it.
+    pub bars: [f32; 2],
+    /// Whether the standard's own properties say something of its bars. Then `::-webkit-scrollbar` has no say.
+    pub bar_width: bool,
+    pub bar_color: bool,
     pub line_clamp: Option<u32>,
     /// The custom properties, which all are inherited.
     pub custom: Rc<Custom>,
@@ -707,7 +797,14 @@ impl Style {
             font_size: 16.0,
             font_weight: 400,
             italic: false,
+            exact_size: false,
+            script: Script::Other,
             variant: Variant::Normal,
+            numeric: Rc::new([]),
+            alternates: Rc::new([]),
+            features: Rc::new([]),
+            axis_weight: None,
+            separate: false,
             line_height: LineHeight::Normal,
             letter_spacing: 0.0,
             word_spacing: 0.0,
@@ -727,6 +824,9 @@ impl Style {
             visibility: Visibility::Visible,
             cursor: Cursor::Auto,
             pointer_events: PointerEvents::Auto,
+            plain: false,
+            container: Container::No,
+            container_name: Rc::new([]),
             list_style: ListStyle::Name("disc".into()),
             list_position: ListPosition::Outside,
             list_image: Image::None,
@@ -792,6 +892,7 @@ impl Style {
             transform_origin: (Len::Part(0.5), Len::Part(0.5)),
             shadows: Rc::new([]),
             isolation: Isolation::Auto,
+            contain: (false, false),
             clip: None,
             clip_path: None,
             content: Content::Normal,
@@ -834,6 +935,10 @@ impl Style {
             rule_style: BorderStyle::None,
             rule_color: Color::Current,
             field: None,
+            field_lines: None,
+            bars: [0.0; 2],
+            bar_width: false,
+            bar_color: false,
             line_clamp: None,
             custom: Rc::default(),
         })

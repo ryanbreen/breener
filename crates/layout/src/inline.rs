@@ -127,7 +127,7 @@ struct Group {
     base: f32,
 }
 
-const SMALL_CAPS: f32 = 0.8;
+const SMALL_CAPS: f32 = 0.7;
 
 impl Layout<'_> {
     pub(crate) fn rise(&self, s: &Style) -> Rise {
@@ -143,6 +143,7 @@ impl Layout<'_> {
             LineHeight::Times(n) => n * s.font_size,
             LineHeight::Px(px) => px,
         };
+        let line = breener_css::whole_parts(line);
         let above = m.ascent + ((line - m.ascent - m.descent) / 2.0).floor();
         Rise { up: m.ascent, down: m.descent, above, below: line - above, x: m.x }
     }
@@ -189,9 +190,13 @@ impl Layout<'_> {
                 spaces: s.collapse == Collapse::BreakSpaces,
             }
         });
-        // A line may end beside a box in it even where a blank that holds words together is (CSS Text, section 5.1).
+        // A line may end beside a box in it whatever stands there, but for what only joins (CSS Text, section 5.1), and
+        // behind a blank whatever comes, as in all browsers.
+        let joins = |c: char| c != '\u{a0}' && (c == '\u{200d}' || breener_text::breaks::only_joins(c));
         for n in 1..run.text.len() {
-            if matches!((run.text[n - 1], run.text[n]), ('\u{a0}', '\u{fffc}') | ('\u{fffc}', '\u{a0}')) {
+            let (x, y) = (run.text[n - 1], run.text[n]);
+            let beside = (x == '\u{fffc}' || y == '\u{fffc}') && !joins(x) && !joins(y);
+            if ends[n] == Break::No && (beside || x == ' ') && !matches!(y, ' ' | '\t' | '\n' | '\r' | '\u{200b}' | '\u{fe0f}') && !breener_text::is_mark(y) {
                 ends[n] = Break::May;
             }
         }
@@ -254,6 +259,39 @@ impl Layout<'_> {
         bits.push(b);
     }
 
+    /// Put the forms of the fonts for letters where the page does not say that it wants the plain ones.
+    fn forms(&self, s: &Style, chars: &mut [char], looks: &[(Face, f32)], ends: &[Break]) {
+        let mut features: Vec<([u8; 4], u16)> = s.features.iter().chain(s.numeric.iter()).copied().chain(self.fonts.named(s)).collect();
+        match s.variant {
+            Variant::Normal => {}
+            Variant::AllSmallCaps => features.extend([(*b"smcp", 1), (*b"c2sc", 1)]),
+            _ => features.push((*b"smcp", 1)),
+        }
+        let joins = s.letter_spacing == 0.0 && !s.separate && !features.contains(&(*b"liga", 0));
+        let mut last: Option<(Face, Option<Rc<breener_text::Forms>>)> = None;
+        let mut n = 0;
+        while n < chars.len() {
+            let (face, size) = looks[n];
+            if last.as_ref().is_none_or(|l| l.0 != face) {
+                last = Some((face, self.fonts.forms(face)));
+            }
+            let here = n;
+            n += 1;
+            let Some(forms) = last.as_ref().and_then(|l| l.1.as_ref()) else { continue };
+            if let Some((sign, many)) = forms.joined(&chars[here..]).filter(|_| joins) {
+                if looks[here..here + many].iter().all(|l| *l == (face, size)) && ends[here + 1..here + many].iter().all(|e| *e == Break::No) {
+                    chars[here] = sign;
+                    chars[here + 1..here + many].fill(breener_text::NOTHING);
+                    n = here + many;
+                    continue;
+                }
+            }
+            if let Some(c) = forms.with(chars[here], &features).filter(|_| !features.is_empty()) {
+                chars[here] = c;
+            }
+        }
+    }
+
     fn shape_text(&self, out: &mut Shaped, (from, to): (usize, usize), id: BoxId, ends: &[Break], levels: &[u8], base: u8) {
         let s = self.style(id);
         let spec = Spec::of(s);
@@ -291,19 +329,28 @@ impl Layout<'_> {
             }
             let c = &mut chars[n];
             let mut size = s.font_size;
-            if caps && (c.is_lowercase() || s.variant == Variant::AllSmallCaps && c.is_alphabetic()) {
+            let own = |tag| self.fonts.face(&spec, *c).and_then(|f| self.fonts.forms(f)).is_some_and(|f| f.with(*c, &[(tag, 1)]).is_some());
+            if caps && own(if c.is_lowercase() { *b"smcp" } else { *b"c2sc" }) {
+                // The font has small letters of its own for this, which it gets with the other forms.
+            } else if caps && (c.is_lowercase() || s.variant == Variant::AllSmallCaps) {
                 let mut up = c.to_uppercase();
                 if let (Some(u), None) = (up.next(), up.next()) {
                     *c = u;
                 }
                 size *= SMALL_CAPS;
             }
-            if *c == ' ' || (*c as u32) < 0x7f {
+            if c.is_control() && !breener_text::is_invisible(*c) {
+                // The first font shows that it does not know these.
+                face = first;
+            } else if *c == ' ' || (*c as u32) < 0x7f {
                 face = self.fonts.face(&spec, *c).unwrap_or(first);
             } else if !breener_text::is_invisible(*c) && !breener_text::is_mark(*c) {
                 face = Some(Face { number: breener_text::COLOR, ..Face::default() }).filter(|_| asked && self.fonts.has_picture(*c)).or_else(|| self.fonts.face(&spec, *c)).unwrap_or(first);
             }
             looks.push((face, size));
+        }
+        if looks.iter().any(|l| l.0 != first || self.fonts.forms(l.0).is_some()) {
+            self.forms(s, &mut out.chars[from..to], &looks, &ends[from..to]);
         }
         let mut start = 0;
         while start < looks.len() {
@@ -436,12 +483,12 @@ impl Layout<'_> {
         let (mut min, mut max) = (0.0f32, 0.0f32);
         // What cannot be cut, the line so far, and the blanks at the end of both.
         let indent = self.style(block).text_indent.of(None).unwrap_or(0.0);
-        let (mut word, mut line, mut blank) = (indent.max(0.0), 0.0f32, 0.0f32);
+        let (mut word, mut line, mut blank) = (indent, 0.0f32, 0.0f32);
         // The part of those that is never left out.
         let mut stays = 0.0f32;
         for b in &shaped.bits {
             if b.ends != Break::No {
-                min = min.max(word);
+                min = min.max(word + self.hyphen_before(&shaped, b));
                 word = 0.0;
             }
             match b.what {
@@ -549,6 +596,7 @@ impl Layout<'_> {
         let mut atoms: HashMap<BoxId, (Frag, Out)> = HashMap::new();
         let mut carry: Vec<BoxId> = Vec::new();
         let (mut i, mut y) = (0, 0.0f32);
+        let marked = self.tree[block].marker.as_ref().filter(|_| first).map(|m| self.marked(m));
         // Floats before this bit have their place.
         let mut done = 0;
         let mut waiting: Vec<(Frag, Out)> = Vec::new();
@@ -559,8 +607,9 @@ impl Layout<'_> {
             let (end, forced, band) = loop {
                 let (mut l, mut r) = floats.band(at.0, at.0 + w, at.1 + y, guess);
                 let mut room = r - l - less;
-                // A float is a little wider than its text, and takes that from what stands beside it.
-                let slack = |room: f32| if room < w - less - 0.005 { 0.04 } else { 0.01 };
+                // Places are kept to a 64th of a pixel, and one of those is nothing. A float is a little wider than its text,
+                // and takes that from what stands beside it.
+                let slack = if room < w - less - 0.005 { 0.04 } else { 1.0 / 64.0 };
                 let (mut x, mut blank) = (indent, 0.0f32);
                 let mut cut: Option<usize> = None;
                 let mut any = false;
@@ -573,10 +622,10 @@ impl Layout<'_> {
                         if b.ends == Break::Must {
                             break (b.at as usize, true);
                         }
-                        if x - blank > room + slack(room) {
+                        if x - blank > room + slack {
                             break (b.at as usize, false);
                         }
-                        if x - blank + hyphen <= room + slack(room) || cut.is_none() {
+                        if x - blank + hyphen <= room + slack || cut.is_none() {
                             cut = Some(b.at as usize);
                         }
                     }
@@ -628,7 +677,7 @@ impl Layout<'_> {
                                 let f = self.alone(b.id, &Space::shrink(w, h), &mut own);
                                 let s = self.style(b.id);
                                 let wide = f.w + s.margin[1].or_zero(w) + s.margin[3].or_zero(w);
-                                if waiting.is_empty() && (!any || x - blank + wide <= room + slack(room)) {
+                                if waiting.is_empty() && (!any || x - blank + wide <= room + slack) {
                                     all.frags.push(self.float(f, own, w, y, floats, at, out));
                                     (l, r) = floats.band(at.0, at.0 + w, at.1 + y, guess);
                                     room = r - l - less;
@@ -646,8 +695,8 @@ impl Layout<'_> {
                     }
                     // What ends right behind it can take some of the room back.
                     let back = |b: &Bit| if b.what == What::Close(true) { let (m, p) = self.side(b.id, false, w); Some(m + p) } else { None };
-                    let over = counts && adds > 0.0 && x + adds > room + slack(room);
-                    if over && x + adds + bits[k + 1..].iter().map_while(back).sum::<f32>().min(0.0) > room + slack(room) {
+                    let over = counts && adds > 0.0 && x + adds > room + slack;
+                    if over && x + adds + bits[k + 1..].iter().map_while(back).sum::<f32>().min(0.0) > room + slack {
                         if let Some(at) = cut {
                             break (at, false);
                         }
@@ -661,7 +710,7 @@ impl Layout<'_> {
                         if splits {
                             let mut wide = x;
                             let mut n = b.from;
-                            while n < b.to && wide + shaped.adv[n as usize] <= room + slack(room) {
+                            while n < b.to && wide + shaped.adv[n as usize] <= room + slack {
                                 wide += shaped.adv[n as usize];
                                 n += 1;
                             }
@@ -701,7 +750,7 @@ impl Layout<'_> {
                     y = floats.lower_from(at.1, y);
                     continue;
                 }
-                let line = self.line(block, &shaped, &bits[i..end], &carry, (w, h), (l, room + less, indent), forced || end == bits.len(), most == Some(all.count + 1) && end < bits.len(), &atoms, strut);
+                let line = self.line(block, &shaped, &bits[i..end], &carry, (w, h), (l, room + less, indent), forced || end == bits.len(), most == Some(all.count + 1) && end < bits.len(), &atoms, strut, marked.filter(|_| all.count == 0));
                 // A line that became higher than it was thought to be can meet a float further down.
                 let Some((mut frag, mut own)) = line else { break (end, forced, None) };
                 if frag.h > guess && tries < 3 {
@@ -724,8 +773,11 @@ impl Layout<'_> {
                     _ => {}
                 }
             }
-            if let Some((_, own)) = band.as_ref().filter(|b| b.0.base.is_none()) {
+            if let Some((frag, own)) = band.as_ref().filter(|b| b.0.base.is_none()) {
                 out.extend(own.iter().cloned());
+                if !frag.children.is_empty() {
+                    all.frags.push(frag.clone());
+                }
             } else if let Some((frag, own)) = band {
                 if most.is_none_or(|m| all.count < m) {
                     let base = frag.base.map(|b| b + y);
@@ -781,7 +833,7 @@ impl Layout<'_> {
     /// One line. None if there is nothing in it that anybody sees.
     #[allow(clippy::too_many_arguments)]
     fn line(&self, block: BoxId, shaped: &Shaped, bits: &[Bit], carry: &[BoxId], (w, h): (f32, Option<f32>), (left, room, indent): (f32, f32, f32), last: bool, clamped: bool,
-        atoms: &HashMap<BoxId, (Frag, Out)>, strut: Rise) -> Option<(Frag, Out)> {
+        atoms: &HashMap<BoxId, (Frag, Out)>, strut: Rise, marked: Option<Rise>) -> Option<(Frag, Out)> {
         let s = self.style(block);
         let quirks = self.quirks == Quirks::Yes;
         let node = |id, parent, open, place, rise| Node { id, parent, kids: Vec::new(), open, close: false, x0: f32::INFINITY, x1: f32::NEG_INFINITY, parts: Vec::new(), place, group: 0, base: 0.0, rise };
@@ -794,7 +846,7 @@ impl Layout<'_> {
             nodes.push(node(id, here, false, (0, 0.0), self.rise(self.style(id))));
             here = n;
         }
-        let solid = |b: &Bit| matches!(b.what, What::Word | What::Tab | What::Atom | What::Blank(false) | What::Br | What::Newline);
+        let solid = |b: &Bit| matches!(b.what, What::Word | What::Tab | What::Atom | What::Blank(false));
         // Blanks at the ends are left out.
         let end = bits.iter().rposition(solid).map_or(0, |n| n + 1);
         let (mut lead, mut started, mut any) = (0.0f32, false, false);
@@ -843,11 +895,18 @@ impl Layout<'_> {
         if !any {
             // What is placed elsewhere still needs to know where it was.
             let own: Out = bits.iter().filter(|b| b.what == What::Placed).map(|b| if self.style(b.id).in_line { Placed::new(b.id, left, 0.0, room) } else { Placed::new(b.id, 0.0, 0.0, w) }).collect();
-            if own.is_empty() {
+            // So does an empty box, which a link can lead to.
+            let boxes: Vec<Frag> = bits.iter().filter(|b| b.what == What::Open(true)).map(|b| {
+                let mut f = Frag::new(b.id, Piece::Box);
+                f.x = if s.is_rtl() { room } else { 0.0 };
+                f
+            }).collect();
+            if own.is_empty() && boxes.is_empty() {
                 return None;
             }
             let mut frag = Frag::new(block, Piece::Line);
             (frag.x, frag.w) = (left, room);
+            frag.children = boxes.into();
             return Some((frag, own));
         }
         if let (Some(l), true) = (leaves.last_mut(), lead != 0.0) {
@@ -1064,6 +1123,9 @@ impl Layout<'_> {
         if counts(0, &nodes) {
             add(&mut groups, 0, -strut.above, strut.below);
         }
+        if let Some(m) = marked {
+            add(&mut groups, 0, -m.above, m.below);
+        }
         for n in 1..nodes.len() {
             let (parent, rise, style) = (nodes[n].parent, nodes[n].rise, self.style(nodes[n].id));
             let (up_rise, up_style) = (nodes[parent].rise, self.style(nodes[parent].id));
@@ -1096,8 +1158,16 @@ impl Layout<'_> {
             let whole = f.h + mt + mb;
             let scrolls = style.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
             let up = match (f.last, scrolls, &self.tree[l.bit.id].kind) {
+                // What stands for a mark of a form stands on the line itself.
+                (_, _, Kind::Replaced(crate::tree::Replaced { what: crate::tree::What::Check { .. } | crate::tree::What::Bar(_) | crate::tree::What::Swatch(_), .. })) => whole - mb,
+                (_, _, Kind::Replaced(crate::tree::Replaced { what: crate::tree::What::Dot(_), .. })) => {
+                    let (up, _) = self.dot(style);
+                    up - self.dot_top(up)
+                }
                 (_, _, Kind::Replaced(_)) => whole,
-                (Some(b), false, _) => mt + if matches!(style.display, Display::InlineTable | Display::InlineFlex | Display::InlineGrid) { f.base.unwrap_or(b) } else { b },
+                // Only a box of blocks stands on its lower edge when it cuts what is in it.
+                (last, _, _) if f.base.or(last).is_some() && matches!(style.display, Display::InlineTable | Display::InlineFlex | Display::InlineGrid) => mt + f.base.or(last).unwrap_or(0.0),
+                (Some(b), false, _) => mt + b,
                 _ => whole,
             };
             let parent = &nodes[l.node];
@@ -1185,8 +1255,9 @@ impl Layout<'_> {
 /// How far the base of a box goes down from that of the box around it.
 fn lift(v: &VerticalAlign, up: Rise, style: &Style, (above, below): (f32, f32), (asc, desc): (f32, f32), line: f32) -> f32 {
     match v {
-        VerticalAlign::Sub => style.font_size * 0.2,
-        VerticalAlign::Super => style.font_size * -0.34,
+        // As far as other browsers move them.
+        VerticalAlign::Sub => style.font_size / 5.0 + 1.0,
+        VerticalAlign::Super => -style.font_size / 3.0 - 1.0,
         VerticalAlign::Middle => (above - below) / 2.0 - up.x / 2.0,
         VerticalAlign::TextTop => asc - up.up + (above - asc),
         VerticalAlign::TextBottom => up.down - desc - (below - desc),
@@ -1335,9 +1406,19 @@ impl Drawn<'_, '_> {
             shown.push('\u{2026}');
         }
         let changed = b.level % 2 == 1 || l.hyphen || chars.iter().any(|c| breener_text::is_invisible(*c) || *c as u32 >= 0xfb50);
-        let says = changed.then(|| chars.iter().filter(|c| !breener_text::is_invisible(**c)).collect::<String>().into());
+        let says = changed.then(|| {
+            let forms = if chars.iter().any(|c| breener_text::Forms::is_form(*c)) { self.layout.fonts.forms(b.face) } else { None };
+            let mut out = String::new();
+            for &c in chars.iter().filter(|c| !breener_text::is_invisible(**c)) {
+                match forms.as_ref().and_then(|f| f.says(c)) {
+                    Some(s) => out.push_str(s),
+                    None => out.push(c),
+                }
+            }
+            out.into()
+        });
         let spacing = self.layout.style(b.id).letter_spacing;
         let pinned = self.layout.fonts.pinned(b.face, b.size, spacing, &shown);
-        Text { shown: shown.into(), says, face: b.face, size: b.size, spacing, pinned, blank: l.blank }
+        Text { shown: shown.into(), says, face: b.face, size: b.size, spacing, pinned, blank: l.blank, sign: false }
     }
 }

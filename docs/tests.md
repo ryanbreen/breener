@@ -28,12 +28,12 @@ passes when its picture is the same as that of its reference, pixel by pixel, or
 
 | Part | Pass | Fail | Not run |
 | --- | --- | --- | --- |
-| CSS 2 (`css/CSS2`) | 5,482 | 406 | 425 |
+| CSS 2 (`css/CSS2`) | 5,493 | 395 | 425 |
 | Cascade (`css/css-cascade`) | 26 | 8 | 18 |
-| Flexible boxes (`css/css-flexbox`) | 786 | 172 | 76 |
-| Grid (`css/css-grid`) | 783 | 949 | 160 |
-| Tables (`css/css-tables`) | 113 | 40 | 48 |
-| Text (`css/css-text`) | 1,089 | 381 | 116 |
+| Flexible boxes (`css/css-flexbox`) | 788 | 170 | 76 |
+| Grid (`css/css-grid`) | 787 | 945 | 160 |
+| Tables (`css/css-tables`) | 115 | 38 | 48 |
+| Text (`css/css-text`) | 1,086 | 384 | 116 |
 | Selectors (`css/selectors`) | 106 | 12 | 113 |
 
 Those that were not run need scripts, or else paper, somebody's hands, or settings of a browser. What most of the failures have in common:
@@ -57,6 +57,56 @@ in each other, and broken sheets, pictures, and addresses in them.
 - Twenty-two kinds of page with something nested or repeated 100,000 times, from plain tags to grids, tables, selectors, `calc()`, and formulas: all of them
   end, within four seconds and with at most 1.3 GB.
 
+## Beside Safari and Chrome
+
+[compare.md](compare.md) says how this is measured. Breener 21b4aa3f18, Safari 27.3.1, and Chrome 159.0.8154.113 on macOS 27.3.1 in a virtual machine, with
+scripts off in all three, and the same files for each.
+
+**How pages look.** 81 of 88 pages are done, which means that Breener is no farther from the nearer of the two others than they are from each other. On average it is 1.93 percent
+off, and they are 6.08 percent from each other. Before the work on it, 20 of the 76 pages of that time were done, at 11.98 percent, by an earlier form of
+the measure. Those that are not done:
+
+- `line-heights` and `text-look`: lines with `sub` and `sup`, which are as high here as the HTML standard says, and a little lower in both others.
+- `languages`: letters of Hindi that join, and the widths of some Japanese signs.
+- `layers`, `shadows`, `sticky`, and `borders`: groups with one opacity, shapes that cut, and edges of shadows and dots, each at most 1.1 percent.
+- `x-wiktion`, an article of Wiktionary, by 0.03 percent: the names of languages in their own writing.
+
+**How long they take, and what they need.** The middle one of seven rounds, with the middle half of them in brackets. All three took turns. The Mac was busy with
+other work. Graphics are virtual there too, so these figures compare the three, and say little about a real Mac. Scrolling above all is for another look.
+
+| | Breener | Safari | Chrome |
+| --- | --- | --- | --- |
+| Start, nothing in memory, to the first text, ms | 8,405 (5,962–11,373) | 19,981 (11,057–23,013) | 14,381 (10,036–19,658) |
+| Start again, to the first text, ms | 1,826 (791–2,069) | 4,560 (3,891–7,810) | 4,425 (3,288–7,892) |
+| Wikipedia, Roman Empire: first text, ms | 1,366 (1,191–5,236) | 960 (914–2,196) | 296 (260–788) |
+| Wikipedia, Roman Empire: largest part, ms | 1,366 (1,191–5,236) | 1,016 (970–2,280) | 384 (332–788) |
+| Wikipedia, Roman Empire: whole page, ms | 2,609 (2,406–6,568) | 4,092 (4,050–5,348) | 676 (511–1,397) |
+| Wikipedia, Roman Empire again: first text, ms | 563 (479–1,579) | 366 (356–926) | 316 (206–534) |
+| Wikipedia, Roman Empire again: whole page, ms | 1,668 (1,503–3,062) | 3,511 (3,503–4,092) | 635 (473–780) |
+| MDN, flex: first text, ms | 126 (81–232) | 133 (96–174) | 256 (190–570) |
+| MDN, flex: largest part, ms | 216 (210–437) | 133 (96–174) | 256 (190–570) |
+| MDN, flex: whole page, ms | 240 (214–598) | 127 (100–231) | 141 (85–442) |
+| MDN, flex again: first text, ms | 104 (74–264) | 53 (52–82) | 104 (98–130) |
+| MDN, flex again: whole page, ms | 279 (185–850) | 49 (42–100) | 61 (52–68) |
+| A news page: first text, ms | 115 (97–306) | 114 (80–354) | 164 (154–230) |
+| A news page: largest part, ms | 266 (194–572) | 464 (276–624) | 164 (154–230) |
+| A news page: whole page, ms | 266 (194–572) | 469 (284–676) | 73 (57–167) |
+| A news page again: first text, ms | 96 (69–120) | 53 (47–133) | 204 (76–694) |
+| A news page again: whole page, ms | 174 (161–352) | 381 (160–428) | 102 (34–675) |
+| Hacker News: first text, ms | 128 (58–156) | 22 (19–22) | 124 (102–240) |
+| Hacker News: largest part, ms | 128 (58–156) | 22 (19–22) | 124 (102–240) |
+| Hacker News: whole page, ms | 139 (75–222) | 29 (28–29) | 23 (16–31) |
+| Hacker News again: first text, ms | 31 (26–99) | 15 (14–15) | 96 (58–192) |
+| Hacker News again: whole page, ms | 65 (57–262) | 11 (11–14) | 32 (12–54) |
+| Scrolling, middle frame, ms | 20 (17–38) | 17 (17–18) | 17 (17–17) |
+| Scrolling, late frames, percent | 42 (32–73) | 9.3 (6.3–34) | 10 (1.7–13) |
+| Processor time for these four pages, ms | 1,290 (1,185–3,970) | 3,430 (3,085–6,470) | 2,190 (2,075–3,380) |
+| Processor while nothing happens, percent | 0.0 (0.0–0.2) | 4.6 (3.8–28) | 11 (4.8–19) |
+| Memory with the long page, MB | 616 (615–617) | 238 (228–260) | 671 (661–675) |
+| Memory with ten pages in tabs, MB | 947 (918–950) | 531 (523–534) | 717 (692–723) |
+| The application, MB | 9.7 | a part of macOS | 2,269 |
+
+*First text* of Safari and Chrome is their First Contentful Paint. The largest part and the whole page can come before it in Chrome, as the end of loading does not wait for a frame.
 ## Pages, servers, and processes that want to end the window
 
 `breener-suite hostile` tries them in a window without a screen. The window is a process of its own, and the suite watches it from outside: it goes on to

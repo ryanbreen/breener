@@ -10,6 +10,7 @@ the page, zoom, and dark pages. Scripts do not run yet, and there are no forms t
 
 - [How it is built](docs/design.md), and what is only planned
 - [The tests, and how many pass](docs/tests.md)
+- [How far its pages are from those in Safari and Chrome](docs/compare.md)
 - [What comes from elsewhere](docs/origin.md)
 
 ## Building

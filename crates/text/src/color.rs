@@ -22,6 +22,8 @@ pub(crate) struct Color {
     places: Vec<u32>,
     /// How far the pen goes for each, in sizes of the font.
     pub advance: f32,
+    /// How far it goes up and down from the base.
+    pub tall: (f32, f32),
     known: RefCell<HashMap<char, Option<Rc<[u8]>>>>,
 }
 impl Color {
@@ -46,7 +48,10 @@ impl Color {
         }).collect::<Option<Vec<_>>>()?;
         let glyphs = u32::from(u16_at(&read(b"maxp", 32)?, 4)?);
         let em = f32::from(u16_at(&read(b"head", 54)?, 18)?.max(1));
-        let advance = f32::from(u16_at(&read(b"hmtx", 8)?, 4)?) / em;
+        let advance = f32::from(u16_at(&read(b"hmtx", 4)?, 0)?) / em;
+        let lines = read(b"hhea", 8)?;
+        let part_of = |at: usize| Some(f32::from(u16_at(&lines, at)? as i16).abs() / em);
+        let tall = (part_of(4)?, part_of(6)?);
         // The smallest pictures that are large enough for a screen with small pixels.
         let (sbix, _) = table(b"sbix")?;
         let strikes = u32_at(&part(sbix, 8)?, 4)?.min(64);
@@ -63,7 +68,11 @@ impl Color {
         let (_, strike) = best?;
         let raw = part(strike.checked_add(4)?, (glyphs + 1) * 4)?;
         let places = raw.chunks_exact(4).map(|c| strike.checked_add(u32_at(c, 0)?)).collect::<Option<Vec<_>>>()?;
-        Some(Self { map, places, advance: if advance > 0.0 { advance } else { 1.25 }, known: RefCell::default() })
+        Some(Self { map, places, advance: if advance > 0.0 { advance } else { 1.0 }, tall, known: RefCell::default() })
+    }
+    /// How large these are in a text: small ones are larger than its letters.
+    pub fn drawn(size: f32) -> f32 {
+        if size <= 16.0 { size * 1.25 } else { size.max((size + 24.0) / 2.0) }
     }
     fn place(&self, c: char) -> Option<(u32, u32)> {
         let c = c as u32;
@@ -97,6 +106,7 @@ mod tests {
         let mut head = vec![0; 54];
         head[18..20].copy_from_slice(&800u16.to_be_bytes());
         tables.push((*b"head", head));
+        tables.push((*b"hhea", words(&[1 << 16, 800 << 16 | (1 << 16) - 200, 0])));
         tables.push((*b"hmtx", words(&[1000 << 16, 1000 << 16])));
         tables.push((*b"maxp", words(&[0x10000, 2 << 16])));
         let mut strike = words(&[1 << 16 | 1, 1, 12, 160 << 16 | 72, 16, 16, 28, 0]);
@@ -119,7 +129,7 @@ mod tests {
         let read = |b: &[u8], at: u32, len: u32| b.get(at as usize..(at as usize).checked_add(len as usize)?).map(<[u8]>::to_vec);
         let part = |at, len| read(&whole, at, len);
         let f = Color::open(&part).unwrap();
-        assert!(f.has('\u{1f600}') && !f.has('a') && f.advance == 1.25);
+        assert!(f.has('\u{1f600}') && !f.has('a') && f.advance == 1.25 && f.tall == (1.0, 0.25));
         assert_eq!(f.picture('\u{1f600}', &part).as_deref(), Some(&b"four"[..]));
         for n in 0..whole.len() {
             for bad in [0, 255, whole[n] ^ 1] {

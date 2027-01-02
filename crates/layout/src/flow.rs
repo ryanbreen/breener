@@ -1,10 +1,14 @@
 //! Blocks one below the other, the margins between them, floats beside them, and columns.
 
-use crate::tree::{BoxId, Child, Kind};
+use crate::inline::Rise;
+use crate::tree::{BoxId, Child, Kind, Marker};
 use crate::{Frag, Inside, Layout, Out, Piece, Placed, Space, Text};
 use breener_css::style::*;
 use breener_css::Len;
 use breener_text::Spec;
+
+/// How far a picture that is the sign of a list's item stands from it.
+pub(crate) const BESIDE: f32 = 7.0;
 
 /// Margins that meet: the largest one, and the one that is furthest below nothing.
 #[derive(Clone, Copy, Default, Debug)]
@@ -55,7 +59,7 @@ impl Floats {
     pub(crate) fn band(&self, x0: f32, x1: f32, y: f32, h: f32) -> (f32, f32) {
         let (mut l, mut r) = (x0, x1);
         if y < self.bottom {
-            for f in self.all.iter().filter(|f| f.y0 < y + h.max(0.01) - 0.005 && f.y1 > y + 0.005) {
+            for f in self.all.iter().filter(|f| f.x1 > f.x0 && f.y0 < y + h.max(0.01) - 0.005 && f.y1 > y + 0.005) {
                 if f.left { l = l.max(f.x1) } else { r = r.min(f.x0) }
             }
         }
@@ -93,7 +97,7 @@ impl Floats {
             if r - l + 0.01 >= w || free {
                 let x = x0 + if left { l } else { r - w };
                 self.last = y;
-                if h > 0.0 && w > 0.0 {
+                if h > 0.0 {
                     self.all.push(Float_ { left, x0: x, y0: y, x1: x + w, y1: y + h });
                 }
                 self.bottom = self.bottom.max(y + h);
@@ -394,15 +398,52 @@ impl Layout<'_> {
         (min, max.max(floats))
     }
 
+    /// Whether a box is a disc, a circle, or a square beside a list's item.
+    fn is_dot(&self, id: BoxId) -> bool {
+        matches!(self.tree[id].kind, Kind::Replaced(crate::Replaced { what: crate::What::Dot(_), .. }))
+    }
+    /// How high the letters beside such a sign are, and how large the sign is, as other browsers have them.
+    pub(crate) fn dot(&self, s: &Style) -> (f32, f32) {
+        let up = self.rise(s).up;
+        (up, (((up * 2.0 / 3.0).floor() + 1.0) / 2.0).floor().max(1.0))
+    }
+    /// How far below the top of the letters it begins.
+    pub(crate) fn dot_top(&self, up: f32) -> f32 {
+        ((up - (up * 2.0 / 3.0).floor()) * 1.5).floor()
+    }
+    /// How high the sign of a list's item makes the line that it stands beside.
+    pub(crate) fn marked(&self, m: &Marker) -> Rise {
+        let rise = self.rise(&m.style);
+        match m.image {
+            Some(image) if !self.is_dot(image) => Rise { above: self.alone(image, &Space::shrink(0.0, None), &mut Out::new()).h, below: 0.0, ..rise },
+            _ => rise,
+        }
+    }
     /// Put the sign of a list's item beside its first line.
     pub(crate) fn put_marker(&self, frag: &mut Frag) {
         let Some(m) = &self.tree[frag.id].marker else { return };
         let s = self.style(frag.id);
-        let rise = self.rise(&m.style);
-        let base = frag.base.unwrap_or(frag.border[0] + frag.padding[0] + rise.above);
+        let rise = self.marked(m);
+        let own = self.rise(s);
+        let base = frag.base.unwrap_or(frag.border[0] + frag.padding[0] + rise.above.max(own.above));
         if frag.base.is_none() {
-            frag.h = frag.h.max(base + rise.below);
+            frag.h = frag.h.max(base + rise.below.max(own.below));
             frag.base = Some(base);
+        }
+        if let Some(image) = m.image.filter(|i| self.is_dot(*i)) {
+            let (up, wide) = self.dot(&m.style);
+            let thirds = (up * 2.0 / 3.0).floor();
+            let mut f = self.alone(image, &Space::shrink(frag.w, None), &mut Out::new());
+            (f.w, f.y) = (wide, base - up + self.dot_top(up));
+            f.x = if s.is_rtl() { frag.w - frag.border[1] - frag.padding[1] + thirds + BESIDE - wide } else { frag.border[3] + frag.padding[3] - thirds - BESIDE };
+            frag.children.insert(0, f);
+            return;
+        }
+        if let Some(image) = m.image {
+            let mut f = self.alone(image, &Space::shrink(frag.w, None), &mut Out::new());
+            (f.x, f.y) = (if s.is_rtl() { frag.w - frag.border[1] - frag.padding[1] + BESIDE } else { frag.border[3] + frag.padding[3] - f.w - BESIDE }, base - f.h);
+            frag.children.insert(0, f);
+            return;
         }
         let spec = Spec::of(&m.style);
         let Some(first) = self.fonts.first(&spec) else { return };
@@ -419,7 +460,7 @@ impl Layout<'_> {
         let whole: f32 = widths.iter().sum();
         let mut x = if s.is_rtl() { frag.w - frag.border[1] - frag.padding[1] } else { frag.border[3] + frag.padding[3] - whole };
         for ((face, text), w) in parts.into_iter().zip(widths) {
-            let text = Text { shown: text.into(), says: None, face, size, spacing: 0.0, pinned: Vec::new(), blank: true };
+            let text = Text { shown: text.into(), says: None, face, size, spacing: 0.0, pinned: Vec::new(), blank: true, sign: true };
             let mut f = Frag::new(frag.id, Piece::Text(text));
             (f.x, f.y, f.w, f.h, f.base) = (x, base - rise.up, w, rise.up + rise.down, Some(rise.up));
             x += w;
