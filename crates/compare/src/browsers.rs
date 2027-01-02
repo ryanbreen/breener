@@ -244,7 +244,11 @@ impl Browser for Safari {
         }
         let _ = self.driver.kill();
         let _ = self.driver.wait();
-        // The driver leaves the application open. It was not before, so it is this one's to end.
+        // The driver leaves the application open. It was not before, so it is this one's to end, also when the driver
+        // came to no session with it.
+        if self.pid == 0 {
+            self.pid = procs::all().ok().and_then(|a| a.iter().find(|o| o.command.ends_with("/MacOS/Safari")).map(|o| o.pid)).unwrap_or(0);
+        }
         if self.pid != 0 {
             let _ = Command::new("/bin/kill").arg(self.pid.to_string()).stderr(Stdio::null()).status();
         }
