@@ -245,7 +245,7 @@ fn amount(t: &[Token], c: &Context) -> Option<f32> {
     if let Some(at) = t.iter().position(|t| *t == Token::Delim('/')) {
         return Some(part(trim(&t[..at]), c)? / number(trim(&t[at + 1..]), c)?);
     }
-    length(t, c)?.of(None)
+    length(t, c)?.exact(None)
 }
 
 fn feature(t: &[Token], value_of: &dyn Fn(&str) -> Option<Value>, c: &Context) -> Option<bool> {

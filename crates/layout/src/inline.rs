@@ -143,6 +143,7 @@ impl Layout<'_> {
             LineHeight::Times(n) => n * s.font_size,
             LineHeight::Px(px) => px,
         };
+        let line = breener_css::whole_parts(line);
         let above = m.ascent + ((line - m.ascent - m.descent) / 2.0).floor();
         Rise { up: m.ascent, down: m.descent, above, below: line - above, x: m.x }
     }
@@ -191,7 +192,7 @@ impl Layout<'_> {
         });
         // A line may end beside a box in it whatever stands there, but for what only joins (CSS Text, section 5.1), and
         // behind a blank whatever comes, as in all browsers.
-        let joins = |c: char| matches!(c, '\u{2060}' | '\u{200d}' | '\u{feff}' | '\u{202f}' | '\u{2007}' | '\u{2011}');
+        let joins = |c: char| c != '\u{a0}' && (c == '\u{200d}' || breener_text::breaks::only_joins(c));
         for n in 1..run.text.len() {
             let (x, y) = (run.text[n - 1], run.text[n]);
             let beside = (x == '\u{fffc}' || y == '\u{fffc}') && !joins(x) && !joins(y);
@@ -338,7 +339,10 @@ impl Layout<'_> {
                 }
                 size *= SMALL_CAPS;
             }
-            if *c == ' ' || (*c as u32) < 0x7f {
+            if c.is_control() && !breener_text::is_invisible(*c) {
+                // The first font shows that it does not know these.
+                face = first;
+            } else if *c == ' ' || (*c as u32) < 0x7f {
                 face = self.fonts.face(&spec, *c).unwrap_or(first);
             } else if !breener_text::is_invisible(*c) && !breener_text::is_mark(*c) {
                 face = Some(Face { number: breener_text::COLOR, ..Face::default() }).filter(|_| asked && self.fonts.has_picture(*c)).or_else(|| self.fonts.face(&spec, *c)).unwrap_or(first);
@@ -604,7 +608,8 @@ impl Layout<'_> {
                 let (mut l, mut r) = floats.band(at.0, at.0 + w, at.1 + y, guess);
                 let mut room = r - l - less;
                 // A float is a little wider than its text, and takes that from what stands beside it.
-                let slack = |room: f32| if room < w - less - 0.005 { 0.04 } else { 0.01 };
+                // Places are kept to a 64th of a pixel, and some of those can add up.
+                let slack = 0.05;
                 let (mut x, mut blank) = (indent, 0.0f32);
                 let mut cut: Option<usize> = None;
                 let mut any = false;
@@ -617,10 +622,10 @@ impl Layout<'_> {
                         if b.ends == Break::Must {
                             break (b.at as usize, true);
                         }
-                        if x - blank > room + slack(room) {
+                        if x - blank > room + slack {
                             break (b.at as usize, false);
                         }
-                        if x - blank + hyphen <= room + slack(room) || cut.is_none() {
+                        if x - blank + hyphen <= room + slack || cut.is_none() {
                             cut = Some(b.at as usize);
                         }
                     }
@@ -672,7 +677,7 @@ impl Layout<'_> {
                                 let f = self.alone(b.id, &Space::shrink(w, h), &mut own);
                                 let s = self.style(b.id);
                                 let wide = f.w + s.margin[1].or_zero(w) + s.margin[3].or_zero(w);
-                                if waiting.is_empty() && (!any || x - blank + wide <= room + slack(room)) {
+                                if waiting.is_empty() && (!any || x - blank + wide <= room + slack) {
                                     all.frags.push(self.float(f, own, w, y, floats, at, out));
                                     (l, r) = floats.band(at.0, at.0 + w, at.1 + y, guess);
                                     room = r - l - less;
@@ -690,8 +695,8 @@ impl Layout<'_> {
                     }
                     // What ends right behind it can take some of the room back.
                     let back = |b: &Bit| if b.what == What::Close(true) { let (m, p) = self.side(b.id, false, w); Some(m + p) } else { None };
-                    let over = counts && adds > 0.0 && x + adds > room + slack(room);
-                    if over && x + adds + bits[k + 1..].iter().map_while(back).sum::<f32>().min(0.0) > room + slack(room) {
+                    let over = counts && adds > 0.0 && x + adds > room + slack;
+                    if over && x + adds + bits[k + 1..].iter().map_while(back).sum::<f32>().min(0.0) > room + slack {
                         if let Some(at) = cut {
                             break (at, false);
                         }
@@ -705,7 +710,7 @@ impl Layout<'_> {
                         if splits {
                             let mut wide = x;
                             let mut n = b.from;
-                            while n < b.to && wide + shaped.adv[n as usize] <= room + slack(room) {
+                            while n < b.to && wide + shaped.adv[n as usize] <= room + slack {
                                 wide += shaped.adv[n as usize];
                                 n += 1;
                             }

@@ -555,7 +555,7 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
                 Some("larger") => parent.font_size * 1.2,
                 Some("math") => parent.font_size,
                 Some(_) => return None,
-                None => positive(t, c)?.of(Some(parent.font_size))?,
+                None => positive(t, c)?.exact(Some(parent.font_size))?,
             }.clamp(0.0, 10_000.0);
         }
         P::FontWeight => {
@@ -651,11 +651,11 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
             Some(_) => return None,
             None => match number(t, c) {
                 Some(n) => LineHeight::Times(Some(n).filter(|n| *n >= 0.0)?),
-                None => LineHeight::Px(positive(t, c)?.of(Some(s.font_size))?),
+                None => LineHeight::Px(positive(t, c)?.exact(Some(s.font_size))?),
             },
         },
         P::LetterSpacing | P::WordSpacing => {
-            let n = if w == Some("normal") { 0.0 } else { length(t, c)?.of(Some(s.font_size))? };
+            let n = if w == Some("normal") { 0.0 } else { length(t, c)?.exact(Some(s.font_size))? };
             *(if prop == P::LetterSpacing { &mut s.letter_spacing } else { &mut s.word_spacing }) = n;
         }
         P::TextAlign => s.text_align = match w {

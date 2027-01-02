@@ -59,7 +59,7 @@ impl Floats {
     pub(crate) fn band(&self, x0: f32, x1: f32, y: f32, h: f32) -> (f32, f32) {
         let (mut l, mut r) = (x0, x1);
         if y < self.bottom {
-            for f in self.all.iter().filter(|f| f.y0 < y + h.max(0.01) - 0.005 && f.y1 > y + 0.005) {
+            for f in self.all.iter().filter(|f| f.x1 > f.x0 && f.y0 < y + h.max(0.01) - 0.005 && f.y1 > y + 0.005) {
                 if f.left { l = l.max(f.x1) } else { r = r.min(f.x0) }
             }
         }

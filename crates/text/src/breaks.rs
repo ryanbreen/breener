@@ -50,6 +50,11 @@ struct Item {
     c: char,
 }
 
+/// Whether a character is there to hold together what is beside it.
+pub fn only_joins(c: char) -> bool {
+    matches!(class(c), L::GL | L::WJ)
+}
+
 /// For each character, whether a line may end before it. RULES says for each what was asked for there.
 pub fn breaks(text: &[char], rules: impl Fn(usize) -> Rules) -> Vec<Break> {
     let mut out = vec![Break::No; text.len()];

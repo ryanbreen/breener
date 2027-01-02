@@ -269,7 +269,7 @@ impl<'a> Layout<'a> {
 
     /// In the old mode the document and its body are at least as high as the window.
     fn fill(&self, root: &mut Frag) {
-        let free = |s: &Style| s.height.is_auto() && s.float == Float::None && !s.is_placed() && s.display == Display::Block;
+        let free = |s: &Style| s.height.is_auto() && s.float == Float::None && !s.is_placed() && matches!(s.display, Display::Block | Display::Flex | Display::Grid);
         let window = self.window.1;
         let Some(html) = root.children.iter_mut().find(|f| matches!(f.piece, Piece::Box) && free(self.style(f.id))) else { return };
         let more = window - html.h;

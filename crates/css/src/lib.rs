@@ -15,4 +15,4 @@ pub use media::{Env, Media};
 pub use selector::{is_link, level, Matcher, Pseudo, Reader, Selector};
 pub use sheet::{DRAWN, parse, parse_inline, parse_with, FontFace, FormKind, NamedForms, Resolve, Sheet};
 pub use style::{Prop, Style};
-pub use values::{legacy_color, Color, Len, Rgba};
+pub use values::{legacy_color, whole_parts, Color, Len, Rgba};
