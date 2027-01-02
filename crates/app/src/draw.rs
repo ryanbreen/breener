@@ -7,6 +7,7 @@ use crate::px::{around, between, is_empty, Px};
 pub use crate::px::meet;
 use crate::shelf::{Shelf, Tile, Wake, SIDE};
 use breener_page::scene::{Color, Item, Layer, Rect, Scene, Text};
+use libfont::GlyphLayout;
 use libgfx::blit::{blit_over, blit_over_parts, Source};
 use libgfx::surface::{Rect as Area, Surface};
 use libgfx::ttf_font::{draw_runs, CachedFont, Font, TextRun};
@@ -488,7 +489,7 @@ impl<'s> Texts<'s> {
                 budget.any = true;
             }
             let Some(f) = tools.face(brush, key) else { continue };
-            let known = f.font.cache_stats().entries as u64;
+            let (known, own) = (f.font.cache_stats().entries as u64, f.font.font().clone());
             runs.retain_mut(|r| {
                 // The pen is at the top of the line for the one who draws, and a list has the base.
                 r.y = (Px::from(r.y) - Px::from((f.font.metrics(r.size).ascender + 0.5) as i32)).get();
@@ -499,10 +500,55 @@ impl<'s> Texts<'s> {
                 let one = 16 + known / 4 + colors + area / 2;
                 std::str::from_utf8(r.bytes).is_ok() && budget.spend(n.saturating_mul(one).saturating_add(n * n / 4 + 512))
             });
+            let large: Vec<TextRun<'s>> = runs.extract_if(.., |r| r.size > LARGE).collect();
+            for r in &large {
+                draw_large(fb, &mut Shapes { shelf: &mut brush.shelf, budget }, &own, key.1, r);
+            }
+            let Some(f) = tools.face(brush, key).filter(|_| !runs.is_empty()) else { continue };
             f.ready(&mut runs, budget);
             draw_runs(fb, &mut f.font, &runs);
         }
     }
+}
+
+/// From this size on, letters are shapes. The device goes over each pixel of a letter once for each line that crosses
+/// its row, in many parts that the window waits for, so the largest would hold it for a second.
+const LARGE: f32 = 300.0;
+/// Draw a text of such letters, each of which is a shape of its own.
+fn draw_large(fb: &mut Surface, shapes: &mut Shapes, font: &Font, slant: bool, r: &TextRun) {
+    let (Ok(size), Ok(text)) = (Font::size26(r.size), std::str::from_utf8(r.bytes)) else { return };
+    let color = [r.fg.r, r.fg.g, r.fg.b, 255];
+    fb.push_clip(r.clip);
+    let clip = fb.clip();
+    let (mut pen, mut before) = (0i64, None);
+    for c in text.chars() {
+        let glyph = font.glyph_for(c as u32);
+        pen += before.map_or(0, |b| i64::from(font.kern26(b, glyph, size)));
+        let x = Px::from(r.x) + Px::from(((pen + 32).div_euclid(64)).clamp(-(1 << 30), 1 << 30) as i32);
+        pen += i64::from(font.advance26(glyph, size));
+        before = Some(glyph);
+        let Ok(Some(b)) = font.glyph_box(glyph, size) else { continue };
+        // A letter that leans goes beyond its box, by less than its height.
+        let lean = if slant { b.height as i32 } else { 0 };
+        let all = Area::new((x + Px::from(b.x_offset) - Px::from(lean)).get(), (Px::from(r.y) + Px::from(b.y_offset)).get(), b.width as i32 + 2 * lean, b.height as i32);
+        if is_empty(meet(all, clip)) {
+            continue;
+        }
+        if !shapes.budget.spend(1 << 14) {
+            break;
+        }
+        let Ok(mut outline) = font.glyph_outline(glyph) else { continue };
+        if slant {
+            outline.slant(font.units_per_em());
+        }
+        let Ok(GlyphLayout::Outline { segments, width, height, x_offset, y_offset }) = font.layout_glyph(&outline, glyph, size) else { continue };
+        let lines: Vec<[i32; 4]> = segments.iter().map(|s| [s.x0, s.y0, s.x1, s.y1].map(|v| whole(v * 64.0))).collect();
+        let steps = 8 * lines.len();
+        if let Some(t) = shapes.get(Tile::Letter(lines, (width as i32, height as i32), color), steps) {
+            blit_over(fb, t, (x + Px::from(x_offset)).get(), (Px::from(r.y) + Px::from(y_offset)).get());
+        }
+    }
+    fb.pop_clip();
 }
 
 fn ink(c: Color) -> Ink4 {
