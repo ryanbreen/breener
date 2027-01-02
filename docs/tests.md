@@ -81,39 +81,176 @@ shapes since then, and all but four of the 45 were quick in the first run after 
 runs. The slowest of them has hundreds of covers as large as the window on each other, which take their time on the graphics device that other programs
 used too: the window's own part was less than 20 ms.
 
-## Twenty pages
+## Scripts
 
-Each was saved with what it loads in one visit, and is read from there, so these are times without a network. The width is 1,280 pixels. *First* is the first
-text on the screen and *whole* the end of the last change, both from the moment when the address was asked for. *Memory* is that of the page's process.
-*Frames* are the middle one and that for 99 of 100, while the page scrolls from top to bottom, with what the window hears of the page before each. Each figure is the middle one of three.
+The engine, Wonderland's bu-js, passes 43,718 of the 43,802 tests of test262 (99.81 percent). What it gives a page is tested by
+web-platform-tests, at the commit above. Only the tests are used: `breener-suite wpt` opens each page as the window would, and
+`scripts/wpt-server.py` is a small server of our own that answers what the tests ask for, so a test whose own program on the server is not one of the kinds that it
+knows fails here. *Together* counts the single tests, and two folders have most of them.
 
-macOS ran in a virtual machine on a Mac (Apple silicon) that was busy with other work: the load was between 35 and 46 while these times were taken. The
-slowest of the three took 1.3 times as long as the fastest for the page in the middle, and 4.5 times for the smallest page, so a quiet machine gives less. Breenix ran
-in its own virtual machine on the same Mac afterward, with a load between 48 and 71, and its slowest took 1.1 times as long in the middle, and 1.5 times at most. The two columns are
-therefore no comparison of the systems.
+| Folder | Pages | Of them without a failure | Tests | Pass | Share |
+| --- | --- | --- | --- | --- | --- |
+| `dom/nodes` | 426 | 263 | 13,984 | 12,063 | 86.3 % |
+| `dom/abort` | 6 | 4 | 37 | 32 | 86.5 % |
+| `dom/collections` | 12 | 12 | 60 | 60 | 100.0 % |
+| `dom/events` | 106 | 76 | 767 | 640 | 83.4 % |
+| `dom/lists` | 5 | 4 | 189 | 188 | 99.5 % |
+| `dom/ranges` | 66 | 38 | 44,678 | 40,295 | 90.2 % |
+| `dom/traversal` | 18 | 15 | 1,610 | 1,605 | 99.7 % |
+| `domparsing` | 102 | 22 | 2,744 | 402 | 14.7 % |
+| `html/dom` | 264 | 124 | 65,357 | 63,877 | 97.7 % |
+| `html/webappapis` | 334 | 139 | 1,271 | 854 | 67.2 % |
+| `html/semantics/scripting-1` | 554 | 221 | 3,265 | 1,953 | 59.8 % |
+| `custom-elements` | 223 | 72 | 4,757 | 3,701 | 77.8 % |
+| `shadow-dom` | 194 | 66 | 806 | 501 | 62.2 % |
+| `fetch/api` | 183 | 84 | 2,457 | 1,936 | 78.8 % |
+| `xhr` | 358 | 224 | 1,279 | 927 | 72.5 % |
+| `url` | 50 | 34 | 10,717 | 10,344 | 96.5 % |
+| `encoding` | 60 | 36 | 12,157 | 11,808 | 97.1 % |
+| `uievents` | 18 | 12 | 122 | 106 | 86.9 % |
+| `resize-observer` | 37 | 21 | 58 | 36 | 62.1 % |
+| `intersection-observer` | 168 | 55 | 401 | 199 | 49.6 % |
+| Together | 3,184 | 1,522 | 166,716 | 151,527 | 90.9 % |
 
-| Page | Nodes | First / whole, macOS, ms | First / whole, Breenix, ms | Memory, macOS, MB | Memory, Breenix, MB | Frames, macOS, ms | Frames, Breenix, ms |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Wikipedia, Roman Empire | 44,470 | 562 / 1553 | 240 / 870 | 164 | 107 | 2.8 / 89.6 | 8.9 / 22.1 |
-| Wikipedia, countries by GDP | 10,018 | 340 / 770 | 79 / 307 | 113 | 40 | 2.5 / 33.5 | 7.8 / 22.4 |
-| Wikipedia, Fourier transform | 43,164 | 381 / 1028 | 167 / 562 | 147 | 89 | 2.6 / 30.7 | 9.6 / 20.6 |
-| Wikipedia, Cairo, in Arabic | 25,240 | 429 / 1355 | 246 / 898 | 160 | 94 | 2.9 / 31.5 | 10.8 / 32.8 |
-| Wikipedia, Tokyo, in Japanese | 6,879 | 157 / 387 | 74 / 293 | 82 | 34 | 2.6 / 21.3 | 5.4 / 28.7 |
-| Wikipedia, Mosaic | 9,207 | 172 / 474 | 90 / 339 | 91 | 42 | 1.6 / 23.0 | 8.6 / 21.7 |
-| Wikipedia, Aurochs | 11,705 | 175 / 571 | 85 / 289 | 94 | 43 | 2.5 / 49.9 | 10.9 / 22.7 |
-| Wikipedia, periodic table, in German | 26,447 | 327 / 911 | 138 / 509 | 128 | 69 | 2.5 / 42.1 | 9.4 / 30.8 |
-| Wikipedia, Jerusalem, in Hebrew | 23,344 | 354 / 1168 | 192 / 704 | 154 | 89 | 2.6 / 30.2 | 8.6 / 28.7 |
-| Wikipedia, periodic table | 36,700 | 346 / 1068 | 204 / 711 | 155 | 94 | 2.5 / 43.6 | 10.1 / 29.2 |
-| MDN, flex | 9,134 | 136 / 190 | 48 / 263 | 27 | 25 | 1.9 / 52.5 | 5.5 / 12.8 |
-| HTML standard, parsing | 35,015 | 276 / 913 | 156 / 560 | 123 | 105 | 1.9 / 36.2 | 8.8 / 15.7 |
-| An article of NPR | 1,980 | 167 / 254 | 61 / 281 | 40 | 35 | 1.3 / 42.6 | 6.9 / 38.8 |
-| A blog post | 850 | 73 / 245 | 37 / 105 | 24 | 16 | 3.0 / 57.4 | 8.7 / 53.4 |
-| The first page of the web | 122 | 82 / 82 | 9 / 9 | 12 | 6 | does not scroll | does not scroll |
-| A page without any style | 108 | 51 / 51 | 11 / 11 | 14 | 7 | 6.3 / 82.6 | 10.4 / 150.6 |
-| RFC 9110 | 38,353 | 280 / 887 | 164 / 582 | 114 | 93 | 2.5 / 115.5 | 9.9 / 15.7 |
-| Pride and Prejudice | 12,121 | 277 / 1141 | 205 / 895 | 236 | 197 | 4.1 / 98.5 | 9.2 / 40.9 |
-| Hacker News | 1,189 | 87 / 156 | 27 / 163 | 19 | 13 | 5.4 / 37.7 | 10.0 / 41.3 |
-| Debian, about | 705 | 223 / 418 | 41 / 89 | 64 | 13 | 3.1 / 368.4 | 7.8 / 101.4 |
+What the failures have in common:
+
+- **Parts that are missing:** what scripts do inside a framed page, forms, service workers, registries of custom elements for one tree, style sheets
+  that a script imports, and answers that are read while they arrive. Many of the pages of `custom-elements`, `shadow-dom`, and
+  `html/webappapis` need one of these.
+- **Tests of what is only proposed**, which have `tentative` in their names. One page about the words of ARIA has 1,160 of the failures of `html/dom`.
+- **Hands:** pages that press keys, move a pointer, or answer a dialog through a browser's own driver.
+
+## One change costs one change
+
+*That nothing is forgotten.* `breener-suite twins` makes a page from a number and changes it at random: classes, texts, attributes, rules, elements that come, go, and
+move, the size of the window, and where the pointer is. After each step every style, every place, and the list for the window are compared with those of a page that is made
+anew from the same tree, and the top of it is drawn both ways and compared pixel by pixel. 300,000 steps on 15,000 pages were all the same with the code of this
+commit, after about 1.8 million steps of earlier runs had found what there was to find.
+
+*What it costs.* On a page of 44,000 nodes, one change and then a question for a size (`offsetHeight`), in milliseconds, the middle one of many on a busy Mac:
+
+| Nothing | A class | A class that changes a height | A text | A longer text | A color | A new element | An element less | Ten questions | A class of `body` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1.6 | 1.6 | 3.3 | 3.0 | 3.2 | 1.9 | 3.5 | 3.0 | 3.0 | 47 |
+
+## Scripts that want to do harm
+
+The cases by name of `breener-suite hostile` have seven more, which are scripts: one without an end, one that takes memory, one that makes elements for ever, one that changes
+all of them, one that goes to another page all the time, one with very many requests, and timers without an end. All seven pass: none of them stopped the window or ended it.
+The one that takes memory came to 1,065 MB, the one that makes elements to 930 MB, and the one with the questions to 428 MB, and the others stayed below 200 MB. While the
+machine was very busy, single frames took longer than the half second that is allowed.
+
+The messages of this round are in the conversations by chance too: a process that says any of them found one that ended the window, a menu of choices at a place that no
+page has, and after the repair 2,000 conversations ended none. The window had 1,338 MB at most.
+
+## Thirty pages
+
+Each was saved with what it loads in one visit, and is read from there, so these are times without a network. The last ten are programs rather than texts. The width is 1,280
+pixels. *First* is the first text on the screen and *whole* the moment when all is there and the scripts have nothing more to do at once, both in
+milliseconds from when the address was asked for. *Memory* is that of the page's process, in MB. *Frames* are the middle one and that for 99 of 100, in milliseconds, while
+the page scrolls from top to bottom. *Before* is the program as it was before it had scripts. Each figure is the lowest of two, as other
+work was going on all the time.
+
+On macOS, in a virtual machine on a Mac (Apple silicon):
+
+| Page | Nodes | First / whole, with | without | before | Memory, with | without | before | Frames, with | without |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Wikipedia, Roman Empire | 45,193 | 353 / 1,732 | 528 / 591 | 472 / 1,387 | 169 | 192 | 164 | 1.8 / 5.6 | 2.1 / 8.7 |
+| Wikipedia, countries by GDP | 10,258 | 220 / 523 | 298 / 337 | 194 / 528 | 101 | 111 | 112 | 2.0 / 12.7 | 1.6 / 8.9 |
+| Wikipedia, Fourier transform | 73,951 | 477 / 1,549 | 401 / 444 | 354 / 916 | 269 | 174 | 147 | 1.6 / 9.8 | 3.0 / 19.6 |
+| Wikipedia, Cairo, in Arabic | 25,699 | 499 / 2,153 | 531 / 911 | 398 / 1,134 | 188 | 107 | 157 | 2.5 / 9.8 | 2.3 / 11.1 |
+| Wikipedia, Tokyo, in Japanese | 7,128 | 193 / 475 | 149 / 167 | 172 / 353 | 109 | 80 | 82 | 2.0 / 14.9 | 2.3 / 11.7 |
+| Wikipedia, Mosaic | 9,432 | 162 / 466 | 201 / 252 | 155 / 446 | 96 | 89 | 92 | 1.3 / 3.7 | 1.6 / 19.9 |
+| Wikipedia, Aurochs | 11,988 | 217 / 495 | 199 / 225 | 154 / 395 | 123 | 91 | 94 | 2.3 / 7.9 | 1.8 / 6.4 |
+| Wikipedia, periodic table, in German | 28,610 | 248 / 1,034 | 296 / 364 | 216 / 670 | 251 | 149 | 128 | 1.7 / 4.9 | 1.7 / 4.4 |
+| Wikipedia, Jerusalem, in Hebrew | 24,142 | 246 / 1,517 | 372 / 558 | 316 / 954 | 172 | 153 | 155 | 2.1 / 17.0 | 1.9 / 8.5 |
+| Wikipedia, periodic table | 37,568 | 306 / 1,108 | 380 / 413 | 272 / 756 | 274 | 171 | 152 | 1.8 / 8.7 | 1.7 / 4.6 |
+| MDN, flex | 20,692 | 176 / 771 | 101 / 101 | 90 / 177 | 150 | 31 | 26 | 1.3 / 11.6 | 1.2 / 5.2 |
+| HTML standard, parsing | 35,016 | 261 / 337 | 252 / 357 | 205 / 713 | 183 | 138 | 123 | 1.4 / 7.5 | 1.3 / 7.6 |
+| An article of NPR | 3,175 | 763 / 3,936 | 99 / 131 | 93 / 200 | 458 | 40 | 40 | 1.0 / 4.6 | 1.0 / 4.2 |
+| A blog post | 1,098 | 84 / 156 | 61 / 93 | 63 / 175 | 61 | 24 | 23 | 1.0 / 5.1 | 1.0 / 5.2 |
+| The first page of the web | 122 | 44 / 44 | 40 / 40 | 41 / 41 | 15 | 15 | 12 | - | - |
+| A page without any style | 111 | 61 / 77 | 43 / 43 | 41 / 41 | 28 | 15 | 14 | 1.9 / 54.1 | 1.7 / 52.4 |
+| RFC 9110 | 38,408 | 190 / 391 | 175 / 175 | 185 / 596 | 132 | 104 | 113 | 1.2 / 2.8 | 1.4 / 3.3 |
+| Pride and Prejudice | 12,121 | 87 / 413 | 89 / 370 | 212 / 814 | 231 | 231 | 236 | 2.6 / 4.9 | 2.5 / 5.7 |
+| Hacker News | 1,181 | 103 / 123 | 66 / 70 | 65 / 125 | 30 | 20 | 19 | 1.7 / 33.3 | 2.8 / 40.3 |
+| Debian, about | 706 | 115 / 118 | 91 / 95 | 107 / 188 | 76 | 64 | 64 | 1.7 / 30.9 | 1.3 / 26.8 |
+| *React, learn* | 6,881 | 252 / 1,048 | 109 / 109 | 127 / 243 | 140 | 38 | 40 | 0.9 / 29.4 | 1.0 / 29.2 |
+| *GitHub, a repository* | 5,529 | 301 / 1,981 | 176 / 198 | 215 / 629 | 592 | 67 | 324 | 1.5 / 108.3 | 1.1 / 63.8 |
+| *The Guardian, first page* | 5,987 | 171 / 623 | 173 / 572 | 137 / 718 | 117 | 100 | 128 | 1.1 / 8.6 | 1.5 / 12.8 |
+| *OpenStreetMap* | 1,341 | 383 / 521 | 125 / 138 | 127 / 293 | 201 | 95 | 90 | - | - |
+| *IKEA, chairs* | 9,030 | 245 / 1,487 | 166 / 437 | 130 / 547 | 236 | 78 | 63 | 0.9 / 12.4 | 0.6 / 7.3 |
+| *A forum (Discourse)* | 2,385 | 212 / 236 | 138 / 138 | 119 / 204 | 83 | 68 | 59 | 1.2 / 49.9 | 1.3 / 48.9 |
+| *TodoMVC, React* | 241 | 71 / 104 | 48 / 48 | 39 / 39 | 40 | 15 | 13 | 60.7 / 60.7 | - |
+| *Search of Hacker News* | 1,504 | 144 / 180 | 47 / 47 | 48 / 48 | 65 | 16 | 14 | 2.4 / 29.2 | - |
+| *crates.io, a library* | 2,037 | 554 / 155 | 44 / 44 | 45 / 98 | 131 | 17 | 15 | 1.0 / 58.5 | - |
+| *Rust, documentation of Vec* | 38,443 | 309 / 488 | 253 / 447 | 223 / 730 | 152 | 141 | 113 | 1.3 / 9.0 | 1.3 / 11.7 |
+
+On Breenix, in another one on the same Mac:
+
+| Page | Nodes | First / whole, with | without | before | Memory, with | without | before | Frames, with | without |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Wikipedia, Roman Empire | 45,193 | 206 / 1,125 | 350 / 523 | 192 / 702 | 212 | 140 | 107 | 8.1 / 25.0 | 7.7 / 21.6 |
+| Wikipedia, countries by GDP | 10,258 | 92 / 411 | 114 / 293 | 74 / 283 | 92 | 57 | 42 | 7.5 / 13.6 | 6.1 / 15.8 |
+| Wikipedia, Fourier transform | 73,951 | 171 / 1,037 | 252 / 426 | 136 / 454 | 269 | 119 | 92 | 7.5 / 17.4 | 7.2 / 16.1 |
+| Wikipedia, Cairo, in Arabic | 25,699 | 211 / 1,240 | 265 / 488 | 174 / 667 | 193 | 132 | 96 | 7.8 / 20.6 | 7.7 / 23.0 |
+| Wikipedia, Tokyo, in Japanese | 7,128 | 102 / 374 | 69 / 230 | 62 / 238 | 90 | 46 | 36 | 6.8 / 46.5 | - |
+| Wikipedia, Mosaic | 9,430 | 91 / 378 | 97 / 276 | 77 / 297 | 90 | 55 | 43 | 6.4 / 20.8 | 6.4 / 16.8 |
+| Wikipedia, Aurochs | 11,988 | 100 / 371 | 99 / 262 | 74 / 252 | 101 | 57 | 44 | 9.2 / 17.9 | 8.4 / 12.7 |
+| Wikipedia, periodic table, in German | 28,610 | 131 / 680 | 161 / 316 | 105 / 399 | 203 | 94 | 71 | 7.0 / 22.5 | 6.4 / 22.3 |
+| Wikipedia, Jerusalem, in Hebrew | 24,140 | 164 / 1,363 | 195 / 365 | 142 / 532 | 194 | 125 | 90 | 6.6 / 23.1 | 6.3 / 22.7 |
+| Wikipedia, periodic table | 37,568 | 186 / 968 | 240 / 401 | 148 / 528 | 256 | 128 | 97 | 7.3 / 19.5 | 7.3 / 20.2 |
+| MDN, flex | 10,349 | 81 / 300 | 57 / 57 | 43 / 210 | 142 | 38 | 26 | 4.5 / 12.5 | 4.9 / 11.6 |
+| HTML standard, parsing | 35,016 | 171 / 220 | 191 / 236 | 138 / 491 | 171 | 120 | 108 | 6.3 / 11.9 | 7.0 / 12.4 |
+| An article of NPR | 3,178 | 571 / 3,135 | 53 / 197 | 53 / 219 | 564 | 39 | 36 | 6.2 / 30.2 | 6.1 / 24.5 |
+| A blog post | 1,098 | 61 / 112 | 41 / 60 | 28 / 81 | 59 | 26 | 18 | 6.2 / 15.3 | 6.6 / 32.0 |
+| The first page of the web | 122 | 8 / 8 | 11 / 11 | 9 / 9 | 9 | 9 | 6 | - | - |
+| A page without any style | 111 | 29 / 45 | 9 / 9 | 8 / 8 | 23 | 9 | 7 | 7.2 / 112.4 | 7.7 / 123.9 |
+| RFC 9110 | 38,408 | 171 / 391 | 159 / 159 | 138 / 491 | 129 | 99 | 94 | 8.0 / 13.0 | 8.0 / 12.7 |
+| Pride and Prejudice | 12,121 | 65 / 473 | 63 / 541 | 172 / 847 | 225 | 225 | 195 | 7.4 / 47.7 | 7.5 / 43.3 |
+| Hacker News | 1,181 | 45 / 62 | 23 / 41 | 22 / 82 | 28 | 15 | 14 | 8.1 / 84.8 | 8.0 / 88.7 |
+| Debian, about | 706 | 52 / 67 | 33 / 49 | 32 / 58 | 27 | 15 | 13 | 6.1 / 85.1 | 6.4 / 89.5 |
+| *React, learn* | 6,881 | 285 / 1,030 | 230 / 230 | 270 / 329 | 160 | 41 | 39 | 5.8 / 41.2 | 6.0 / 43.5 |
+| *GitHub, a repository* | 5,331 | 419 / 1,552 | 309 / 342 | 176 / 538 | 577 | 84 | 187 | 5.2 / 75.2 | 4.0 / 66.6 |
+| *The Guardian, first page* | 5,987 | 137 / 659 | 128 / 626 | 107 / 737 | 101 | 76 | 118 | 4.1 / 50.1 | 4.5 / 44.8 |
+| *OpenStreetMap* | 1,341 | 294 / 524 | 56 / 173 | 47 / 163 | 126 | 37 | 26 | - | - |
+| *IKEA, chairs* | 9,790 | 199 / 1,570 | 138 / 575 | 93 / 563 | 281 | 67 | 63 | 4.9 / 76.0 | 2.5 / 27.7 |
+| *A forum (Discourse)* | 2,385 | 165 / 187 | 98 / 98 | 92 / 150 | 94 | 82 | 71 | 4.4 / 120.2 | 4.9 / 126.5 |
+| *TodoMVC, React* | 241 | 36 / 74 | 14 / 14 | 15 / 15 | 32 | 10 | 8 | - | - |
+| *Search of Hacker News* | 1,504 | 90 / 128 | 15 / 15 | 16 / 16 | 55 | 10 | 9 | 13.3 / 51.7 | - |
+| *crates.io, a library* | 2,037 | 816 / 132 | 14 / 14 | 13 / 29 | 90 | 12 | 11 | 28.1 / 110.6 | - |
+| *Rust, documentation of Vec* | 38,443 | 206 / 405 | 161 / 342 | 116 / 428 | 138 | 115 | 84 | 6.3 / 16.8 | 5.9 / 16.7 |
+
+A page without its scripts against the same page before this round, in the middle of the thirty: the first text comes after 1.12 times the time on macOS and 1.26 times on
+Breenix, and the whole page after 0.57 and 0.80 times. The files are there at once here, so the first picture of a long article is now the whole article with its styles,
+and not a part of it. Scrolling takes the same time, and the page's process 1.06 and 1.28 times the memory. With its scripts a page needs about 2.4 times as long until
+all is there, and 1.5 and 2 times the memory.
+
+`--no-scripts` gives the column *without*. A dash is a page that does not scroll, or that has no text without its scripts.
+
+All thirty come up on both systems and look as they should, with these exceptions. OpenStreetMap shows its controls, and in the place of the map the pictures with which its server
+refuses a browser whose name it does not know. The forum gives its simple view, as it does to every browser that it does not know.
+On crates.io the small pictures of people are an empty white shape that is too large, as lengths that count from a container count from the window here. Its page asks
+for its data only when it is *whole*, so its first text comes later.
+
+## Where the time goes
+
+Samples of the page's process while the three heaviest pages came up, as shares of the time in which it worked:
+
+| | NPR | IKEA | Wikipedia, Roman Empire |
+| --- | --- | --- | --- |
+| Scripts running, with the functions of the engine | 40 % | 19 % | 1 % |
+| Reading scripts | 10 % | 14 % | 0 % |
+| Collector | 1 % | 1 % | 0 % |
+| The document for scripts | 10 % | 8 % | 1 % |
+| Styles | 10 % | 18 % | 48 % |
+| Memory: taking, freeing, and copying | 15 % | 13 % | 11 % |
+| Pictures | 1 % | 6 % | 11 % |
+| Hashing | 4 % | 3 % | 7 % |
+| Boxes, places, text, the tree, and the list | 3 % | 6 % | 17 % |
+| The rest | 7 % | 12 % | 5 % |
+
+So a faster engine helps NPR most. On the long article most of the time goes to the first matching of selectors. A hash that is made for speed would give a few percent everywhere.
 
 An idle window takes no time of the processor on either system (0 ticks over ten seconds on Breenix, and 0.0 percent on macOS).
 
