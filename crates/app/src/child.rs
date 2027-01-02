@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 pub enum Heard {
     Say(FromPage),
     /// With the fonts of the system ready for it, when they were, and the letters that are seen.
-    Scene(Arc<List>, u64, Vec<Made>, Hold),
+    Scene(Arc<List>, u64, Made, Hold),
     Picture(u32, Option<shelf::Picture>),
     Font(u16, Option<Font>, Hold),
 }
@@ -48,7 +48,7 @@ pub enum News {
     /// Something is ready that the last frame of a page went without.
     Ready(u64),
     /// Letters of a page that were drawn ahead.
-    Letters(u64, Vec<Made>),
+    Letters(u64, Made),
     /// A line from the program that started this one.
     Told(String),
 }

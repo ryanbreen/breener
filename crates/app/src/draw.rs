@@ -3,7 +3,7 @@
 //! it shows what it has: no list takes the window longer than that.
 
 use crate::account::{Account, Hold};
-use crate::letters::{is_tight, Face, Key, Made, ALL_GLYPHS, LARGE};
+use crate::letters::{is_tight, Case, Face, Key, Made, ALL_GLYPHS, LARGE};
 use crate::list::{List, Part};
 use crate::px::{around, between, is_empty, Px};
 pub use crate::px::meet;
@@ -44,13 +44,15 @@ pub struct Budget {
     pub late: bool,
     /// How many bytes of letters the device can still take.
     pub glyphs: usize,
+    /// Nobody waits for it.
+    pub patient: bool,
 }
 impl Budget {
     pub fn new(patient: bool) -> Self {
         let now = Instant::now();
         let far = Duration::from_secs(120);
         let (a, b) = if patient { (far, far) } else { (SOON, LETTERS) };
-        Self { steps: STEPS, shapes: now + a, letters: now + b, any: false, late: false, glyphs: ALL_GLYPHS }
+        Self { steps: STEPS, shapes: now + a, letters: now + b, any: false, late: false, glyphs: ALL_GLYPHS, patient }
     }
     /// Whether there are so many steps left, which are gone then. After the first thing that is too much, nothing more
     /// is drawn, as it would cover what is missing.
@@ -74,7 +76,7 @@ pub struct Brush {
     fonts: HashMap<u16, (Font, Option<Hold>)>,
     faces: HashMap<Key, Face>,
     /// Letters that other threads had drawn, for the next frame.
-    made: Vec<Made>,
+    made: Vec<(Key, Case)>,
     /// Where the last frame was: letters are thrown away only when another one comes.
     last: Option<(usize, (f32, f32))>,
     /// When the fonts of the system were made ready for what it shows.
@@ -105,8 +107,9 @@ impl Brush {
         self.shelf.put(id, picture);
     }
     /// Take letters that were drawn ahead.
-    pub fn letters(&mut self, made: Vec<Made>) {
-        self.made.extend(made);
+    pub fn letters(&mut self, made: Made) {
+        self.made.extend(made.letters);
+        made.shapes.into_iter().for_each(|(tile, image)| self.shelf.stock(tile, image));
     }
     pub fn has(&self, id: u32) -> bool {
         self.shelf.has(id)
@@ -598,17 +601,11 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &List
                 around(place.area(at), b, b)
             }
             Item::Shape { points, .. } => {
-                let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
                 if !budget.spend(points.len() as u64) {
                     return;
                 }
-                for p in points {
-                    (x0, y0, x1, y1) = (x0.min(p.0), y0.min(p.1), x1.max(p.0), y1.max(p.1));
-                }
-                if x0 > x1 {
-                    return;
-                }
-                place.area(&[x0, y0, x1 - x0, y1 - y0])
+                let Some(all) = around_points(points) else { return };
+                place.area(&all)
             }
             Item::Link { .. } | Item::Press { .. } | Item::Begin { .. } | Item::End => return,
         };
@@ -632,10 +629,7 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &List
             Item::Ring { radius, width, color, .. } => rounded(fb, &mut shapes, room, corners(radius), Some(corners(width)), 0, *color),
             Item::Shadow { at, radius, blur, color } => rounded(fb, &mut shapes, place.area(at), [whole(radius * scale); 4], None, soft(*blur, scale), *color),
             Item::Shape { points, color } => {
-                let eighths = |v: f32, off: Px, from: i32| whole((v * scale + off.get() as f32 - from as f32) * 8.0);
-                let own: Vec<(i32, i32)> = points.iter().map(|p| (eighths(p.0, place.off.0, room.x), eighths(p.1, place.off.1, room.y))).collect();
-                let size = (room.w.clamp(1, 4000), room.h.clamp(1, 4000));
-                if let Some(t) = shapes.get(Tile::Shape(own, size, *color), 8 * points.len()) {
+                if let Some(t) = shapes.get(shape(points, *color, place, room), 8 * points.len()) {
                     blit_over(fb, t, room.x, room.y);
                 }
             }
@@ -721,6 +715,46 @@ impl Shapes<'_> {
     }
 }
 
+/// The box around some points.
+fn around_points(points: &[(f32, f32)]) -> Option<Rect> {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in points {
+        (x0, y0, x1, y1) = (x0.min(p.0), y0.min(p.1), x1.max(p.0), y1.max(p.1));
+    }
+    (x0 <= x1).then(|| [x0, y0, x1 - x0, y1 - y0])
+}
+/// A shape of some points, which lies in this ROOM.
+fn shape(points: &[(f32, f32)], color: Color, place: &Place, room: Area) -> Tile {
+    let eighths = |v: f32, off: Px, from: i32| whole((v * place.scale + off.get() as f32 - from as f32) * 8.0);
+    let own = points.iter().map(|p| (eighths(p.0, place.off.0, room.x), eighths(p.1, place.off.1, room.y))).collect();
+    Tile::Shape(own, (room.w.clamp(1, 4000), room.h.clamp(1, 4000)), color)
+}
+/// The tiles that a frame would take for what it shows.
+pub fn tiles(list: &List, port: Area, scale: f32, scroll: (f32, f32)) -> Vec<Tile> {
+    let mut out = Vec::new();
+    walk(list, port, scale, scroll, &HashMap::new(), |_, item, place| {
+        let corners = |radius: &[f32; 4]| radius.map(|r| whole(r * scale));
+        let (reach, tile) = match item {
+            Item::Rect { at, color } if !matches!(color[3], 0 | 255) => (place.area(at), Some(Tile::Flat(*color))),
+            Item::Round { at, radius, color } => (place.area(at), corner(place.area(at), corners(radius), None, 0, *color).map(|c| c.tile)),
+            Item::Ring { at, radius, width, color } => (place.area(at), corner(place.area(at), corners(radius), Some(corners(width)), 0, *color).map(|c| c.tile)),
+            Item::Shadow { at, radius, blur, color } => {
+                let blur = soft(*blur, scale);
+                (around(place.area(at), blur.into(), blur.into()), corner(place.area(at), [whole(radius * scale); 4], None, blur, *color).map(|c| c.tile))
+            }
+            Item::Shape { points, color } => {
+                let Some(all) = around_points(points) else { return };
+                (place.area(&all), Some(shape(points, *color, place, place.area(&all))))
+            }
+            _ => return,
+        };
+        if !is_empty(meet(reach, place.clip)) {
+            out.extend(tile);
+        }
+    });
+    out
+}
+
 /// A rectangle in a color that things can shine through.
 fn fill(fb: &mut Surface, shapes: &mut Shapes, a: Area, color: Color) {
     match color[3] {
@@ -758,24 +792,32 @@ fn spread(parts: &mut Vec<(Area, (i32, i32))>, a: Area, from: (i32, i32), size: 
 pub fn round(fb: &mut Surface, tools: &mut Tools, a: Area, radius: [i32; 4], width: Option<[i32; 4]>, blur: i32, color: Color) {
     rounded(fb, &mut Shapes { shelf: &mut tools.shelf, budget: &mut Budget::new(true) }, a, radius, width, blur, color);
 }
-/// A shape with round corners, its line alone, or its shadow. A tile has the corners and a bit of each side between
-/// them, and the sides are as many copies of that bit as it takes.
-fn rounded(fb: &mut Surface, shapes: &mut Shapes, a: Area, mut radius: [i32; 4], width: Option<[i32; 4]>, blur: i32, color: Color) {
-    if is_empty(a) || color[3] == 0 {
-        return;
-    }
+/// How much of a side a tile has between its corners.
+const MIDDLE: i32 = 64;
+/// The tile for something with round corners: whether that is all of it, and otherwise how large a corner is there.
+struct Corner {
+    tile: Tile,
+    small: bool,
+    corner: i32,
+}
+/// None if it is a plain rectangle.
+fn corner(a: Area, radius: [i32; 4], width: Option<[i32; 4]>, blur: i32, color: Color) -> Option<Corner> {
     let most = a.w.min(a.h) / 2;
-    radius = radius.map(|r| r.clamp(0, most));
-    const MIDDLE: i32 = 64;
+    let radius = radius.map(|r| r.clamp(0, most.max(0)));
     let line = width.map_or(0, |w| w.into_iter().max().unwrap_or(0).clamp(0, 1 << 20));
     let corner = radius.into_iter().max().unwrap_or(0).max(line) + blur + 1;
     let wide = (Px::from(corner) + Px::from(corner) + Px::from(MIDDLE)).get();
     let small = a.w < wide || a.h < wide;
     let (w, h) = if small { (a.w, a.h) } else { (wide, wide) };
-    if w > 4000 || h > 4000 {
-        return fill(fb, shapes, a, color);
+    (w <= 4000 && h <= 4000).then(|| Corner { tile: Tile::Round { size: (w, h), radius, width, blur, color }, small, corner })
+}
+/// A shape with round corners, its line alone, or its shadow. A tile has the corners and a bit of each side between
+/// them, and the sides are as many copies of that bit as it takes.
+fn rounded(fb: &mut Surface, shapes: &mut Shapes, a: Area, radius: [i32; 4], width: Option<[i32; 4]>, blur: i32, color: Color) {
+    if is_empty(a) || color[3] == 0 {
+        return;
     }
-    let key = Tile::Round { size: (w, h), radius, width, blur, color };
+    let Some(Corner { tile: key, small, corner }) = corner(a, radius, width, blur, color) else { return fill(fb, shapes, a, color) };
     let out = around(a, blur.into(), blur.into());
     if small {
         if let Some(t) = shapes.get(key, 0) {

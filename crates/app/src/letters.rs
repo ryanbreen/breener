@@ -1,12 +1,17 @@
 //! The letters that the graphics device keeps, each drawn once for all frames. The device needs about a millisecond for
 //! any number of them, and the window would wait for that. So other threads have them drawn as soon as they have read the
-//! list of a page: those that are seen come together with the list, and the others while nobody waits for them.
+//! list of a page: those that are seen come together with the list, and the others while nobody waits for them. Round
+//! corners, shadows, and other shapes are made in the same way.
 
-use crate::draw::Budget;
+use crate::account::Gate;
+use crate::draw::{tiles, Budget};
 use crate::list::List;
+use crate::shelf::Tile;
 use crate::types;
 use breener_page::scene::{Item, Layer, Text};
+use libgfx::surface::Rect as Area;
 use libgfx::ttf_font::{CachedFont, Font};
+use libimg::Decoded;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
@@ -32,6 +37,10 @@ const AHEAD: usize = if cfg!(target_os = "breenix") { 1500 } else { 5000 };
 /// How many threads have letters drawn at once: for what is seen, and for the rest. BreenGL has three parts of work under
 /// way, and holds everybody who wants a fourth, the window among them.
 const THREADS: (usize, usize) = (3, 1);
+/// How many shapes are made ahead at once, and how many steps those take together that are seen first. The window asks
+/// for the others when it needs them, and does not wait long.
+const SHAPES: usize = 300;
+const STEPS: usize = 1 << 23;
 /// From this size on, letters are shapes. The device goes over each pixel of a letter once for each line that crosses
 /// its row, in many parts that the window waits for, so the largest would hold it for a second.
 pub const LARGE: f32 = 300.0;
@@ -89,7 +98,7 @@ impl Case {
         let mut seen = HashSet::new();
         missing.retain(|c| seen.insert(*c));
         // Few at once if they are large, as the clock is read between them.
-        let few = (if strange { 4.0 } else { 64.0 } * (32.0 / size).powi(2).min(1.0)).ceil() as usize;
+        let few = (if strange && !budget.patient { 4.0 } else { 64.0 } * (32.0 / size).powi(2).min(1.0)).ceil() as usize;
         let known = Arc::make_mut(&mut self.known);
         for some in missing.chunks(few.max(1)) {
             let before = self.font.cache_stats();
@@ -120,8 +129,12 @@ impl Case {
     }
 }
 
-/// Letters that somebody made ahead, and the font that they are of.
-pub type Made = (Key, Case);
+/// What somebody made ahead: letters with the font that they are of, and shapes.
+#[derive(Default)]
+pub struct Made {
+    pub letters: Vec<(Key, Case)>,
+    pub shapes: Vec<(Tile, Decoded<'static>)>,
+}
 
 /// A font as the graphics device has it.
 pub struct Face {
@@ -240,6 +253,8 @@ pub fn is_tight(bytes: usize) -> bool {
 type Register = Mutex<HashMap<Key, Vec<Weak<Known>>>>;
 /// The cases with the fonts of the system, which all pages share.
 static SHARED: LazyLock<Register> = LazyLock::new(Mutex::default);
+/// The largest shape takes some 200 MB while it is made.
+static MAKING: LazyLock<Gate> = LazyLock::new(|| Gate::new(2));
 
 /// What the threads know of a page that have its letters drawn, and of who looks at it.
 #[derive(Default)]
@@ -257,6 +272,8 @@ pub struct Ahead {
     /// The fonts that the page brought, and the cases that have them.
     own: Mutex<HashMap<u16, Font>>,
     known: Register,
+    /// The shapes that the window got.
+    shapes: Mutex<HashSet<Tile>>,
 }
 impl Ahead {
     fn get(v: &AtomicU32) -> f32 {
@@ -273,24 +290,32 @@ impl Ahead {
         lock(&self.own).insert(number, font.clone());
         lock(&self.known).retain(|k, _| k.0 != number);
     }
-    /// The letters that are seen of a new list.
-    pub fn first(&self, list: &Arc<List>) -> Vec<Made> {
+    /// What is seen of a new list.
+    pub fn first(&self, list: &Arc<List>) -> Made {
         self.turn.fetch_add(1, Relaxed);
         *lock(&self.list) = Arc::downgrade(list);
         if !self.shown.load(Relaxed) {
-            return Vec::new();
+            return Made::default();
         }
         let (top, high) = (Self::get(&self.top), Self::get(&self.high));
-        self.make(list, (top - high * 0.1, top + high * 1.1), self.turn.load(Relaxed), THREADS.0)
+        let (range, turn) = ((top - high * 0.1, top + high * 1.1), self.turn.load(Relaxed));
+        std::thread::scope(|s| {
+            let shapes = s.spawn(|| self.shapes(list, range, turn, STEPS));
+            let letters = self.make(list, range, turn, THREADS.0);
+            Made { letters, shapes: shapes.join().unwrap_or_default() }
+        })
     }
-    /// Have all other letters drawn that are near, and give them to GIVE. In a thread of its own.
-    pub fn rest(self: &Arc<Self>, give: impl Fn(Vec<Made>) + Send + 'static) {
+    /// Have everything else made that is near, and give it to GIVE. In a thread of its own.
+    pub fn rest(self: &Arc<Self>, give: impl Fn(Made) + Send + 'static) {
         let own = self.clone();
         let turn = self.turn.load(Relaxed);
         self.asked.store(self.top.load(Relaxed), Relaxed);
         std::thread::spawn(move || {
-            // Often the next list comes at once.
+            // While a page is not whole, the next list comes soon, and often with fonts of its own.
             std::thread::sleep(Duration::from_millis(15));
+            if lock(&own.list).upgrade().is_some_and(|l| !l.done) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
             let Some(list) = lock(&own.list).upgrade() else { return };
             let (top, high) = (Self::get(&own.top), Self::get(&own.high).max(1.0));
             // What comes next on the way down, then above, and then farther away.
@@ -298,8 +323,9 @@ impl Ahead {
                 if own.turn.load(Relaxed) != turn || !own.shown.load(Relaxed) {
                     return;
                 }
-                let made = own.make(&list, (top + from * high, top + to * high), turn, THREADS.1);
-                if !made.is_empty() {
+                let range = (top + from * high, top + to * high);
+                let made = Made { shapes: own.shapes(&list, range, turn, usize::MAX), letters: own.make(&list, range, turn, THREADS.1) };
+                if !made.letters.is_empty() || !made.shapes.is_empty() {
                     give(made);
                 }
             }
@@ -316,8 +342,43 @@ impl Ahead {
         true
     }
 
+    /// The shapes between two places that the window has not got, as far as STEPS go.
+    fn shapes(&self, list: &List, (from, to): (f32, f32), turn: u64, mut steps: usize) -> Vec<(Tile, Decoded<'static>)> {
+        let scale = Self::get(&self.scale);
+        // The pieces do not change with the place that the page is scrolled to.
+        let port = Area::new(0, 0, 1 << 16, ((to - from) * scale).clamp(1.0, 1e6) as i32);
+        let wanted = {
+            let mut known = lock(&self.shapes);
+            if known.len() > 10 * SHAPES {
+                known.clear();
+            }
+            let mut wanted = Vec::new();
+            for t in tiles(list, port, scale, (0.0, from)) {
+                let left = steps.checked_sub(t.steps());
+                if let (Some(left), false, true) = (left, known.contains(&t), wanted.len() < SHAPES) {
+                    known.insert(t.clone());
+                    wanted.push(t);
+                    steps = left;
+                }
+            }
+            wanted
+        };
+        let (gone, mut out) = (AtomicBool::new(false), Vec::new());
+        for t in wanted {
+            // Those that are not made are asked for later.
+            if self.turn.load(Relaxed) != turn {
+                lock(&self.shapes).remove(&t);
+                continue;
+            }
+            let _turn = MAKING.enter(1);
+            if let Some(image) = t.made(&gone) {
+                out.push((t, image));
+            }
+        }
+        out
+    }
     /// Cases for the texts between two places that are in none yet.
-    fn make(&self, list: &List, (from, to): (f32, f32), turn: u64, threads: usize) -> Vec<Made> {
+    fn make(&self, list: &List, (from, to): (f32, f32), turn: u64, threads: usize) -> Vec<(Key, Case)> {
         let scale = Self::get(&self.scale);
         let mut wanted: HashMap<Key, Vec<(&str, f32, i32)>> = HashMap::new();
         for text in texts(list, from, to) {

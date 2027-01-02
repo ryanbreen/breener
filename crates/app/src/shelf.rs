@@ -43,7 +43,7 @@ pub enum Tile {
 pub const SIDE: i32 = 128;
 impl Tile {
     /// About how much there is to do for it.
-    fn steps(&self) -> usize {
+    pub fn steps(&self) -> usize {
         let (w, h) = self.size();
         let each = match self {
             Self::Flat(_) => 1,
@@ -61,7 +61,11 @@ impl Tile {
         };
         (w.max(0) as usize, h.max(0) as usize)
     }
-    /// Draw it. None if nobody wants it any more.
+    /// Draw it, and have it ready for the device.
+    pub fn made(&self, gone: &AtomicBool) -> Option<Decoded<'static>> {
+        self.make(gone).filter(|_| !gone.load(Ordering::Relaxed)).and_then(|i| pack(i.w, i.h, i.pixels.into_flattened()))
+    }
+    /// None if nobody wants it any more.
     fn make(&self, gone: &AtomicBool) -> Option<Image> {
         let (w, h) = self.size();
         match self {
@@ -364,10 +368,32 @@ impl Shelf {
         }
         self.ready(id, may)
     }
+    /// Take a shape that was made before anybody asked for it.
+    pub fn stock(&mut self, tile: Tile, image: Decoded<'static>) {
+        if !self.shapes.contains_key(&tile) {
+            self.put_shape(tile, Some(image));
+        }
+    }
     fn ask(&mut self, tile: Tile, until: Instant) -> Option<u64> {
+        if self.worker.as_ref().is_some_and(|w| w.waiting >= WAITING) {
+            return None;
+        }
+        // A small one is made here in less time than it takes to wake somebody else, as long as there is time.
+        if self.at_once || tile.steps() <= SMALL && Instant::now() < until {
+            let image = tile.made(&AtomicBool::new(false));
+            return self.put_shape(tile, image);
+        }
+        let id = self.put_shape(tile.clone(), None)?;
+        let w = self.worker.get_or_insert_with(|| worker(self.wake.clone()));
+        w.jobs.send((id, tile)).ok()?;
+        w.waiting += 1;
+        Some(id)
+    }
+    /// A place for a shape. None if there is none.
+    fn put_shape(&mut self, tile: Tile, image: Option<Decoded<'static>>) -> Option<u64> {
         let (w, h) = tile.size();
         let bytes = w * h * 4;
-        if w == 0 || h == 0 || self.worker.as_ref().is_some_and(|w| w.waiting >= WAITING) {
+        if w == 0 || h == 0 {
             return None;
         }
         let full = |s: &Self| s.shapes.len() >= SHAPES || s.shape_bytes + bytes > SHAPE_BYTES;
@@ -391,15 +417,6 @@ impl Shelf {
         };
         self.last += 1;
         let id = self.last;
-        let mut image = None;
-        // A small one is made here in less time than it takes to wake somebody else, as long as there is time.
-        if self.at_once || tile.steps() <= SMALL && Instant::now() < until {
-            image = tile.make(&AtomicBool::new(false)).and_then(|i| pack(i.w, i.h, i.pixels.into_flattened()));
-        } else {
-            let w = self.worker.get_or_insert_with(|| worker(self.wake.clone()));
-            w.jobs.send((id, tile.clone())).ok()?;
-            w.waiting += 1;
-        }
         self.shapes.insert(tile, id);
         self.shape_bytes += bytes;
         self.things.insert(id, Thing { image, bytes, texture: None, refused: false, used: 0, frame: self.frame, _hold: hold });
@@ -440,7 +457,7 @@ fn worker(wake: Option<Wake>) -> Worker {
             if own_gone.load(Ordering::Relaxed) {
                 return;
             }
-            let image = tile.make(&own_gone).filter(|_| !own_gone.load(Ordering::Relaxed)).and_then(|i| pack(i.w, i.h, i.pixels.into_flattened()));
+            let image = tile.made(&own_gone);
             if give.send((id, image)).is_err() {
                 return;
             }

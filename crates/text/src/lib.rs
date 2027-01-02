@@ -19,7 +19,7 @@ mod woff;
 
 pub use forms::Forms;
 pub use formula::{At, Formula};
-pub use fonts::{Ask, Face, COLOR, Fonts, Metrics, Pinned, Spec};
+pub use fonts::{Ask, Face, COLOR, Fonts, Metrics, Pinned, Ready, Spec};
 pub use libfont::Font;
 pub use kerning::kerned;
 pub use made::{font, Letters, Much};

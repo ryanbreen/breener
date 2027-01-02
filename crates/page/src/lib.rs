@@ -23,7 +23,7 @@ use breener_dom::{a, Document, Kind, NodeId, Quirks};
 use breener_html::encoding::{Decoder, Encoding};
 use breener_html::Parser;
 use breener_layout::{build, Frag, Layout, Source, Tree};
-use breener_text::{unpack, Ask, Fonts};
+use breener_text::{unpack, Ask, Fonts, Ready};
 use breener_url::Url;
 use gallery::Pictures;
 pub use gallery::{MANY, TOGETHER};
@@ -33,6 +33,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use wire::Bytes;
 
@@ -106,6 +107,8 @@ pub struct Page {
     sheets: HashMap<Rc<str>, Loaded<Rc<Sheet>>>,
     inline: HashMap<NodeId, (usize, Rc<Sheet>)>,
     own_fonts: HashMap<Rc<str>, Loaded<()>>,
+    /// Fonts that are made ready beside the page, each by its address, for the rules that name it.
+    unpacking: Vec<(Rc<str>, JoinHandle<Vec<(usize, Option<Ready>)>>)>,
     /// The room in the boxes whose sizes rules ask for, as it was last.
     sizes: Sizes,
     faces: Vec<FontFace>,
@@ -137,6 +140,8 @@ const MAIN: u32 = 0;
 const TURNS: u32 = 5;
 /// How many elements are enough for the first screen of most pages. One with twice as many shows its beginning first.
 const SCREEN: usize = 2500;
+/// How many fonts are unpacked at once.
+const UNPACKS: usize = 8;
 /// How long a page waits for its sheets before it shows itself without them.
 const PATIENCE: Duration = Duration::from_secs(4);
 
@@ -162,6 +167,7 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
         sheets: HashMap::new(),
         inline: HashMap::new(),
         own_fonts: HashMap::new(),
+        unpacking: Vec::new(),
         sizes: Sizes::default(),
         faces: Vec::new(),
         cascade: None,
@@ -259,7 +265,7 @@ impl Page {
         if self.blocked() {
             return Some(PATIENCE.saturating_sub(first.elapsed()));
         }
-        if self.part && matches!(self.body, Body::Done(_)) {
+        if matches!(self.body, Body::Done(_)) && (self.part || self.requests.is_empty()) {
             return Some(Duration::ZERO);
         }
         // While more is on its way, most of the time goes to reading it.
@@ -489,22 +495,40 @@ impl Page {
                 if self.pictures.is_boxed(&key) { self.moved = true } else { self.repaint = true }
             }
             Want::Font => {
-                let bytes = if good { unpack(&r.bytes) } else { None };
-                self.own_font(&key, bytes);
+                if good {
+                    if self.unpacking.len() >= UNPACKS {
+                        self.unpacked();
+                    }
+                    let faces: Vec<_> = self.named_by(&key).map(|(n, f)| (n, f.adjust, f.lines)).collect();
+                    let ready = move || {
+                        let bytes = unpack(&r.bytes);
+                        faces.into_iter().map(|(n, adjust, lines)| (n, bytes.as_ref().and_then(|b| Ready::of(b, adjust, lines)))).collect()
+                    };
+                    self.unpacking.push((key, std::thread::spawn(ready)));
+                    self.dirty = true;
+                } else {
+                    self.own_font(&key, Vec::new());
+                }
             }
             Want::Document => {}
         }
     }
 
-    /// A font that the page brought, for each face that names it.
-    fn own_font(&mut self, key: &Rc<str>, bytes: Option<Vec<u8>>) {
-        let faces: Vec<_> = self.faces.iter().cloned().enumerate().filter(|f| f.1.urls.contains(key)).collect();
+    fn unpacked(&mut self) {
+        for (key, bytes) in std::mem::take(&mut self.unpacking) {
+            self.own_font(&key, bytes.join().unwrap_or_default());
+        }
+    }
+    /// The rules that name a file, each with its number.
+    fn named_by<'a>(&'a self, key: &'a Rc<str>) -> impl Iterator<Item = (usize, &'a FontFace)> {
+        self.faces.iter().enumerate().filter(move |f| f.1.urls.contains(key))
+    }
+    /// A font that the page brought, for each rule that names it.
+    fn own_font(&mut self, key: &Rc<str>, fonts: Vec<(usize, Option<Ready>)>) {
         let mut state = Loaded::Failed;
-        if let Some(bytes) = bytes {
-            for (n, f) in faces {
-                if self.fonts.add(&f, n, &bytes).is_some() {
-                    state = Loaded::Here(());
-                }
+        for (n, font) in fonts {
+            if font.zip(self.faces.get(n)).and_then(|(font, f)| self.fonts.take(f, n, font)).is_some() {
+                state = Loaded::Here(());
             }
         }
         self.own_fonts.insert(key.clone(), state);
@@ -512,6 +536,7 @@ impl Page {
     }
 
     fn work(&mut self) {
+        self.unpacked();
         // While the document is looked at, it is taken out, and it is put back at the end.
         let body = std::mem::replace(&mut self.body, Body::Unread(Vec::new()));
         let doc = match &body {
@@ -769,7 +794,8 @@ impl Page {
                 if let Some(name) = u.strip_prefix("local:") {
                     if !self.own_fonts.contains_key(u) {
                         let bytes = self.fonts.local(name).and_then(|n| self.fonts.bytes(n as u16));
-                        self.own_font(u, bytes);
+                        let all = self.named_by(u).map(|(n, f)| (n, bytes.as_ref().and_then(|b| Ready::of(b, f.adjust, f.lines)))).collect();
+                        self.own_font(u, all);
                     }
                     match self.own_fonts.get(u) {
                         Some(Loaded::Here(())) => break,

@@ -10,6 +10,8 @@ use crate::words::Words;
 use breener_page::scene::{Item, Layer};
 use breener_url::Url;
 use breengel::app::{self, App, Ui, UiEvent};
+use breengel::clock;
+use breengel::system::window;
 use breengel::tree::{Flag, Node, Role, Tree};
 use breengel::{Handled, InputState, Phase, Rect, Surface, Theme};
 use libbui::pointer::{self, Shape};
@@ -39,6 +41,10 @@ const GAP: i32 = 6;
 const TOOLTIP: u64 = 1;
 const TOAST: u64 = 2;
 const PROGRESS: u64 = 3;
+const TICK: u64 = 5;
+/// How long a frame is on the screen, and how long one of a page that is not whole may be there, in nanoseconds.
+const FRAME: u64 = 16_000_000;
+const LATER: u64 = 3 * FRAME;
 const CHOSEN: [u8; 4] = [180, 213, 254, 255];
 const CHOSEN_DARK: [u8; 4] = [58, 92, 142, 255];
 const FOUND: [u8; 4] = [255, 236, 150, 255];
@@ -147,6 +153,14 @@ pub struct Window {
     title: String,
     dark: bool,
     focused: bool,
+    /// When the last two frames were drawn, by the clock of events. Zero stands for never.
+    drawn: [u64; 2],
+    /// When a tick of the screen was asked for, and which one.
+    ticks: Option<(u64, u64)>,
+    /// Whether something changed that comes with a tick, and how long that may take from the last frame on.
+    waits: Option<u64>,
+    /// The tab and the page whose text was drawn last, and whether that was all of it.
+    filled: (u64, u64, bool),
     /// Another program uses this window, and the size that it wants a page to have.
     pub remote: Option<Remote>,
     pub fixed: Option<(u32, u32)>,
@@ -254,6 +268,10 @@ impl Window {
             title: String::new(),
             dark,
             focused: true,
+            drawn: [0; 2],
+            ticks: None,
+            waits: None,
+            filled: (0, 0, false),
             remote: None,
             fixed: None,
         })
@@ -394,8 +412,31 @@ impl Window {
         ui.set_caret(caret.x, caret.y, caret.w, caret.h);
         self.animate(ui);
     }
-    fn animate(&self, ui: &mut Ui) {
-        ui.set_animating(self.goal.is_some() || self.remote.as_ref().is_some_and(Remote::rolls) || self.press.as_ref().is_some_and(|p| p.moved) && !self.page().contains(self.at.0, self.at.1));
+    /// What changed waits for a tick of the screen if a frame was drawn just now. One more would have to wait for a free
+    /// picture of the screen, and with it all that the window hears. The parts of a page that is on its way come LATER
+    /// than that, so that they do not take its time. Only the first that is seen of it, and the last, do not wait.
+    fn wait(&self, later: bool) -> Option<u64> {
+        let t = self.b.tab()?;
+        let news = !t.scene.items.is_empty() && self.filled != (t.number, t.drawn.from, t.done);
+        let long = if later && !news && t.loading { LATER } else { FRAME };
+        let last = self.drawn[usize::from(news)];
+        (last != 0 && clock::now_ns() - last < long).then_some(long)
+    }
+    /// Hear the next tick of the screen while something moves by itself. `Ui::set_animating` would draw a frame with
+    /// everything else that is heard meanwhile as well, and those take the pictures from the ones at the ticks.
+    fn animate(&mut self, ui: &mut Ui) {
+        let Some(long) = self.moves().then_some(FRAME).or(self.waits) else { return };
+        let now = clock::now_ns();
+        // The next tick is the first one behind the middle between two.
+        let last = if self.drawn[0] == 0 { now } else { self.drawn[0] + (long - FRAME) };
+        let next = window::next_frame_ns(ui.window(), last);
+        if self.ticks.is_none_or(|t| next + FRAME / 2 < t.1) {
+            self.ticks = Some((now, next));
+            ui.timer(TICK, next.div_ceil(1_000_000).saturating_sub(now / 1_000_000), 0);
+        }
+    }
+    fn moves(&self) -> bool {
+        self.goal.is_some() || self.remote.as_ref().is_some_and(Remote::rolls) || self.press.as_ref().is_some_and(|p| p.moved) && !self.page().contains(self.at.0, self.at.1)
     }
 
     fn set_focus(&mut self, focus: Focus) {
@@ -1285,7 +1326,12 @@ impl Window {
                 }
                 true
             }
-            UiEvent::Frame { elapsed_ms } => self.frame(elapsed_ms),
+            UiEvent::Timer { id: TICK, .. } => {
+                // One that came sooner took its place.
+                let Some((asked, _)) = self.ticks.take() else { return false };
+                let moved = self.moves() && self.frame((clock::now_ns() - asked).div_ceil(1_000_000));
+                self.waits.take().is_some() || moved
+            }
             UiEvent::Timer { id: TOOLTIP, .. } => self.tooltip.tick(ui.now_ms()),
             UiEvent::Timer { id: TOAST, .. } => self.toast.take().is_some(),
             UiEvent::Timer { id: PROGRESS, .. } => self.b.tab().is_some_and(|t| t.loading),
@@ -1398,8 +1444,19 @@ impl Window {
 
 impl App for Window {
     fn event(&mut self, event: &UiEvent<'_>, ui: &mut Ui) -> Handled {
-        let changed = self.handle(event, ui);
+        let mut changed = self.handle(event, ui);
         if changed {
+            let wait = match event {
+                UiEvent::Layout | UiEvent::Timer { id: TICK, .. } => None,
+                _ => self.wait(matches!(event, UiEvent::Poll)),
+            };
+            if let Some(long) = wait {
+                (self.waits, changed) = (Some(self.waits.map_or(long, |w| w.min(long))), false);
+            } else {
+                // The frame follows at once.
+                self.waits = None;
+                self.drawn = [clock::now_ns(), self.drawn[0]];
+            }
             self.sync(ui);
         } else {
             self.animate(ui);
@@ -1414,6 +1471,8 @@ impl App for Window {
         if self.tools.check() {
             self.b.again();
         }
+        self.drawn[0] = clock::now_ns();
+        self.filled = self.b.tab().map_or((0, 0, false), |t| (t.number, t.drawn.from, t.done));
         self.b.rest_others();
         let (port, scale) = (self.port(), self.page_scale());
         let stops = self.stop_areas();

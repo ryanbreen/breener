@@ -68,8 +68,9 @@ struct Web {
     /// Which rule of the page it came from.
     rule: usize,
     /// What it is made from for each weight, and whether also for each size.
-    axes: Option<(Vec<Table>, Vec<(u32, u16)>, bool)>,
+    axes: Option<Axes>,
 }
+type Axes = (Vec<Table>, Vec<(u32, u16)>, bool);
 /// More fonts than this are not made from those of a page that have axes.
 const MOST_MADE: usize = 256;
 /// How large the fonts are together that a page brings, and those that are made of them. The window holds them too.
@@ -89,13 +90,52 @@ struct Sized {
 pub const COLOR: u16 = u16::MAX;
 
 /// Put what a page says of a font's size and lines into it.
-fn adjust(tables: &mut [Table], face: &FontFace) -> Option<()> {
-    system::lines(tables, face.lines)?;
+fn adjusted(tables: &mut [Table], adjust: f32, lines: [Option<f32>; 3]) -> Option<()> {
+    system::lines(tables, lines)?;
     let head = tables.iter_mut().find(|t| &t.0 == b"head")?;
     let em = f32::from(u16::from_be_bytes(head.1.get(18..20)?.try_into().ok()?));
-    let em = (em / face.adjust).round().clamp(16.0, 16384.0) as u16;
+    let em = (em / adjust).round().clamp(16.0, 16384.0) as u16;
     head.1.get_mut(18..20)?.copy_from_slice(&em.to_be_bytes());
     Some(())
+}
+
+/// A font of a page with all that is known of it at once. Any thread can make it.
+pub struct Ready {
+    bytes: Vec<u8>,
+    font: Font,
+    forms: Option<crate::Forms>,
+    axes: Option<Axes>,
+}
+impl Ready {
+    /// From a file, and what its rule says of its size and its lines.
+    pub fn of(bytes: &[u8], adjust: f32, lines: [Option<f32>; 3]) -> Option<Self> {
+        let mut tables = system::alone(bytes, 0, |t| system::kept(t) || matches!(t, b"fvar" | b"avar" | b"gvar" | b"GSUB"))?;
+        if tables.iter().any(|t| &t.0 == b"CFF ") {
+            tables = crate::cff::convert(tables, |_| true)?;
+        }
+        adjusted(&mut tables, adjust, lines)?;
+        let had: Vec<[u8; 4]> = tables.iter().map(|t| t.0).collect();
+        let has = |name: &[u8; 4]| had.contains(name);
+        // Every letter, and the other forms that the font has of some.
+        let shapes = tables.iter().position(|t| &t.0 == b"GSUB").map(|n| tables.remove(n).1);
+        let axes = has(b"fvar") && has(b"gvar");
+        let mut all = if axes || shapes.is_some() { letters(&tables, (0x20..0x3_0000).chain(0xf_0000..0xf_2000)) } else { None };
+        let forms = shapes.as_ref().zip(all.as_mut()).and_then(|(b, all)| crate::forms::read(b, all));
+        if let (Some(_), Some(all)) = (&forms, &all) {
+            tables.iter_mut().filter(|t| &t.0 == b"cmap").for_each(|t| t.1 = crate::vary::cmap(all));
+        }
+        let axes = (has(b"fvar") && has(b"gvar")).then(|| {
+            let sizes = tables.iter().any(|t| &t.0 == b"fvar" && t.1.windows(4).any(|w| w == b"opsz"));
+            all.map(|l| (tables.clone(), l, sizes))
+        }).flatten();
+        let (bytes, font) = whole(tables)?;
+        Some(Self { bytes, font, forms, axes })
+    }
+}
+fn whole(tables: Vec<Table>) -> Option<(Vec<u8>, Font)> {
+    let bytes = kerned(&build(tables.into_iter().filter(|t| system::kept(&t.0)).collect())?).into_owned();
+    let font = Font::parse(&bytes).ok()?;
+    Some((bytes, font))
 }
 
 /// What is asked of a font of the system.
@@ -175,44 +215,27 @@ impl Fonts {
         self.scale = scale;
         self.metrics.borrow_mut().clear();
     }
-    /// Take a font that the page brought.
-    pub fn add(&self, face: &FontFace, rule: usize, bytes: &[u8]) -> Option<()> {
-        let mut tables = system::alone(bytes, 0, |t| system::kept(t) || matches!(t, b"fvar" | b"avar" | b"gvar" | b"GSUB"))?;
-        if tables.iter().any(|t| &t.0 == b"CFF ") {
-            tables = crate::cff::convert(tables, |_| true)?;
+    /// Take a font that the page brought, made ready for this rule.
+    pub fn take(&self, face: &FontFace, rule: usize, font: Ready) -> Option<()> {
+        let number = self.number(font.bytes, font.font)?;
+        if let Some(f) = font.forms {
+            self.forms.borrow_mut().insert(number, Rc::new(f));
         }
-        adjust(&mut tables, face)?;
-        let had: Vec<[u8; 4]> = tables.iter().map(|t| t.0).collect();
-        let has = |name: &[u8; 4]| had.contains(name);
-        // Every letter, and the other forms that the font has of some.
-        let shapes = tables.iter().position(|t| &t.0 == b"GSUB").map(|n| tables.remove(n).1);
-        let axes = has(b"fvar") && has(b"gvar");
-        let mut all = if axes || shapes.is_some() { letters(&tables, (0x20..0x3_0000).chain(0xf_0000..0xf_2000)) } else { None };
-        let forms = shapes.as_ref().zip(all.as_mut()).and_then(|(b, all)| crate::forms::read(b, all)).map(Rc::new);
-        if let (Some(_), Some(all)) = (&forms, &all) {
-            tables.iter_mut().filter(|t| &t.0 == b"cmap").for_each(|t| t.1 = crate::vary::cmap(all));
-        }
-        let axes = (has(b"fvar") && has(b"gvar")).then(|| {
-            let sizes = tables.iter().any(|t| &t.0 == b"fvar" && t.1.windows(4).any(|w| w == b"opsz"));
-            all.map(|l| (tables.clone(), l, sizes))
-        }).flatten();
-        let number = self.keep(tables)?;
-        if let Some(f) = forms {
-            self.forms.borrow_mut().insert(number, f);
-        }
-        self.web.borrow_mut().push(Web { family: face.family.to_lowercase(), weight: face.weight, italic: face.italic, ranges: face.ranges.clone(), number, axes, rule });
+        self.web.borrow_mut().push(Web { family: face.family.to_lowercase(), weight: face.weight, italic: face.italic, ranges: face.ranges.clone(), number, axes: font.axes, rule });
         self.chains.borrow_mut().clear();
         self.near.borrow_mut().clear();
         Some(())
     }
     /// Give a font the next number.
     fn keep(&self, tables: Vec<Table>) -> Option<u16> {
-        let bytes = kerned(&build(tables.into_iter().filter(|t| system::kept(&t.0)).collect())?).into_owned();
+        let (bytes, font) = whole(tables)?;
+        self.number(bytes, font)
+    }
+    fn number(&self, bytes: Vec<u8>, font: Font) -> Option<u16> {
         let all = self.held.get() + bytes.len();
         if all > MOST_BYTES {
             return None;
         }
-        let font = Font::parse(&bytes).ok()?;
         let number = u16::try_from(self.last.get()).ok().filter(|n| *n != COLOR)?;
         self.last.set(self.last.get() + 1);
         self.held.set(all);
@@ -220,7 +243,6 @@ impl Fonts {
         self.fresh.borrow_mut().push((number, bytes));
         Some(number)
     }
-    /// The other forms that a font has of its letters.
     /// The names that the sheets of the page have for other forms of letters.
     pub fn set_named(&self, all: Vec<NamedForms>) {
         *self.named.borrow_mut() = all;
