@@ -439,7 +439,7 @@ impl Page {
                     self.close();
                 } else if let Some(o) = r.option {
                     form::choose(doc, n, &[o]);
-                    self.dirty = true;
+                    (self.dirty, self.hands.unkept) = (true, true);
                 }
             }
             What::Days { kind, shown, chosen, today, ends } => {
@@ -721,7 +721,7 @@ impl Page {
             if *what == Edit::All && is_list(doc, n) && form::is_multiple(doc, n) {
                 let all: Vec<NodeId> = form::options(doc, n).into_iter().filter(|o| !form::is_disabled(doc, *o)).collect();
                 form::choose(doc, n, &all);
-                p.dirty = true;
+                (p.dirty, p.hands.unkept) = (true, true);
                 return;
             }
             if kind.is_dated() && *what == Edit::Copy {
@@ -839,7 +839,7 @@ impl Page {
                     form::set_checked(doc, &index, next, true);
                     self.focus(doc, Some(next), true);
                     self.hands.follow = true;
-                    self.dirty = true;
+                    (self.dirty, self.hands.unkept) = (true, true);
                 }
             }
             (Kind::Select, _) => return self.key_list(doc, n, key, held),
@@ -1074,7 +1074,7 @@ impl Page {
             form::choose(doc, n, &[all[to]]);
         }
         self.show_option(all[to], n);
-        self.dirty = true;
+        (self.dirty, self.hands.unkept) = (true, true);
         true
     }
     /// Choose the options from the one where it began to this one.
@@ -1082,7 +1082,7 @@ impl Page {
         let from = self.hands.from.min(all.len().saturating_sub(1));
         let own: Vec<NodeId> = all[from.min(to)..=from.max(to)].iter().copied().filter(|o| !form::is_disabled(doc, *o)).collect();
         form::choose(doc, n, &own);
-        self.dirty = true;
+        (self.dirty, self.hands.unkept) = (true, true);
     }
     /// Scroll a list so that an option is seen.
     fn show_option(&mut self, o: NodeId, list: NodeId) {
@@ -1186,7 +1186,7 @@ impl Page {
                 self.hands.from = to;
             }
             self.hands.hold = Some(Hold::Rows(list, to));
-            self.dirty = true;
+            (self.dirty, self.hands.unkept) = (true, true);
             return;
         }
         let Some(kind) = form::kind(doc, n).filter(|_| !doc.is(n, a::LABEL)) else {
@@ -1274,7 +1274,7 @@ impl Page {
                     self.range(doc, list, &all, to);
                 } else if form::chosen(doc, list) != [all[to]] {
                     form::choose(doc, list, &[all[to]]);
-                    self.dirty = true;
+                    (self.dirty, self.hands.unkept) = (true, true);
                 }
             }
             _ => {}

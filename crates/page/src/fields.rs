@@ -384,7 +384,9 @@ impl Painter<'_> {
             for (k, r) in w.rows.iter().enumerate() {
                 let (own, hangs) = (r.w - r.hangs, if w.rtl { r.hangs } else { 0.0 });
                 let left = room[2] - own;
+                // What is too wide goes over the edge at its end.
                 let x = match style.text_align {
+                    _ if left < 0.0 => if w.rtl { left } else { 0.0 },
                     TextAlign::Center | TextAlign::BlockCenter => left / 2.0,
                     TextAlign::Right | TextAlign::BlockRight => left,
                     TextAlign::Left | TextAlign::BlockLeft => 0.0,
@@ -392,7 +394,7 @@ impl Painter<'_> {
                     _ => if w.rtl { left } else { 0.0 },
                 };
                 widest = widest.max(if area { own } else { r.w });
-                view.rows.push(Row { from: from + r.from, to: from + r.to, x: room[0] + if own > room[2] && !w.rtl { 0.0 } else { x - hangs }, y, own: (w.clone(), k) });
+                view.rows.push(Row { from: from + r.from, to: from + r.to, x: room[0] + x - hangs, y, own: (w.clone(), k) });
                 y += line;
             }
             from += text.len() + 1;

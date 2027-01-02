@@ -888,7 +888,8 @@ impl Browser {
     }
     pub fn stop_download(&mut self, n: usize) {
         let Some(d) = self.own.downloads.get_mut(n) else { return };
-        if let (Some(id), own::State::Going) = (d.id.take(), &d.state) {
+        // It keeps its number: when the last of it came just now, the network says so after this, and then it is whole.
+        if let (Some(id), own::State::Going) = (d.id, &d.state) {
             d.state = own::State::Stopped;
             if let Some(net) = &self.net {
                 net.say(ToNet::Stop { id });
