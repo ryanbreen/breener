@@ -1306,7 +1306,10 @@ impl Window {
         let (room, scale) = (self.b.room(self.b.shown), self.page_scale());
         let device = |v: f32| (v * scale).round() as usize;
         let mut surface = Surface::new(device(room.0), device(room.1), Format::BGRX).map_err(|e| format!("{e:?}"))?;
-        picture::write(&mut self.b, &mut self.tools, &mut surface, path)
+        self.tools.patient = true;
+        let done = picture::write(&mut self.b, &mut self.tools, &mut surface, path);
+        self.tools.patient = false;
+        done
     }
 
     fn draw_bar(&self, fb: &mut Surface, theme: &Theme) {
@@ -1418,7 +1421,7 @@ impl App for Window {
         if self.remote.is_some() {
             let size = self.b.room(self.b.shown);
             if let Some(t) = self.b.tab_mut() {
-                remote::drawn(t, size);
+                remote::drawn(t, size, self.tools.late);
             }
         }
         self.draw_over(fb, theme);

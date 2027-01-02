@@ -214,6 +214,8 @@ pub struct Tools {
     losses: u64,
     /// Whether a frame waits for all that it needs, as a picture in a file has to. A window does not.
     pub patient: bool,
+    /// Whether the last frame went without something that comes with the next one.
+    pub late: bool,
     /// The steps of the last frame.
     pub steps: u64,
 }
@@ -221,7 +223,7 @@ impl Default for Tools {
     fn default() -> Self {
         let mut shelf = Shelf::default();
         shelf.at_once = true;
-        Self { fonts: HashMap::new(), open: 0, faces: HashMap::new(), shelf, losses: 0, patient: true, steps: 0 }
+        Self { fonts: HashMap::new(), open: 0, faces: HashMap::new(), shelf, losses: 0, patient: true, late: false, steps: 0 }
     }
 }
 impl Tools {
@@ -674,7 +676,9 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
     texts.flush(fb, tools, brush, &mut budget);
     fb.pop_clip();
     tools.steps = budget.used();
-    if !brush.shelf.end() && budget.late {
+    let waits = brush.shelf.end();
+    tools.late = waits || budget.late;
+    if !waits && budget.late {
         if let Some(wake) = &brush.shelf.wake {
             wake();
         }

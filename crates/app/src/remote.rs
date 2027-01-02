@@ -158,8 +158,8 @@ fn largest(t: &Tab, (w, h): (f32, f32)) -> f32 {
     most
 }
 
-/// What was drawn just now, for the times of a page.
-pub fn drawn(t: &mut Tab, size: (f32, f32)) {
+/// What was drawn just now, for the times of a page. LATE says that some of it comes with the next frame.
+pub fn drawn(t: &mut Tab, size: (f32, f32), late: bool) {
     if t.drawn.whole || t.turn <= t.drawn.from {
         return;
     }
@@ -173,7 +173,7 @@ pub fn drawn(t: &mut Tab, size: (f32, f32)) {
         t.drawn.most = most;
         say(&format!("largest {now:.3}"));
     }
-    if t.scene.done {
+    if t.scene.done && !late {
         t.drawn = Drawn { whole: true, ..t.drawn };
         say(&format!("whole {now:.3}"));
     }
