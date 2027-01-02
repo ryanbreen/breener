@@ -806,6 +806,8 @@ impl<'a> Builder<'a> {
                     _ => same,
                 };
                 self.depth += 1;
+                let fresh = u32::from(self.marks.of(k) & TREE != 0);
+                self.fresh += fresh;
                 let id = if e.ns == Ns::MathMl && e.name.as_str() != "mtable" {
                     self.math(k, e, c, parent)
                 } else {
@@ -817,6 +819,7 @@ impl<'a> Builder<'a> {
                     id
                 };
                 self.depth -= 1;
+                self.fresh -= fresh;
                 self.formula = same;
                 inside.push(Child::Block(id));
                 count += 1;

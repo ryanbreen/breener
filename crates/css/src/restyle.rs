@@ -400,7 +400,7 @@ impl<'a> Finder<'a> {
         if name == a::LANG || name == a::DIR {
             self.mark(n, TREE);
             if !index.langs.is_empty() {
-                for d in doc.all(n).skip(1).filter(|d| doc.el(*d).is_some()) {
+                for d in doc.all(n).filter(|d| doc.el(*d).is_some()) {
                     self.hit(d, index.langs.iter());
                 }
             }
