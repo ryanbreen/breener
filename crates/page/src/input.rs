@@ -351,6 +351,7 @@ impl Page {
         }
     }
     fn down(&mut self, n: NodeId, p: &Point) {
+        self.w.keys.set(false);
         let b = (p.button as usize).min(2);
         self.hand.down[b] = Some(n);
         if b == 0 && self.sight.look.borrow().uses_active() {
@@ -443,6 +444,7 @@ impl Page {
 
     /// A key. Whether the page did something with it is given back.
     fn key(&mut self, down: bool, key: &str, code: &str, keys: Held, again: bool) -> bool {
+        self.w.keys.set(true);
         if Hand::field(&self.w).is_some() {
             self.hand.scripts = true;
         }

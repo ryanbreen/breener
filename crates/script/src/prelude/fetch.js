@@ -846,6 +846,7 @@
   const take = async o => {
     const own = B(o);
     if (isUsed(own) || own.stream?.locked) throw new TypeError('the body was read already');
+    if (own.signal?.aborted) throw own.signal.reason;
     if (!own.stream) { if (own.bytes) own.used = true; return own.bytes ?? new Uint8Array(0); }
     const reader = own.stream.getReader(), all = [];
     for (;;) {
@@ -1093,7 +1094,7 @@
           yes(answer({
             type: a.kind, status: closed ? 0 : a.status, text: closed ? '' : a.text, url: closed && a.kind === 'opaque' ? '' : a.url.split('#')[0],
             redirected: !closed && a.url.split('#')[0] !== own.url.split('#')[0], headers: headsOf('immutable', closed ? [] : a.headers),
-          }, { bytes: empty ? null : a.bytes }));
+          }, { bytes: empty ? null : a.bytes, signal }));
         });
       };
       if (body.stream) take(r).then(send, e => bad(`${e.message}`)); else send(body.bytes);

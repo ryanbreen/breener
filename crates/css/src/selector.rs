@@ -83,6 +83,7 @@ pub enum Part {
     Hover,
     Active,
     Focus,
+    FocusVisible,
     FocusWithin,
     Indeterminate,
     /// What a shadow tree is in, if it is one of these; or is in one of these.
@@ -401,7 +402,8 @@ impl Reader {
                     "heading" => plain(Part::Heading(Vec::new())),
                     "hover" => plain(Part::Hover),
                     "active" => plain(Part::Active),
-                    "focus" | "focus-visible" | "-moz-focusring" => plain(Part::Focus),
+                    "focus" => plain(Part::Focus),
+                    "focus-visible" | "-moz-focusring" => plain(Part::FocusVisible),
                     "focus-within" => plain(Part::FocusWithin),
                     "indeterminate" => plain(Part::Indeterminate),
                     "visited" | "local-link" | "current" | "past" | "future" | "playing"
@@ -558,6 +560,8 @@ pub struct Matcher<'a> {
     pub hover: Option<NodeId>,
     pub active: Option<NodeId>,
     pub focus: Option<NodeId>,
+    /// The element with the focus, if somebody has to see that it has it.
+    pub visible: Option<NodeId>,
     /// What the shadow tree is in whose sheet is asked.
     host: Cell<Option<NodeId>>,
     places: [RefCell<HashMap<NodeId, i32>>; 4],
@@ -579,6 +583,7 @@ pub struct Seen {
     pub hover: Option<NodeId>,
     pub active: Option<NodeId>,
     pub focus: Option<NodeId>,
+    pub visible: Option<NodeId>,
 }
 
 impl<'a> Matcher<'a> {
@@ -586,8 +591,8 @@ impl<'a> Matcher<'a> {
         Self::with(doc, &Seen { target, ..Seen::default() })
     }
     pub fn with(doc: &'a Document, seen: &Seen) -> Self {
-        let Seen { target, hover, active, focus } = *seen;
-        Self { doc, target, scope: None, hover, active, focus, host: Cell::new(None), places: Default::default(), directions: RefCell::default() }
+        let Seen { target, hover, active, focus, visible } = *seen;
+        Self { doc, target, scope: None, hover, active, focus, visible, host: Cell::new(None), places: Default::default(), directions: RefCell::default() }
     }
 
     /// The same for a selector in a sheet of a shadow tree, with what that is in.
@@ -709,6 +714,7 @@ impl<'a> Matcher<'a> {
             Part::Hover => self.is_in(self.hover, id),
             Part::Active => self.is_in(self.active, id),
             Part::Focus => self.focus == Some(id),
+            Part::FocusVisible => self.visible == Some(id),
             Part::FocusWithin => self.is_in(self.focus, id),
             Part::Indeterminate => html && (e.state.as_ref().is_some_and(|s| s.indeterminate) || e.name == Atom::new("progress") && e.attr(a::VALUE).is_none()),
             Part::Empty => !self.doc.children(id).any(|n| match self.doc.kind(n) {

@@ -912,3 +912,9 @@ pub fn range_create_contextual_fragment(cx: &mut Cx, me: u64, v: Value) -> Res<N
     }
     Ok(top)
 }
+pub fn shadow_root_element_from_point(cx: &mut Cx, me: NodeId, x: f64, y: f64) -> Option<NodeId> {
+    super::document::document_element_from_point(cx, me, x, y)
+}
+pub fn shadow_root_elements_from_point(cx: &mut Cx, me: NodeId, x: f64, y: f64) -> Vec<Value> {
+    super::document::document_elements_from_point(cx, me, x, y)
+}

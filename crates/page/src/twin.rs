@@ -146,8 +146,14 @@ impl Twin {
         let all = self.shown.each_ref().map(|s| s.borrow());
         for (p, q) in numbers {
             let pair = (all[0].get(&p), all[1].get(&q));
-            if pair.0 != pair.1 && (!tight || pair.0.is_some() && pair.1.is_some()) {
-                return Err(format!("what the picture {p} shows, which is {q} anew: {:?}", x.items.iter().find(|i| matches!(i, Item::Picture { id, .. } if *id == p))));
+            if pair.0 == pair.1 {
+                continue;
+            }
+            // One that was near before may still be there, and nobody has to have one that is not.
+            let item = x.items.iter().find(|i| matches!(i, Item::Picture { id, .. } if *id == p));
+            let near = matches!(item, Some(Item::Picture { area, .. }) if area[1] < 1200.0 && area[1] + area[3] > 0.0);
+            if pair.0.is_some() && pair.1.is_some() || near && !tight {
+                return Err(format!("what the picture {p} shows, which is {q} anew: {item:?}, {:?}", pair.0.zip(pair.1).map(|(a, b)| a.pixels.iter().zip(&b.pixels).enumerate().find(|(_, (a, b))| a != b).map(|(n, p)| format!("{n}: {p:?}")))));
             }
         }
         Ok(())

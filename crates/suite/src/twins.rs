@@ -22,7 +22,7 @@ const CALM: &[&str] = &[
     "counter-increment:k", "counter-reset:k", "direction:rtl", "text-transform:uppercase", "letter-spacing:1px", "border-collapse:collapse", "table-layout:fixed", "height:100%", "aspect-ratio:2", "font-size:2rem", "width:10em", "text-indent:1em", "text-overflow:ellipsis", "outline:1px solid", "filter:grayscale(1)", "width:min-content", "width:max-content", "height:20vh",
     "-webkit-line-clamp:2", "background:inherit", "display:inherit", "width:inherit", "margin:inherit", "border:inherit", "all:unset", "fill:red",
 ];
-const SIMPLE: &[&str] = &["div", "span", "p", "li", "td", "*", ":first-child", ":last-child", ":only-child", ":nth-child(2n)", ":nth-child(3)", ":nth-last-child(2)", ":first-of-type", ":nth-of-type(2n+1)", ":last-of-type", ":empty", ":not(.a)", ":not(:first-child)", ":is(.a,.b)", ":hover", ":focus", ":active", ":checked", ":focus-within", ":target", "[title]", "[title=t]", "[class~=b]", "#i", "#j", ":has(.a)", ":has(> .b)", ":has(+ .c)", ":has(:checked)", ":lang(de)", ":disabled", ":placeholder-shown", ":nth-child(2 of .a)", ":root", "body", ":open", "table", "input", "img", "svg", "circle"];
+const SIMPLE: &[&str] = &["div", "span", "p", "li", "td", "*", ":first-child", ":last-child", ":only-child", ":nth-child(2n)", ":nth-child(3)", ":nth-last-child(2)", ":first-of-type", ":nth-of-type(2n+1)", ":last-of-type", ":empty", ":not(.a)", ":not(:first-child)", ":is(.a,.b)", ":hover", ":focus", ":focus-visible", ":active", ":checked", ":focus-within", ":target", "[title]", "[title=t]", "[class~=b]", "#i", "#j", ":has(.a)", ":has(> .b)", ":has(+ .c)", ":has(:checked)", ":lang(de)", ":disabled", ":placeholder-shown", ":nth-child(2 of .a)", ":root", "body", ":open", "table", "input", "img", "svg", "circle"];
 
 fn simple(c: &mut Chance) -> String {
     if c.is(55) { format!(".{}", c.one(CLASSES)) } else { c.one(SIMPLE).to_owned() }
@@ -199,7 +199,10 @@ fn change(t: &Twin, c: &mut Chance) -> String {
             match c.below(4) {
                 0 | 1 => t.w.hover.set(own),
                 2 => t.w.active.set(own),
-                _ => t.w.focus.set(own),
+                _ => {
+                    t.w.focus.set(own);
+                    t.w.by_keys.set(c.is(50));
+                }
             }
             format!("the pointer or the keys are at {:?}", own.map(NodeId::index))
         }
@@ -365,7 +368,7 @@ pub fn least(n: u64, count: u64) {
         }
         text = chars.into_iter().collect();
     }
-    println!("{list:?}");
+    println!("{list:?}\n{text}");
     let hook = std::panic::take_hook();
     drop(hook);
     match run(&text, &list, false) {

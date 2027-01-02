@@ -506,6 +506,7 @@ pub fn focus(cx: &mut Cx, to: Option<NodeId>) {
         return;
     }
     cx.w.focus.set(to);
+    cx.w.by_keys.set(cx.w.keys.get());
     for n in [from, to].into_iter().flatten() {
         if cx.doc().alive(n).is_some() {
             cx.w.doc.borrow_mut().note(breener_dom::Change::State(n));

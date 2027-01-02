@@ -415,7 +415,7 @@ impl Look {
         let Some((_, _, _, rules)) = &self.rules else { return };
         let changes = std::mem::take(&mut self.changes);
         let alive = |n: Option<NodeId>| n.filter(|n| doc.alive(*n).is_some() && doc.is_shown(*n));
-        let seen = Seen { target: alive(self.target), hover: alive(w.hover.get()), active: alive(w.active.get()), focus: alive(w.focus.get()) };
+        let seen = Seen { target: alive(self.target), hover: alive(w.hover.get()), active: alive(w.active.get()), focus: alive(w.focus.get()), visible: alive(w.visible(doc)) };
         let anew = std::mem::take(&mut self.anew) || self.laid.is_none();
         if others.as_ref().is_none_or(|o| !o.is_empty()) {
             self.faces = rules.page.fonts.iter().chain(rules.shadows.values().flat_map(|c| &c.fonts)).cloned().collect();
@@ -572,8 +572,9 @@ impl Look {
                 _ => {}
             }
         }
-        for r in different {
-            let n = r.node;
+        // Those whose style is the same as before are missing too when everything was forgotten.
+        let others: Vec<NodeId> = if changes.is_none() { doc.every_shown() } else { vec![] };
+        for n in different.iter().map(|r| r.node).chain(others) {
             if doc.el(n).is_some_and(|e| e.ns == breener_dom::Ns::Svg) {
                 if let Some(c) = self.styles.of(n) {
                     self.pictures.styles.insert(n, c.style.clone());

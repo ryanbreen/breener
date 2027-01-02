@@ -361,6 +361,13 @@ const CASES: &[Case] = &[
         let old = t.scene.items.iter().any(|i| matches!(i, Item::Text { text } if text.shown.contains("copy")));
         if old || !t.gone { Err("nothing says that no process could be started".into()) } else { Ok(()) }
     }),
+    ("script-without-end", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>for(;;);</script>")),
+    ("script-that-takes-memory", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>const all=[];for(;;)all.push(new Uint8Array(1e6).fill(7))</script>")),
+    ("script-that-makes-elements", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>for(;;)document.body.append(document.createElement('p'),'text')</script>")),
+    ("script-that-changes-all", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>const d=document;for(let n=0;n<20000;n++)d.body.append(Object.assign(d.createElement('p'),{textContent:n}));let n=0;(function f(){d.body.style.padding=n++%99+'px';d.body.offsetWidth;requestAnimationFrame(f)})()</script>")),
+    ("script-that-goes-away", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>let n=0;setInterval(()=>{history.pushState(n,'','#'+n++);location.hash=n;location.href='http://127.0.0.1:9/'+n},0)</script>")),
+    ("script-with-many-questions", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>for(let n=0;n<50000;n++){fetch('http://127.0.0.1:9/'+n).catch(console.log);new Image().src='http://127.0.0.1:9/'+n}</script>")),
+    ("timers-without-end", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>function f(){for(let n=0;n<9;n++)setTimeout(f,0);document.title+='x'}f()</script>")),
     ("link-to-a-file", 2, |s| {
         let (port, _) = server(|mut tcp, _| {
             question(&mut tcp);

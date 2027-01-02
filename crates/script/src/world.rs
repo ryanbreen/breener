@@ -171,6 +171,9 @@ pub struct World {
     /// What changed and was not laid out yet.
     pub changes: RefCell<Vec<Change>>,
     pub focus: Cell<Option<NodeId>>,
+    /// Whether keys were used last and not the pointer, and whether that was so when the focus came where it is.
+    pub keys: Cell<bool>,
+    pub by_keys: Cell<bool>,
     pub hover: Cell<Option<NodeId>>,
     pub active: Cell<Option<NodeId>>,
     pub start: Instant,
@@ -268,6 +271,8 @@ impl World {
             asks: RefCell::default(),
             changes: RefCell::default(),
             focus: Cell::default(),
+            keys: Cell::new(true),
+            by_keys: Cell::new(true),
             hover: Cell::default(),
             active: Cell::default(),
             start: Instant::now(),
@@ -490,9 +495,13 @@ impl World {
         let all = doc.all(top).skip(1).filter(|&n| doc.el(n).is_some() && list.iter().any(|s| s.pseudo.is_none() && m.matches(s, n)));
         if first { all.take(1).collect() } else { all.collect() }
     }
+    /// The element with the focus, if that has to be seen: keys brought it there, or it takes what somebody types.
+    pub fn visible(&self, doc: &Document) -> Option<NodeId> {
+        self.focus.get().filter(|n| doc.alive(*n).is_some() && (self.by_keys.get() || crate::forms::is_text(doc, *n)))
+    }
     pub fn matcher<'a>(&self, doc: &'a Document) -> Matcher<'a> {
         let mut m = Matcher::new(doc, None);
-        (m.hover, m.active, m.focus) = (self.hover.get(), self.active.get(), self.focus.get());
+        (m.hover, m.active, m.focus, m.visible) = (self.hover.get(), self.active.get(), self.focus.get(), self.visible(doc));
         m
     }
 

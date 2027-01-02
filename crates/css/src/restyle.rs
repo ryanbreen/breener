@@ -192,7 +192,7 @@ impl Index {
             Part::Empty => self.empty.push(hit),
             Part::Hover => self.hover.push(hit),
             Part::Active => self.active.push(hit),
-            Part::Focus | Part::FocusWithin => self.focus.push(hit),
+            Part::Focus | Part::FocusVisible | Part::FocusWithin => self.focus.push(hit),
             Part::Target | Part::TargetWithin => self.target.push(hit),
             Part::Lang(_) | Part::Dir(_) => self.langs.push(hit),
             Part::Host(..) => self.host = true,
@@ -530,11 +530,11 @@ impl<'a> Finder<'a> {
     }
 }
 
-/// The elements that the pointer is over, those that are pressed, those around the focus, and those around the target:
-/// from the inner one on.
-pub type Lines = [Vec<NodeId>; 4];
+/// The elements that the pointer is over, those that are pressed, those around the focus, those around the target, and
+/// those around a focus that is to be seen: from the inner one on.
+pub type Lines = [Vec<NodeId>; 5];
 pub fn lines(doc: &Document, seen: &Seen) -> Lines {
-    [seen.hover, seen.active, seen.focus, seen.target].map(|n| {
+    [seen.hover, seen.active, seen.focus, seen.target, seen.visible].map(|n| {
         let first = n.filter(|n| doc.alive(*n).is_some() && doc.is_shown(*n));
         std::iter::successors(first, |n| doc.parent(*n).map(|p| doc.shadow(p).map_or(p, |s| s.host))).filter(|n| doc.el(*n).is_some()).collect()
     })
@@ -615,7 +615,7 @@ pub fn find(doc: &Document, rules: &Rules, changes: &[Change], was: &Lines, is: 
         }
         f.direction(parent);
     }
-    let all: [fn(&Index) -> &Vec<Hit>; 4] = [|i| &i.hover, |i| &i.active, |i| &i.focus, |i| &i.target];
+    let all: [fn(&Index) -> &Vec<Hit>; 5] = [|i| &i.hover, |i| &i.active, |i| &i.focus, |i| &i.target, |i| &i.focus];
     for ((was, is), hits) in was.iter().zip(is).zip(all) {
         if was == is || rules.all().all(|c| hits(&c.index).is_empty()) {
             continue;

@@ -87,6 +87,13 @@ class Headers(Many):
         super().__init__()
         for k, v in message.items():
             dict.setdefault(self, k.lower().encode(), []).append(v.encode('latin-1', 'replace'))
+        self.message = message
+
+    def raw_items(self):
+        return self.message.items()
+
+    def __str__(self):
+        return str(self.message)
 
     def _key(self, key):
         return to_bytes(key).lower()
@@ -152,6 +159,7 @@ class Request:
         self.url = f'http://{h.headers.get("Host", HOST)}{h.path}'
         self.url_parts = urllib.parse.urlsplit(self.url)
         self.request_path, self.headers, self.GET = self.url_parts.path, Headers(h.headers), query(self.url_parts.query)
+        self.raw_headers = self.headers
         self.server, self.POST, self.cookies, self.auth = Server(), Many(), Many(), Auth()
         kind = h.headers.get('Content-Type', '')
         if kind.startswith('application/x-www-form-urlencoded'):

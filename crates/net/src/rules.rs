@@ -96,6 +96,10 @@ impl Trip {
     pub fn is_usual(&self) -> bool {
         self.method == "GET" && self.headers.iter().all(|h| h.0 == "accept" && h.1 == "*/*")
     }
+    /// What was at another origin once is not the page's own any more, even if that sent it back.
+    fn is_own(&self, job: &Job, url: &Url) -> bool {
+        self.way == Way::Own && job.origin.is(&Origin::of(url))
+    }
     fn origin(&self, job: &Job) -> String {
         if self.nobody { "null".into() } else { job.origin.to_string() }
     }
@@ -166,8 +170,7 @@ impl Shared {
                 return Err(Broken::new("This page forbids itself that", &format!("Its policy names the servers that it talks to, and {} is none of them.", url.shown_host())));
             }
         }
-        if job.opens || trip.way != Way::Shared && !trip.nobody && job.origin.is(&Origin::of(url)) {
-            trip.way = Way::Own;
+        if job.opens || trip.is_own(job, url) {
             return Ok(());
         }
         match &*job.how.mode {
@@ -324,6 +327,12 @@ mod tests {
         assert!(!reads(&any, &trip, &[]));
         assert!(!reads(&with, &trip, &says(&[("access-control-allow-origin", "*"), ("access-control-allow-credentials", "true")])));
         assert!(reads(&with, &trip, &says(&[("access-control-allow-origin", "https://a.test"), ("access-control-allow-credentials", "true")])));
+        // Somebody else who sends a request back to where it came from does not make it the page's own.
+        let own = Url::parse("https://a.test/x").unwrap();
+        let mut closed = Trip::new(&job("no-cors", "include").how).ok().unwrap();
+        assert!(closed.is_own(&any, &own));
+        closed.way = Way::Closed;
+        assert!(!closed.is_own(&any, &own) && !trip.is_own(&any, &own));
         // A third server does not hear where a request came from, and has to agree to nobody.
         let (b, c) = (Url::parse("https://b.test/").unwrap(), Url::parse("https://c.test/").unwrap());
         trip.onward(&any, &b, &c, 302).ok().unwrap();

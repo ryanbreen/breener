@@ -52,6 +52,7 @@ sub, sup { line-height: normal; font-size: smaller; }
 ruby { display: ruby; }
 rt { display: ruby-text; font-size: 50%; }
 
+:focus-visible { outline: auto 2px #4a90e2; }
 :link { color: LinkText; }
 :any-link { text-decoration: underline; cursor: pointer; }
 mark { background: yellow; color: black; }

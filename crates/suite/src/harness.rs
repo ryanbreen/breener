@@ -6,7 +6,6 @@ use crate::reftest::font;
 use breener_net::{For, FromNet, How, Mode, Places, Space, ToNet, Who};
 use breener_page::scene::{FromPage, ToPage, View, Want};
 use std::collections::{BTreeMap, HashMap};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -219,7 +218,15 @@ fn files(at: &Path, root: &Path, out: &mut Vec<String>) {
     }
 }
 
-/// All tests in some folders. A line on each page goes to OUT, with those on the tests in it that fail.
+fn write(out: &Path, lines: &BTreeMap<String, String>) {
+    let text: String = lines.values().map(String::as_str).collect();
+    if let Err(e) = std::fs::write(out, text) {
+        eprintln!("{}: {e}", out.display());
+    }
+}
+
+/// All tests in some folders, without those whose path begins with a word after a minus sign. A line on each page goes
+/// to OUT, with those on the tests in it that fail.
 pub fn run(root: &Path, out: &Path, folders: &[&str]) {
     let start = Instant::now();
     let say = std::env::var_os("SAYS").is_some();
@@ -228,9 +235,11 @@ pub fn run(root: &Path, out: &Path, folders: &[&str]) {
     }
     let Ok(net) = Net::new() else { return eprintln!("there is no pipe") };
     let (mut work, mut skipped) = (Vec::new(), Vec::new());
-    for f in folders {
+    let (without, folders): (Vec<&str>, Vec<&str>) = folders.iter().partition(|f| f.starts_with('-'));
+    for f in &folders {
         let mut all = Vec::new();
         files(&root.join(f), root, &mut all);
+        all.retain(|p| !without.iter().any(|w| p.starts_with(&w[1..])));
         for p in all {
             match pages(root, &p) {
                 Ok(own) => work.extend(own.into_iter().map(|(p, long)| ((*f).to_owned(), p, long))),
@@ -282,16 +291,14 @@ pub fn run(root: &Path, out: &Path, folders: &[&str]) {
         lines.insert(path, text);
         if (n + 1) % 200 == 0 {
             eprintln!("{} of {total}, {:.0} s", n + 1, start.elapsed().as_secs_f32());
+            write(out, &lines);
         }
     }
     for (folder, path, why) in skipped {
         table.entry(folder).or_default()[4] += 1;
         lines.insert(path.clone(), format!("not\t{path}\t\t\t\t{why}\n"));
     }
-    let written = std::fs::File::create(out).and_then(|mut f| lines.values().try_for_each(|l| f.write_all(l.as_bytes())));
-    if let Err(e) = written {
-        eprintln!("{}: {e}", out.display());
-    }
+    write(out, &lines);
     println!("folder\tpages\tall right\ttests\tpass\tshare\tnot here");
     for (folder, [pages, right, tests, good, not]) in &table {
         println!("{folder}\t{pages}\t{right}\t{tests}\t{good}\t{:.1} %\t{not}", 100.0 * f64::from(*good) / f64::from((*tests).max(1)));

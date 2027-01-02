@@ -420,7 +420,8 @@ pub fn document_element_from_point(cx: &mut Cx, me: NodeId, x: f64, y: f64) -> O
     document_elements_from_point(cx, me, x, y).into_iter().find_map(|v| cx.node_of(v))
 }
 pub fn document_elements_from_point(cx: &mut Cx, me: NodeId, x: f64, y: f64) -> Vec<Value> {
-    let Some(show) = cx.w.show().filter(|_| cx.is_page(me)) else { return vec![] };
+    let page = { let doc = cx.doc(); doc.outer_top(me) };
+    let Some(show) = cx.w.show().filter(|_| cx.is_page(page)) else { return vec![] };
     let window = show.window();
     if x < 0.0 || y < 0.0 || x > f64::from(window.0) || y > f64::from(window.1) {
         return vec![];
