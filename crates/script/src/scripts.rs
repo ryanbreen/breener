@@ -29,6 +29,9 @@ pub struct Load {
     pub credentials: String,
     /// `follow`, `error`, or `manual`.
     pub redirect: String,
+    /// The address that asks, or nothing for the page's own, and how much of it is told.
+    pub referrer: String,
+    pub policy: String,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LoadKind { Script, Module, Fetch }
@@ -668,12 +671,14 @@ impl Cx<'_> {
                 let id = s.next(Waits::Script(n));
                 s.texts.insert(n, Text::Waiting);
                 let cors = w.doc.borrow().el(n).and_then(|e| e.attr(Atom::new("crossorigin"))).map(str::to_ascii_lowercase);
+                let own = w.doc.borrow().el(n).and_then(|e| e.attr(Atom::new("referrerpolicy"))).and_then(crate::world::policy_word);
+                let policy = own.map_or_else(|| w.referrer_policy(), str::to_owned);
                 let (mode, credentials) = match cors.as_deref() {
                     None => ("no-cors", "include"),
                     Some("use-credentials") => ("cors", "include"),
                     _ => ("cors", "same-origin"),
                 };
-                s.loads.push(Load { id, url: url.bare().to_string(), what: LoadKind::Script, method: "GET".into(), headers: vec![], body: None, mode: mode.into(), credentials: credentials.into(), redirect: "follow".into() });
+                s.loads.push(Load { id, url: url.bare().to_string(), what: LoadKind::Script, method: "GET".into(), headers: vec![], body: None, mode: mode.into(), credentials: credentials.into(), redirect: "follow".into(), referrer: String::new(), policy });
                 if is_async || force {
                     // It runs as soon as it is there.
                 } else if !by_parser {
@@ -853,7 +858,7 @@ impl Cx<'_> {
         }
         let id = s.next(Waits::Module(url.clone()));
         let _ = kind;
-        s.loads.push(Load { id, url: url.to_string(), what: LoadKind::Module, method: "GET".into(), headers: vec![], body: None, mode: "cors".into(), credentials: "same-origin".into(), redirect: "follow".into() });
+        s.loads.push(Load { id, url: url.to_string(), what: LoadKind::Module, method: "GET".into(), headers: vec![], body: None, mode: "cors".into(), credentials: "same-origin".into(), redirect: "follow".into(), referrer: String::new(), policy: w.referrer_policy() });
     }
     fn module_came(&mut self, url: &Rc<str>, r: &Loaded) {
         let good = r.error.is_none() && (200..300).contains(&r.status);
@@ -1079,6 +1084,17 @@ impl Cx<'_> {
         let id = load.id;
         s.loads.push(load);
         id
+    }
+    /// The same, and nothing else happens until the answer is there.
+    pub fn load_now(&mut self, load: &Load, patience: Duration) -> Vec<Value> {
+        let wait = self.w.waiter.borrow().clone();
+        let r = match wait {
+            Some(wait) => wait(load, patience),
+            None => Loaded { error: Some("nobody can get this".into()), ..Loaded::default() },
+        };
+        // The time of the network is not the time of the script.
+        self.vm.restart_clock();
+        self.loaded_args(r)
     }
     pub fn stop_load(&mut self, id: u32) {
         let mut s = self.w.scripts.borrow_mut();

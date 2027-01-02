@@ -42,7 +42,10 @@ enum Do {
     Node(NodeId),
     End(String),
 }
-fn run(doc: &Document, mut left: Vec<Do>) -> String {
+fn run(doc: &Document, left: Vec<Do>) -> String {
+    run_with(doc, left, &|_| false)
+}
+fn run_with(doc: &Document, mut left: Vec<Do>, shows: &dyn Fn(NodeId) -> bool) -> String {
     let mut out = String::new();
     while let Some(next) = left.pop() {
         let n = match next {
@@ -78,6 +81,7 @@ fn run(doc: &Document, mut left: Vec<Do>) -> String {
                 if !is_empty(e) {
                     left.push(Do::End(format!("</{name}>")));
                     push_children(doc, inside(doc, n), &mut left);
+                    push_shadow(doc, n, &mut left, shows);
                 }
             }
             Kind::Text(t) => {
@@ -95,6 +99,23 @@ fn run(doc: &Document, mut left: Vec<Do>) -> String {
 fn push_children(doc: &Document, n: NodeId, left: &mut Vec<Do>) {
     let all: Vec<NodeId> = doc.children(n).collect();
     left.extend(all.into_iter().rev().map(Do::Node));
+}
+fn push_shadow(doc: &Document, host: NodeId, left: &mut Vec<Do>, shows: &dyn Fn(NodeId) -> bool) {
+    let Some((root, s)) = doc.shadow_of(host).filter(|r| shows(*r)).and_then(|r| Some((r, doc.shadow(r)?))) else { return };
+    left.push(Do::End("</template>".into()));
+    push_children(doc, root, left);
+    let more: String = [(s.delegates, "delegatesfocus"), (s.serializable, "serializable"), (s.clonable, "clonable")]
+        .iter().filter(|m| m.0).map(|m| format!(" shadowroot{}=\"\"", m.1)).collect();
+    left.push(Do::End(format!("<template shadowrootmode=\"{}\"{more}>", if s.open { "open" } else { "closed" })));
+}
+/// The same as `inner`, with the shadow trees that are wanted.
+pub fn inner_with(doc: &Document, n: NodeId, shows: &dyn Fn(NodeId) -> bool) -> String {
+    let mut left = vec![];
+    if !doc.el(n).is_some_and(is_empty) {
+        push_children(doc, inside(doc, n), &mut left);
+        push_shadow(doc, n, &mut left, shows);
+    }
+    run_with(doc, left, shows)
 }
 pub fn inner(doc: &Document, n: NodeId) -> String {
     if doc.el(n).is_some_and(is_empty) {

@@ -101,12 +101,12 @@ fn run_one(net: &Net, path: &str, patience: Duration) -> Outcome {
         };
         match m {
             Event::Page(FromPage::Fetch { id, url, what, how }) => {
-                let plain = |mode: &str| How { method: "GET".into(), headers: vec![], body: None, mode: mode.into(), credentials: "same-origin".into(), redirect: "follow".into() };
+                let plain = |mode: &str| How { method: "GET".into(), headers: vec![], body: None, mode: mode.into(), credentials: "same-origin".into(), redirect: "follow".into(), referrer: String::new(), policy: String::new() };
                 let how = match (how, &what) {
                     (_, Want::Document) => plain("navigate"),
-                    (Some(h), Want::Script | Want::Data) => How { method: h.method, headers: h.headers, body: h.body, mode: h.mode, credentials: h.credentials, redirect: h.redirect },
-                    (_, Want::Font) => plain("cors"),
-                    _ => plain("no-cors"),
+                    (Some(h), Want::Script | Want::Data) => How { method: h.method, headers: h.headers, body: h.body, mode: h.mode, credentials: h.credentials, redirect: h.redirect, referrer: h.referrer, policy: h.policy },
+                    (h, Want::Font) => How { policy: h.map_or_else(String::new, |h| h.policy), ..plain("cors") },
+                    (h, _) => How { policy: h.map_or_else(String::new, |h| h.policy), ..plain("no-cors") },
                 };
                 let by = For { page: page_number, url: top.clone(), opens: matches!(what, Want::Document), runs: matches!(what, Want::Script), reads: matches!(what, Want::Data) };
                 let ask = net.last.fetch_add(1, Relaxed) + 1;

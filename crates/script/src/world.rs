@@ -129,6 +129,21 @@ pub enum Ask {
     Say(String),
 }
 
+pub type Waiter = Rc<dyn Fn(&crate::Load, std::time::Duration) -> crate::Loaded>;
+
+/// A word of Referrer Policy, as the standard writes it.
+pub fn policy_word(text: &str) -> Option<&'static str> {
+    const ALL: [&str; 8] = ["no-referrer", "no-referrer-when-downgrade", "same-origin", "origin", "strict-origin", "origin-when-cross-origin", "strict-origin-when-cross-origin", "unsafe-url"];
+    let text = text.trim().to_ascii_lowercase();
+    match &*text {
+        "never" => Some("no-referrer"),
+        "default" => Some("strict-origin-when-cross-origin"),
+        "always" => Some("unsafe-url"),
+        "origin-when-crossorigin" => Some("origin-when-cross-origin"),
+        t => ALL.into_iter().find(|w| *w == t),
+    }
+}
+
 pub struct World {
     pub doc: RefCell<Document>,
     /// The constructor and the prototype of each interface.
@@ -185,12 +200,18 @@ pub struct World {
     pub cdata: RefCell<HashSet<NodeId>>,
     pub name: RefCell<String>,
     pub referrer: RefCell<String>,
+    /// How much of its address servers hear, as the page's own server said.
+    policy: RefCell<String>,
+    /// How a script gets something while everything else stands still.
+    pub waiter: RefCell<Option<Waiter>>,
     pub modified: RefCell<String>,
     /// Nobody sees the page now, or its window does not have the keyboard.
     pub hidden: Cell<bool>,
     pub away: Cell<bool>,
     /// `document.open` began the page anew, and nobody closed it yet.
     pub reopened: Cell<bool>,
+    /// Somebody waits for something to come into sight, or for its size.
+    pub looks: Cell<bool>,
     /// How often a name was asked for that stands in an ID or a name somewhere: for the variables that elements are.
     names: RefCell<(u64, HashSet<Box<str>>)>,
     /// Whether a NodeIterator wants to hear of nodes that go.
@@ -198,6 +219,21 @@ pub struct World {
 }
 
 impl World {
+    /// A word from the page's server on how much of its address others may hear.
+    pub fn hear_policy(&self, text: &str) {
+        if let Some(word) = policy_word(text) {
+            *self.policy.borrow_mut() = word.into();
+        }
+    }
+    /// The word that holds now: that of the last `meta` in the head, or the server's.
+    pub fn referrer_policy(&self) -> String {
+        let doc = self.doc.borrow();
+        let said = |n: NodeId| {
+            let e = doc.el(n).filter(|e| e.is(a::META) && e.attr(a::NAME).is_some_and(|t| t.eq_ignore_ascii_case("referrer")))?;
+            policy_word(e.attr(a::CONTENT)?)
+        };
+        doc.html().and_then(|h| doc.children(h).find(|n| doc.is(*n, a::HEAD))).and_then(|h| doc.children(h).filter_map(said).last()).map_or_else(|| self.policy.borrow().clone(), str::to_owned)
+    }
     pub fn new() -> Self {
         let blank = Url::parse("about:blank").unwrap_or_else(|| unreachable!("this is an address"));
         let doc = Document::new();
@@ -246,10 +282,13 @@ impl World {
             cdata: RefCell::default(),
             name: RefCell::default(),
             referrer: RefCell::default(),
+            policy: RefCell::default(),
+            waiter: RefCell::default(),
             modified: RefCell::default(),
             hidden: Cell::default(),
             away: Cell::default(),
             reopened: Cell::default(),
+            looks: Cell::default(),
             names: RefCell::new((u64::MAX, HashSet::new())),
             iterators: Cell::default(),
         }

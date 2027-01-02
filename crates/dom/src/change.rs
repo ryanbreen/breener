@@ -29,8 +29,15 @@ pub struct Shadow {
     pub delegates: bool,
     pub clonable: bool,
     pub serializable: bool,
+    /// The markup made it, and no script has taken it over yet.
+    pub declared: bool,
     /// Nodes that a script gave to a slot, where the script does that.
     pub given: Vec<(NodeId, Vec<NodeId>)>,
+}
+impl Shadow {
+    pub fn of(host: NodeId) -> Self {
+        Self { host, open: true, manual: false, delegates: false, clonable: false, serializable: false, declared: false, given: Vec::new() }
+    }
 }
 
 impl Document {
@@ -170,6 +177,9 @@ impl Document {
         let new = self.copy_one(id, doc);
         // A document can be deep, so this keeps its own list of what is to do.
         let mut left = if deep { vec![(id, new)] } else { vec![] };
+        if !deep {
+            self.copy_shadow(id, new, &mut left);
+        }
         while let Some((from, to)) = left.pop() {
             let children: Vec<NodeId> = self.children(from).collect();
             for c in children {
@@ -177,12 +187,21 @@ impl Document {
                 self.link_last(to, copy);
                 left.push((c, copy));
             }
+            self.copy_shadow(from, to, &mut left);
             let contents = |d: &Self, n: NodeId| d.el(n).and_then(|e| e.contents);
             if let (Some(a), Some(b)) = (contents(self, from), contents(self, to)) {
                 left.push((a, b));
             }
         }
         new
+    }
+    /// A shadow tree that says so goes with its host.
+    fn copy_shadow(&mut self, from: NodeId, to: NodeId, left: &mut Vec<(NodeId, NodeId)>) {
+        let Some(root) = self.shadow_of(from) else { return };
+        if let Some(s) = self.shadow(root).filter(|s| s.clonable).cloned() {
+            let new = self.attach_shadow(to, Shadow { host: to, given: vec![], ..s });
+            left.push((root, new));
+        }
     }
     fn copy_one(&mut self, id: NodeId, doc: NodeId) -> NodeId {
         let mut kind = self.kind(id).clone();
@@ -210,13 +229,19 @@ impl Document {
                 let mut kind = from.kind(c).clone();
                 let contents = if let Kind::Element(e) = &mut kind { e.contents.take() } else { None };
                 let own = contents.map(|_| self.create(Kind::Fragment));
+                let mut shadow = None;
                 if let Kind::Element(e) = &mut kind {
                     e.contents = own;
+                    shadow = e.shadow.take();
                 }
                 let new = self.create(kind);
                 self.nodes[new.index()].doc = self.nodes[to.index()].doc;
                 self.link_last(to, new);
                 left.push((c, new));
+                if let Some((root, s)) = shadow.and_then(|r| Some((r, from.shadow(r)?.clone()))) {
+                    let own = self.attach_shadow(new, Shadow { host: new, given: vec![], ..s });
+                    left.push((root, own));
+                }
                 if let (Some(a), Some(b)) = (contents, own) {
                     self.nodes[b.index()].doc = self.nodes[to.index()].doc;
                     left.push((a, b));
@@ -238,6 +263,13 @@ impl Document {
 
     // Shadow trees.
 
+    /// Whether an element can have a shadow tree.
+    pub fn can_host(&self, id: NodeId) -> bool {
+        const HOSTS: &[&str] = &[
+            "article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span",
+        ];
+        self.el(id).is_some_and(|e| e.ns == crate::Ns::Html && (HOSTS.contains(&e.name.as_str()) || e.name.as_str().contains('-')))
+    }
     pub fn attach_shadow(&mut self, host: NodeId, shadow: Shadow) -> NodeId {
         let root = self.create(Kind::Fragment);
         self.nodes[root.index()].doc = self.nodes[host.index()].doc;
@@ -270,6 +302,17 @@ impl Document {
             out.extend(self.all(root));
         }
         out
+    }
+    /// Whether A is B or is above it, out of shadow trees too.
+    pub fn holds_shown(&self, top: NodeId, id: NodeId) -> bool {
+        let mut at = id;
+        loop {
+            if self.holds(top, at) {
+                return true;
+            }
+            let Some(s) = self.shadow(self.top(at)) else { return false };
+            at = s.host;
+        }
     }
     pub fn shadow_of(&self, host: NodeId) -> Option<NodeId> {
         self.el(host)?.shadow

@@ -50,6 +50,10 @@ wire! {
         mode: String,
         credentials: String,
         redirect: String,
+        /// The address that the server hears as the one that asks, or nothing for that of the page, and a word of
+        /// Referrer Policy for how much of it.
+        referrer: String,
+        policy: String,
     }
 }
 wire! {
@@ -112,6 +116,8 @@ struct Job {
     page: u64,
     url: String,
     site: String,
+    /// The address of the page.
+    from: Option<Url>,
     origin: Origin,
     opens: bool,
     runs: bool,
@@ -306,7 +312,7 @@ impl Shared {
             }
         }
         let asked = now();
-        let mut extra: Vec<(&str, String)> = trip.fields(job);
+        let mut extra: Vec<(&str, String)> = trip.fields(job, url);
         if let Some(kept) = &old {
             extra.extend(kept.header("etag").map(|t| ("If-None-Match", t.to_owned())));
             extra.extend(kept.header("last-modified").map(|t| ("If-Modified-Since", t.to_owned())));
@@ -487,12 +493,12 @@ pub fn serve_with(mut from: impl Read, to: impl Write + Send + 'static, places: 
             ToNet::Get { id, url, by, how, rank, mode, tab, who } => {
                 let top = Url::parse(&by.url);
                 let site = top.as_ref().map_or(String::new(), |t| format!("{}://{}", t.scheme, t.authority()));
-                let origin = top.map_or(Origin(None), |t| Origin::of(&t));
+                let origin = top.as_ref().map_or(Origin(None), Origin::of);
                 let open = Arc::new(Open::default());
                 lock(&shared.open).insert(id, open.clone());
                 let mut q = lock(&shared.queue);
                 let line = q.tabs.entry(tab).or_default();
-                line.lists[usize::from(rank).min(4)].push_back(Job { id, page: by.page, url, site, origin, opens: by.opens, runs: by.runs, reads: by.reads, how, mode, tab, who, open });
+                line.lists[usize::from(rank).min(4)].push_back(Job { id, page: by.page, url, site, from: top, origin, opens: by.opens, runs: by.runs, reads: by.reads, how, mode, tab, who, open });
                 // Each tab can have its few, whatever the others do.
                 if q.ready() > q.idle && q.threads < TOGETHER + FEW * q.tabs.len() {
                     let own = shared.clone();

@@ -1073,12 +1073,12 @@ impl Browser {
             Want::Font | Want::Data => 2,
             Want::Picture => 3,
         };
-        let plain = |mode: &str| breener_net::How { method: "GET".into(), headers: vec![], body: None, mode: mode.into(), credentials: "same-origin".into(), redirect: "follow".into() };
+        let plain = |mode: &str| breener_net::How { method: "GET".into(), headers: vec![], body: None, mode: mode.into(), credentials: "same-origin".into(), redirect: "follow".into(), referrer: String::new(), policy: String::new() };
         let how = match (how, what) {
             (_, Want::Document) => plain("navigate"),
-            (Some(h), Want::Script | Want::Data) => breener_net::How { method: h.method, headers: h.headers, body: h.body, mode: h.mode, credentials: h.credentials, redirect: h.redirect },
-            (_, Want::Font) => plain("cors"),
-            _ => plain("no-cors"),
+            (Some(h), Want::Script | Want::Data) => breener_net::How { method: h.method, headers: h.headers, body: h.body, mode: h.mode, credentials: h.credentials, redirect: h.redirect, referrer: h.referrer, policy: h.policy },
+            (h, Want::Font) => breener_net::How { policy: h.map_or_else(String::new, |h| h.policy), ..plain("cors") },
+            (h, _) => breener_net::How { policy: h.map_or_else(String::new, |h| h.policy), ..plain("no-cors") },
         };
         let how = match load.post.take().filter(|_| id == 0) {
             Some((kind, body)) => breener_net::How { method: "POST".into(), headers: vec![("content-type".into(), kind)], body: Some(body), ..how },

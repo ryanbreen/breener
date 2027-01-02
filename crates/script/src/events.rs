@@ -310,7 +310,6 @@ impl Cx<'_> {
         let Target::Node(mut n) = t else { return out };
         let mut target = t;
         let doc = self.doc();
-        let mut slotted = doc.slot_of(n).is_some();
         loop {
             // The place above: the slot, the parent, the host, or the window.
             let (up, in_closed) = if let Some(s) = doc.slot_of(n) {
@@ -334,18 +333,15 @@ impl Cx<'_> {
             let rel = related(self, up);
             let own = match up {
                 // It is above the target, and sees it.
-                Target::Node(p) if doc.holds(doc.top(target.node().unwrap_or(p)), p) => None,
+                Target::Node(p) if doc.holds_shown(doc.top(target.node().unwrap_or(p)), p) => None,
                 Target::Node(_) if Some(up) == rel => break,
-                Target::Node(p) if !slotted || doc.shadow(n).is_some() => {
+                Target::Node(_) => {
                     target = up;
-                    let _ = p;
                     Some(up)
                 }
-                Target::Node(_) => None,
                 _ => None,
             };
             out.push(Step { at: up, target: own, related: rel, is_closed: false, slot_in_closed: in_closed });
-            slotted = false;
             match up {
                 Target::Node(p) => n = p,
                 _ => break,

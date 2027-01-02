@@ -32,12 +32,19 @@ use breener_text::{unpack, Fonts};
 use breener_url::Url;
 use scene::{FromPage, How, Scene, ToPage, Want};
 use sight::{Loaded, Sight};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use wire::Bytes;
+
+fn how_of(l: &breener_script::Load) -> How {
+    How {
+        method: l.method.clone(), headers: l.headers.clone(), body: l.body.clone().map(Bytes), mode: l.mode.clone(), credentials: l.credentials.clone(),
+        redirect: l.redirect.clone(), referrer: l.referrer.clone(), policy: l.policy.clone(),
+    }
+}
 
 /// The two ends of the talk with the window.
 pub struct Line {
@@ -53,6 +60,29 @@ impl Line {
         let start = Instant::now();
         (self.to)(m);
         self.saying += start.elapsed();
+    }
+    /// Ask for something and do nothing else until it is there.
+    fn wait_for(&mut self, id: u32, l: &breener_script::Load, patience: Duration) -> breener_script::Loaded {
+        let failed = |why: &str| breener_script::Loaded { error: Some(why.into()), ..Default::default() };
+        let Some(url) = Url::parse(&l.url) else { return failed("this is no address") };
+        self.say(FromPage::Fetch { id, url: url.bare().to_string(), what: Want::Data, how: Some(how_of(l)) });
+        let mut r = Request { key: l.url.as_str().into(), url, what: Want::Data, kind: String::new(), status: 0, headers: vec![], bytes: Vec::new(), load: None };
+        let end = Instant::now() + patience;
+        loop {
+            match self.from.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(ToPage::Head { id: n, url, status, kind, headers }) if n == id => {
+                    (r.status, r.kind, r.headers) = (status, kind, headers);
+                    r.url = Url::parse(&url).unwrap_or(r.url);
+                }
+                Ok(ToPage::Body { id: n, part }) if n == id => r.bytes.extend_from_slice(&part.0),
+                Ok(ToPage::End { id: n, error }) if n == id => return r.loaded(error),
+                Ok(other) => self.held.push_back(other),
+                Err(_) => {
+                    self.say(FromPage::Stop { id });
+                    return failed("timeout");
+                }
+            }
+        }
     }
     fn font(&mut self, number: u16, part: Option<(u32, u32)>) -> Option<Vec<u8>> {
         (self.to)(FromPage::Font { number, part });
@@ -83,6 +113,21 @@ struct Request {
     /// The number that the scripts know it by.
     load: Option<u32>,
 }
+impl Request {
+    /// The same for a script.
+    fn loaded(self, error: Option<String>) -> breener_script::Loaded {
+        let get = |name: &str| self.headers.iter().find(|h| h.0 == name).map(|h| h.1.clone());
+        breener_script::Loaded {
+            url: self.url.to_string(),
+            status: self.status,
+            status_text: get(":text").unwrap_or_default(),
+            kind: get(":type").unwrap_or_else(|| "basic".into()),
+            headers: self.headers.into_iter().filter(|h| !h.0.starts_with(':')).collect(),
+            body: self.bytes,
+            error,
+        }
+    }
+}
 
 /// What a page is made with.
 #[derive(Clone, Copy, Default)]
@@ -108,7 +153,7 @@ pub struct Page {
     /// The encoding of the page, which its sheets have too when nothing else is said of them.
     encoding: Option<Encoding>,
     requests: HashMap<u32, Request>,
-    last: u32,
+    last: Rc<Cell<u32>>,
     title: String,
     anchor: Option<String>,
     repaint: bool,
@@ -144,6 +189,12 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>, options: Option
     let w = Rc::new(World::new());
     let sight = Rc::new(Sight::new(w.clone(), fonts));
     *w.show.borrow_mut() = Some(sight.clone());
+    let last = Rc::new(Cell::new(0));
+    let (ends, count) = (line.clone(), last.clone());
+    *w.waiter.borrow_mut() = Some(Rc::new(move |l: &breener_script::Load, patience: Duration| {
+        count.set(count.get() + 1);
+        ends.borrow_mut().wait_for(count.get(), l, patience)
+    }));
     let mut p = Page {
         line,
         options,
@@ -157,7 +208,7 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>, options: Option
         charset: None,
         encoding: None,
         requests: HashMap::new(),
-        last: 0,
+        last,
         title: String::new(),
         anchor: None,
         repaint: false,
@@ -312,9 +363,13 @@ impl Page {
             let r = Request { key, url, what, kind, status: 200, headers: vec![], bytes, load: None };
             return self.arrived(r, None);
         }
-        self.last += 1;
-        self.say(FromPage::Fetch { id: self.last, url: url.bare().to_string(), what: what.clone(), how: None });
-        self.requests.insert(self.last, Request { key, url, what, kind: String::new(), status: 0, headers: vec![], bytes: Vec::new(), load: None });
+        self.last.set(self.last.get() + 1);
+        let how = scene::How {
+            method: "GET".into(), headers: vec![], body: None, mode: String::new(), credentials: String::new(), redirect: String::new(), referrer: String::new(),
+            policy: self.w.referrer_policy(),
+        };
+        self.say(FromPage::Fetch { id: self.last.get(), url: url.bare().to_string(), what: what.clone(), how: Some(how) });
+        self.requests.insert(self.last.get(), Request { key, url, what, kind: String::new(), status: 0, headers: vec![], bytes: Vec::new(), load: None });
     }
     /// Get what the scripts ask for.
     fn load(&mut self, l: breener_script::Load) {
@@ -326,10 +381,9 @@ impl Page {
             let r = Request { key, url, what, kind, status: 200, headers, bytes, load: Some(l.id) };
             return self.arrived(r, None);
         }
-        self.last += 1;
-        let how = How { method: l.method, headers: l.headers, body: l.body.map(Bytes), mode: l.mode, credentials: l.credentials, redirect: l.redirect };
-        self.say(FromPage::Fetch { id: self.last, url: url.bare().to_string(), what: what.clone(), how: Some(how) });
-        self.requests.insert(self.last, Request { key, url, what, kind: String::new(), status: 0, headers: vec![], bytes: Vec::new(), load: Some(l.id) });
+        self.last.set(self.last.get() + 1);
+        self.say(FromPage::Fetch { id: self.last.get(), url: url.bare().to_string(), what: what.clone(), how: Some(how_of(&l)) });
+        self.requests.insert(self.last.get(), Request { key, url, what, kind: String::new(), status: 0, headers: vec![], bytes: Vec::new(), load: Some(l.id) });
     }
 
     fn hear(&mut self, m: ToPage) {
@@ -450,6 +504,7 @@ impl Page {
         for (name, value) in headers {
             match &*name.to_ascii_lowercase() {
                 "content-security-policy" => self.w.scripts.borrow_mut().policy.add(value, &self.url),
+                "referrer-policy" => value.split(',').for_each(|t| self.w.hear_policy(t)),
                 "last-modified" => drop(self.w.modified.replace(value.clone())),
                 _ => continue,
             };
@@ -649,18 +704,8 @@ impl Page {
 
     fn arrived(&mut self, r: Request, error: Option<String>) {
         if let Some(load) = r.load {
-            let get = |name: &str| r.headers.iter().find(|h| h.0 == name).map(|h| h.1.clone());
-            let own = breener_script::Loaded {
-                url: r.url.to_string(),
-                status: r.status,
-                status_text: get(":text").unwrap_or_default(),
-                kind: get(":type").unwrap_or_else(|| "basic".into()),
-                headers: r.headers.into_iter().filter(|h| !h.0.starts_with(':')).collect(),
-                body: r.bytes,
-                error,
-            };
             if let Some(e) = &mut self.engine {
-                e.loaded(load, own);
+                e.loaded(load, r.loaded(error));
             }
             return self.resume();
         }
@@ -801,11 +846,15 @@ impl Page {
         if self.first.is_none() {
             return;
         }
+        // Whoever waits for something to come into sight hears of it in a frame without a change too.
+        let mut looks = false;
         let due = self.framed.is_none_or(|f| f.elapsed() >= FRAME);
         if due && self.shown.is_some() {
             if let Some(e) = self.engine.as_mut().filter(|e| scripts && (e.wants_frame() || e.has_before())) {
                 self.framed = Some(Instant::now());
+                looks = e.has_before();
                 e.frame();
+                looks |= self.w.looks.take();
             }
         }
         if self.sight.is_stale() {
@@ -823,6 +872,8 @@ impl Page {
                 self.shown = Some(Instant::now());
                 self.framed = self.shown;
             }
+        } else if looks {
+            self.observe();
         } else if self.repaint {
             self.repaint = false;
             self.draw();
@@ -938,6 +989,7 @@ impl Page {
         let complete = self.complete || !self.hand.scripts;
         let mut look = self.sight.look.borrow_mut();
         let look = &mut *look;
+        look.unseen = false;
         if let Some(t) = look.has_title.then(|| look.title.clone()).filter(|t| *t != self.title) {
             self.title = t.clone();
             self.say(FromPage::Title { text: t });

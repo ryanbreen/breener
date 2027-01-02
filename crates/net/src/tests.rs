@@ -72,7 +72,7 @@ impl Net {
     }
     fn get_as(&mut self, id: u32, url: String, tab: u32, who: Who) {
         let by = For { page: u64::from(tab), url: format!("http://{tab}/"), opens: false, runs: false, reads: false };
-        let how = How { method: "GET".into(), headers: vec![], body: None, mode: "no-cors".into(), credentials: "same-origin".into(), redirect: "follow".into() };
+        let how = How { method: "GET".into(), headers: vec![], body: None, mode: "no-cors".into(), credentials: "same-origin".into(), redirect: "follow".into(), referrer: String::new(), policy: String::new() };
         send(&mut self.to, &ToNet::Get { id, url, by, how, rank: 3, mode: Mode::Usual, tab, who }).unwrap();
     }
     fn get(&mut self, id: u32, port: u16, path: &str, tab: u32) {

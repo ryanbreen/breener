@@ -100,10 +100,15 @@ impl Trip {
         if self.nobody { "null".into() } else { job.origin.to_string() }
     }
     /// What goes to the server besides the usual.
-    pub fn fields(&self, job: &Job) -> Vec<(&str, String)> {
+    pub fn fields(&self, job: &Job, url: &Url) -> Vec<(&str, String)> {
         let mut out: Vec<(&str, String)> = self.headers.iter().map(|h| (&*h.0, h.1.clone())).collect();
         if !job.opens && (self.way == Way::Shared || !matches!(&*self.method, "GET" | "HEAD")) || job.opens && self.method == "POST" {
             out.push(("Origin", self.origin(job)));
+        }
+        if let Some(from) = job.from.as_ref().filter(|_| !job.opens) {
+            // A page speaks for its own origin alone.
+            let own = Url::parse(&job.how.referrer).filter(|u| Origin::of(u).is(&job.origin));
+            out.extend(referer(own.as_ref().unwrap_or(from), url, &job.how.policy).map(|r| ("Referer", r)));
         }
         out
     }
@@ -122,6 +127,27 @@ impl Trip {
             self.headers.retain(|h| h.0 != "authorization");
         }
         Ok(())
+    }
+}
+/// What a server hears of the address that asks (Referrer Policy, section 8.3).
+fn referer(from: &Url, to: &Url, policy: &str) -> Option<String> {
+    if !matches!(&*from.scheme, "http" | "https") {
+        return None;
+    }
+    let own = Origin::of(from).is(&Origin::of(to));
+    let falls = from.scheme == "https" && to.scheme != "https";
+    let site = format!("{}://{}/", from.scheme, from.authority());
+    let whole = Some(from.bare().to_string()).filter(|t| t.len() <= 4096).unwrap_or_else(|| site.clone());
+    match policy {
+        "no-referrer" => None,
+        "no-referrer-when-downgrade" => (!falls).then_some(whole),
+        "same-origin" => own.then_some(whole),
+        "origin" => Some(site),
+        "strict-origin" => (!falls).then_some(site),
+        "origin-when-cross-origin" => Some(if own { whole } else { site }),
+        "unsafe-url" => Some(whole),
+        _ if own => Some(whole),
+        _ => (!falls).then_some(site),
     }
 }
 fn refused(url: &Url, why: &str) -> Broken {
@@ -279,7 +305,7 @@ mod tests {
     use crate::Mode;
 
     fn job(mode: &str, credentials: &str) -> Job {
-        let how = How { method: "GET".into(), headers: vec![], body: None, mode: mode.into(), credentials: credentials.into(), redirect: "follow".into() };
+        let how = How { method: "GET".into(), headers: vec![], body: None, mode: mode.into(), credentials: credentials.into(), redirect: "follow".into(), referrer: String::new(), policy: String::new() };
         let origin = Origin::of(&Url::parse("https://a.test/").unwrap());
         Job { id: 1, page: 1, url: String::new(), site: "https://a.test".into(), origin, opens: false, reads: true, runs: false, how, mode: Mode::Usual, tab: 1, who: Who::Person, open: Default::default() }
     }

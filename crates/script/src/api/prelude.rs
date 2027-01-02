@@ -9,10 +9,10 @@ use breener_html::encoding::{Decoder, Encoding};
 use bu_js::{Call, NativeFn, Res, Value, Vm};
 
 pub const FUNCTIONS: &[(&str, NativeFn)] = &[
-    ("store", store), ("trace", trace), ("target", new_target), ("say", say), ("load", load), ("stop", stop), ("random", random), ("now", now), ("define", define),
+    ("store", store), ("trace", trace), ("target", new_target), ("say", say), ("load", load), ("loadNow", load_now), ("stop", stop), ("random", random), ("now", now), ("define", define),
     ("encode", encode), ("decode", decode), ("encoding", encoding), ("base64", base64), ("unbase64", unbase64), ("url", url), ("setUrl", set_url),
     ("media", media), ("fire", fire), ("isHeard", is_heard), ("task", task), ("describe", describe), ("timeZone", time_zone), ("digest", digest),
-    ("refuses", refuses), ("sheet", sheet), ("sheetMark", sheet_mark), ("hold", hold), ("zone", zone), ("useSheets", use_sheets), ("styleOf", style_of), ("setStyleText", set_style_text), ("entries", entries),
+    ("refuses", refuses), ("sheet", sheet), ("sheetMark", sheet_mark), ("hold", hold), ("looks", looks), ("zone", zone), ("useSheets", use_sheets), ("styleOf", style_of), ("setStyleText", set_style_text), ("entries", entries),
     ("isBusy", is_busy), ("setState", set_state), ("wrong", wrong), ("startOf", start_of), ("isNode", is_node), ("copyNode", copy_node),
     ("handler", handler), ("setHandler", set_handler), ("decodeBody", decode_body), ("bytes", bytes), ("pageSize", page_size),
     ("go", go), ("readDocument", read_document), ("write", write), ("box", box_of), ("upgrade", upgrade), ("supports", supports),
@@ -67,8 +67,8 @@ host!(say, cx, c, {
     cx.w.say(t);
     Ok(Value::Undefined)
 });
-// `$.load(method, url, headers, body, mode, credentials, redirect, function)`.
-host!(load, cx, c, {
+/// What a request of the prelude is: `method, url, headers, body, mode, credentials, redirect, referrer, policy`.
+fn load_of(cx: &mut Cx, c: &Call) -> Res<Load> {
     let (method, url) = (text(cx, c, 0)?, text(cx, c, 1)?);
     let list = { let v = c.arg(cx.vm, 2); cx.vm.list_of(v)? };
     let mut headers = vec![];
@@ -79,10 +79,26 @@ host!(load, cx, c, {
     }
     let body = c.arg(cx.vm, 3);
     let body = if body.is_nullish() { None } else { Some(data(cx, body)) };
-    let (mode, credentials, redirect) = (text(cx, c, 4)?, text(cx, c, 5)?, text(cx, c, 6)?);
-    let f = c.arg(cx.vm, 7);
-    let load = Load { id: 0, url, what: LoadKind::Fetch, method, headers, body, mode, credentials, redirect };
+    let (mode, credentials, redirect, referrer, policy) = (text(cx, c, 4)?, text(cx, c, 5)?, text(cx, c, 6)?, text(cx, c, 7)?, text(cx, c, 8)?);
+    let policy = if policy.is_empty() { cx.w.referrer_policy() } else { policy };
+    Ok(Load { id: 0, url, what: LoadKind::Fetch, method, headers, body, mode, credentials, redirect, referrer, policy })
+}
+host!(load, cx, c, {
+    let load = load_of(cx, c)?;
+    let f = c.arg(cx.vm, 9);
     Ok(cx.load(load, f).into())
+});
+// The last one is how many milliseconds to wait.
+host!(load_now, cx, c, {
+    let load = load_of(cx, c)?;
+    let v = c.arg(cx.vm, 9);
+    let wait = cx.number(v)?;
+    let all = cx.load_now(&load, std::time::Duration::from_secs_f64(wait.clamp(1.0, 60_000.0) / 1000.0));
+    Ok(cx.vm.new_array(all).into())
+});
+host!(looks, cx, _c, {
+    cx.w.looks.set(true);
+    Ok(Value::Undefined)
 });
 host!(stop, cx, c, {
     let v = c.arg(cx.vm, 0);

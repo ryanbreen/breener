@@ -511,17 +511,22 @@ pub fn html_slot_element_assigned_elements(cx: &mut Cx, me: NodeId, options: Val
 pub fn html_slot_element_assign(cx: &mut Cx, me: NodeId, all: Vec<Value>) {
     let nodes: Vec<NodeId> = all.iter().filter_map(|v| cx.node_of(*v)).collect();
     let root = cx.doc().top(me);
+    let mut told = vec![me];
     {
         let mut doc = cx.w.doc.borrow_mut();
         let Some(s) = doc.shadow_mut(root) else { return };
         for g in &mut s.given {
+            let had = g.1.len();
             g.1.retain(|n| !nodes.contains(n));
+            if had != g.1.len() {
+                told.push(g.0);
+            }
         }
         s.given.retain(|g| g.0 != me);
         s.given.push((me, nodes));
         doc.note(breener_dom::Change::State(me));
     }
-    cx.slots_changed(me, &[]);
+    cx.signal_slots(told);
 }
 
 // Forms. Functions of `field_…` belong to every element that has such a member.

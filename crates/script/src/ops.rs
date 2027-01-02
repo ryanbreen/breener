@@ -276,10 +276,18 @@ impl Cx<'_> {
         }
         match name {
             a::SLOT | a::NAME if self.doc().has_shadows() => {
-                let parent = self.doc().parent(n);
-                if let Some(p) = parent {
-                    self.slots_changed(p, &[n]);
-                }
+                let slots = {
+                    let doc = self.doc();
+                    let root = if name == a::SLOT { doc.parent(n).and_then(|p| doc.shadow_of(p)) } else { Some(doc.top(n)).filter(|&t| doc.is(n, a::SLOT) && doc.shadow(t).is_some()) };
+                    let called = |want: &str| doc.all(root?).find(|&s| doc.is(s, a::SLOT) && doc.el(s).is_some_and(|e| e.attr(a::NAME).unwrap_or("") == want));
+                    let mut all: Vec<NodeId> = [old, new].into_iter().filter_map(|v| called(v.unwrap_or(""))).collect();
+                    if name == a::NAME {
+                        all.retain(|&s| !doc.assigned(s).is_empty());
+                        all.extend(root.map(|_| n));
+                    }
+                    all
+                };
+                self.signal_slots(slots);
             }
             a::SRC if old.is_none() && self.doc().is(n, a::SCRIPT) => {
                 if self.doc().is_connected(n) {

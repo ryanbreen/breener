@@ -147,9 +147,6 @@ pub fn element_remove_attribute_node(cx: &mut Cx, me: NodeId, attr: u64) -> Res 
 
 // Shadow trees.
 
-const HOSTS: &[&str] = &[
-    "article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span",
-];
 pub fn element_attach_shadow(cx: &mut Cx, me: NodeId, init: Value) -> Res<NodeId> {
     let mode = { let v = cx.member(init, "mode")?; if v.is_undefined() { return cx.type_error("the options have no mode") } cx.text(v)? };
     if !matches!(&*mode, "open" | "closed") {
@@ -158,16 +155,22 @@ pub fn element_attach_shadow(cx: &mut Cx, me: NodeId, init: Value) -> Res<NodeId
     let truth = |cx: &mut Cx, name: &str| { let v = cx.member(init, name)?; cx.truth(v) };
     let (delegates, clonable, serializable) = (truth(cx, "delegatesFocus")?, truth(cx, "clonable")?, truth(cx, "serializable")?);
     let manual = { let v = cx.member(init, "slotAssignment")?; !v.is_undefined() && cx.text(v)? == "manual" };
-    let (fits, known) = {
-        let doc = cx.doc();
-        let e = doc.el(me);
-        let name = e.map_or("", |e| e.name.as_str());
-        (e.is_some_and(|e| e.ns == Ns::Html) && (HOSTS.contains(&name) || name.contains('-')), doc.shadow_of(me))
-    };
+    let (fits, known) = { let doc = cx.doc(); (doc.can_host(me), doc.shadow_of(me)) };
+    if let Some(root) = known.filter(|_| fits) {
+        // A tree that the markup made is taken over once, and is empty then.
+        let taken = { let doc = cx.doc(); doc.shadow(root).is_some_and(|s| s.declared && s.open == (mode == "open")) };
+        if taken {
+            if let Some(s) = cx.w.doc.borrow_mut().shadow_mut(root) {
+                s.declared = false;
+            }
+            cx.replace_all(root, None);
+            return Ok(root);
+        }
+    }
     if !fits || known.is_some() {
         return cx.fail("NotSupportedError", "this element gets no shadow tree");
     }
-    let shadow = Shadow { host: me, open: mode == "open", manual, delegates, clonable, serializable, given: vec![] };
+    let shadow = Shadow { host: me, open: mode == "open", manual, delegates, clonable, serializable, ..Shadow::of(me) };
     Ok(cx.w.doc.borrow_mut().attach_shadow(me, shadow))
 }
 pub fn element_shadow_root(cx: &mut Cx, me: NodeId) -> Option<NodeId> {
@@ -209,6 +212,10 @@ pub fn element_get_elements_by_class_name(_: &mut Cx, me: NodeId, names: String)
 impl Cx<'_> {
     /// What a text is as the children of an element, in a fragment.
     pub fn parse_fragment(&mut self, text: &str, at: Option<NodeId>, like: NodeId) -> Res<NodeId> {
+        self.parse_markup(text, at, like, false)
+    }
+    /// The same, and with DECLARES a template can be a shadow tree.
+    pub fn parse_markup(&mut self, text: &str, at: Option<NodeId>, like: NodeId, declares: bool) -> Res<NodeId> {
         let html = self.w.is_html(like);
         let top = self.new_node(Kind::Fragment, like);
         if !html {
@@ -227,7 +234,7 @@ impl Cx<'_> {
             }
             return Ok(top);
         }
-        let (from, own) = breener_html::fragment(text, ns, name, attrs, quirks, !self.w.quiet.get());
+        let (from, own) = breener_html::fragment(text, ns, name, attrs, quirks, !self.w.quiet.get(), declares);
         self.w.doc.borrow_mut().import(&from, own, top);
         self.after_import(top);
         Ok(top)
@@ -290,18 +297,27 @@ pub fn element_inner_html(cx: &mut Cx, me: NodeId) -> String {
     if html { crate::markup::inner(&doc, me) } else { crate::markup::inner_xml(&doc, me) }
 }
 pub fn set_element_inner_html(cx: &mut Cx, me: NodeId, v: Value) -> Res<()> {
+    set_html(cx, me, v, false)
+}
+fn set_html(cx: &mut Cx, me: NodeId, v: Value, declares: bool) -> Res<()> {
     let text = if v == Value::Null { String::new() } else { cx.trusted(v)? };
     let at = { let doc = cx.doc(); doc.shadow(me).map_or(me, |s| s.host) };
-    let new = cx.parse_fragment(&text, Some(at), me)?;
+    let new = cx.parse_markup(&text, Some(at), me, declares)?;
     let to = cx.doc().el(me).and_then(|e| e.contents).unwrap_or(me);
     cx.replace_all(to, Some(new));
     Ok(())
 }
 pub fn element_set_html_unsafe(cx: &mut Cx, me: NodeId, v: Value, _: Value) -> Res<()> {
-    set_element_inner_html(cx, me, v)
+    set_html(cx, me, v, true)
 }
-pub fn element_get_html(cx: &mut Cx, me: NodeId, _: Value) -> String {
-    element_inner_html(cx, me)
+pub fn element_get_html(cx: &mut Cx, me: NodeId, options: Value) -> Res<String> {
+    let all = if options.is_undefined() { false } else { let v = cx.member(options, "serializableShadowRoots")?; cx.truth(v)? };
+    let roots: Vec<NodeId> = if options.is_undefined() { vec![] } else {
+        let v = cx.member(options, "shadowRoots")?;
+        if v.is_undefined() { vec![] } else { cx.vm.list_of(v)?.into_iter().filter_map(|v| cx.node_of(v)).collect() }
+    };
+    let doc = cx.doc();
+    Ok(crate::markup::inner_with(&doc, me, &|n| doc.shadow(n).is_some_and(|s| all && s.serializable) || roots.contains(&n)))
 }
 pub fn element_outer_html(cx: &mut Cx, me: NodeId) -> String {
     let html = cx.w.is_html(me);

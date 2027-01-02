@@ -1051,14 +1051,15 @@
     return null;
   };
   // Ask for an address, and call DONE with an answer or an error once it is there. What comes back ends it.
-  const ask = (m, url, headers, body, mode, credentials, redirect, done) => {
+  const made = (error, status, text, heads, bytes, at, kind) => error ? { error } : { status, text, headers: heads, bytes: new Uint8Array(bytes), url: at, kind };
+  const ask = (m, url, headers, body, mode, credentials, redirect, [referrer, policy], done) => {
     const here = near(url, m);
     if (here) {
       let live = true;
       $.task(() => { if (live) done(here); });
       return () => { live = false; };
     }
-    const id = $.load(m, url, headers.flat(), body, mode, credentials, redirect, (error, status, text, heads, bytes, at, kind) => done(error ? { error } : { status, text, headers: heads, bytes: new Uint8Array(bytes), url: at, kind }));
+    const id = $.load(m, url, headers.flat(), body, mode, credentials, redirect, referrer, policy, (...a) => done(made(...a)));
     return () => $.stop(id);
   };
   const hashOf = (bytes, integrity) => {
@@ -1082,7 +1083,7 @@
         const headers = H(own.headers).all.map(p => [...p]);
         if (own.cache === 'no-store' || own.cache === 'reload') headers.push(['Cache-Control', 'no-cache'], ['Pragma', 'no-cache']);
         else if (own.cache === 'no-cache') headers.push(['Cache-Control', 'max-age=0']);
-        stop = ask(own.method, own.url, headers, bytes, mode, own.credentials, own.redirect, a => {
+        stop = ask(own.method, own.url, headers, bytes, mode, own.credentials, own.redirect, [/^(no-referrer|about:client)$/.test(own.referrer) ? '' : own.referrer, own.referrer === 'no-referrer' ? own.referrer : own.policy], a => {
           if (over) return;
           if (a.error) return bad(a.error);
           if (own.integrity && !hashOf(a.bytes, own.integrity)) return bad('the sum of the answer is another one');
@@ -1193,7 +1194,7 @@
       this.#total = bytes?.length ?? 0;
       const turn = ++this.#turn;
       const tell = (o, type, loaded, total) => $.tell(o, type, Progress, { lengthComputable: total > 0, loaded, total });
-      this.#stop = ask(this.#method, this.#url, this.#headers, bytes, 'cors', this.#with ? 'include' : 'same-origin', 'follow', a => {
+      this.#stop = ask(this.#method, this.#url, this.#headers, bytes, 'cors', this.#with ? 'include' : 'same-origin', 'follow', ['', ''], a => {
         if (turn !== this.#turn) return;
         global.clearTimeout(this.#timer);
         if (a.error) return this.#end('error');
@@ -1220,14 +1221,12 @@
       tell(this, 'loadstart', 0, 0);
       if (bytes && turn === this.#turn) tell(this.#upload, 'loadstart', 0, bytes.length);
     }
-    // A request that holds the page while it waits would hold the process, so only what is here already is answered.
     #wait4(bytes) {
-      void bytes;
-      const a = near(this.#url, this.#method);
+      const a = near(this.#url, this.#method) ?? made(...$.loadNow(this.#method, this.#url, this.#headers.flat(), bytes, 'cors', this.#with ? 'include' : 'same-origin', 'follow', '', '', this.#wait || 30000));
       if (!a || a.error) {
         this.#state = 4;
         this.#answer = null;
-        fail('NetworkError', 'a request that holds the page is not answered');
+        fail(a?.error === 'timeout' ? 'TimeoutError' : 'NetworkError', `there is no answer: ${a?.error}`);
       }
       this.#answer = a;
       this.#go(4);

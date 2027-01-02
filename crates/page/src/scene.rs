@@ -116,6 +116,10 @@ wire! {
         credentials: String,
         /// `follow`, `error`, or `manual`.
         redirect: String,
+        /// The address that the server hears as the one that asks, or nothing for that of the page, and a word of
+        /// Referrer Policy for how much of it.
+        referrer: String,
+        policy: String,
     }
 }
 wire! {

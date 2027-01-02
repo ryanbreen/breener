@@ -97,7 +97,7 @@
     $.hold(1);
     let held = true;
     const free = () => { if (held) { held = false; $.hold(-1); } };
-    const id = $.load('GET', u[0], [], null, 'same-origin', 'same-origin', 'follow', (error, status, text, heads, bytes, at) => {
+    const id = $.load('GET', u[0], [], null, 'same-origin', 'same-origin', 'follow', '', '', (error, status, text, heads, bytes, at) => {
       if (turn !== st.turn) return free();
       st.stop = null;
       at ||= url;

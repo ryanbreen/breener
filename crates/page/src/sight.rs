@@ -74,6 +74,8 @@ pub struct Look {
     /// Whether the sheets have to be looked for again, and whether all has to be laid out.
     pub scans: bool,
     pub stale: bool,
+    /// It was laid out, maybe for a script that asked for a size, and not drawn yet.
+    pub unseen: bool,
     /// Whether something changed that no list of changes has, so that nothing of the last time holds.
     pub anew: bool,
     /// The texts of the sheets from outside.
@@ -130,6 +132,7 @@ impl Look {
             wants: Vec::new(),
             scans: true,
             stale: true,
+            unseen: false,
             anew: true,
             texts: HashMap::new(),
             turn: 0,
@@ -155,10 +158,10 @@ impl Sight {
     pub fn new(w: Rc<World>, fonts: Fonts) -> Self {
         Self { look: RefCell::new(Look::new(fonts)), w, waits: Cell::new(false) }
     }
-    /// Whether anything happened to the page since it was laid out.
+    /// Whether anything happened to the page since it was drawn.
     pub fn is_stale(&self) -> bool {
         let Ok(look) = self.look.try_borrow() else { return false };
-        look.stale || look.scans || !self.w.changes.borrow().is_empty() || self.w.doc.try_borrow().is_ok_and(|d| d.has_changes())
+        look.stale || look.unseen || look.scans || !self.w.changes.borrow().is_empty() || self.w.doc.try_borrow().is_ok_and(|d| d.has_changes())
     }
     /// Look for sheets, if there may be others than before.
     pub fn scan(&self) {
@@ -401,7 +404,7 @@ impl Look {
     }
 
     fn lay_out(&mut self, w: &World, doc: &Document) {
-        self.stale = false;
+        (self.stale, self.unseen) = (false, true);
         let base = w.base.borrow().clone();
         let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
         let start = Instant::now();

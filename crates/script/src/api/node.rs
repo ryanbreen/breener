@@ -478,8 +478,11 @@ pub fn shadow_root_inner_html(cx: &mut Cx, me: NodeId) -> String {
 pub fn set_shadow_root_inner_html(cx: &mut Cx, me: NodeId, v: Value) -> Res<()> {
     super::element::set_element_inner_html(cx, me, v)
 }
-pub fn shadow_root_set_html_unsafe(cx: &mut Cx, me: NodeId, v: Value, _: Value) -> Res<()> {
-    super::element::set_element_inner_html(cx, me, v)
+pub fn shadow_root_get_html(cx: &mut Cx, me: NodeId, o: Value) -> Res<String> {
+    super::element::element_get_html(cx, me, o)
+}
+pub fn shadow_root_set_html_unsafe(cx: &mut Cx, me: NodeId, v: Value, o: Value) -> Res<()> {
+    super::element::element_set_html_unsafe(cx, me, v, o)
 }
 
 // Attributes as objects.
@@ -644,13 +647,13 @@ impl Cx<'_> {
         }
     }
 }
-pub fn abstract_range_start_container(cx: &mut Cx, me: u64) -> NodeId {
+pub fn node_range_start_container(cx: &mut Cx, me: u64) -> NodeId {
     cx.range(me).start.0
 }
 pub fn abstract_range_start_offset(cx: &mut Cx, me: u64) -> usize {
     cx.range(me).start.1
 }
-pub fn abstract_range_end_container(cx: &mut Cx, me: u64) -> NodeId {
+pub fn node_range_end_container(cx: &mut Cx, me: u64) -> NodeId {
     cx.range(me).end.0
 }
 pub fn abstract_range_end_offset(cx: &mut Cx, me: u64) -> usize {

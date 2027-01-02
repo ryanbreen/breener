@@ -1227,7 +1227,7 @@ impl Drawn<'_, '_> {
                 Kid::Placed(..) if !part.first => {}
                 // A block would begin at the edge, below what is before it in the line.
                 Kid::Placed(id, leaf, _) if !self.layout.style(id).in_line => out.push(Placed::new(id, -self.at.0 - corner.0, if leaf > 0 { self.at.1 } else { 0.0 } - corner.1, self.size.0)),
-                Kid::Placed(id, leaf, lead) => out.push(Placed::new(id, (self.place)((leaf, lead)) - corner.0, -corner.1, self.size.0)),
+                Kid::Placed(id, leaf, lead) => out.push(Placed::new(id, (self.place)((leaf, lead)) - corner.0, -corner.1, 0.0)),
                 Kid::Node(k) => {
                     for p in self.nodes[k].parts.iter().filter(|p| if p.leaves.0 > p.leaves.1 { part.first } else { part.holds(p.leaves.0) }) {
                         let (f, own) = self.node(k, p, corner);

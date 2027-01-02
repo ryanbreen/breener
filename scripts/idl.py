@@ -23,7 +23,7 @@ INSIDE = {
     'HTMLOptionsCollection': 'LIST', 'NamedNodeMap': 'ATTRS', 'DOMTokenList': 'TOKENS', 'DOMStringMap': 'DATASET',
     'CSSStyleDeclaration': 'STYLE', 'Attr': 'ATTR', 'DOMImplementation': 'IMPLEMENTATION', 'MutationObserver': 'OBSERVER',
     'MutationRecord': 'RECORD', 'EventTarget': 'TARGET', 'Window': 'WINDOW', 'Range': 'RANGE', 'StaticRange': 'RANGE',
-    'AbstractRange': 'RANGE', 'History': 'HISTORY', 'ElementInternals': 'INTERNALS',
+    'AbstractRange': 'RANGE', 'NodeRange': 'RANGE', 'History': 'HISTORY', 'ElementInternals': 'INTERNALS',
 }
 # Interfaces that are there. Those of elements all are.
 MORE = '''EventTarget Node Event CustomEvent UIEvent MouseEvent KeyboardEvent FocusEvent InputEvent WheelEvent CompositionEvent PointerEvent
@@ -31,7 +31,7 @@ MORE = '''EventTarget Node Event CustomEvent UIEvent MouseEvent KeyboardEvent Fo
     ProgressEvent AnimationEvent TransitionEvent PromiseRejectionEvent StorageEvent DragEvent ClipboardEvent CloseEvent
     SecurityPolicyViolationEvent Document XMLDocument DocumentFragment ShadowRoot DocumentType CharacterData Text CDATASection
     ProcessingInstruction Comment Element Attr NodeList HTMLCollection RadioNodeList HTMLFormControlsCollection HTMLOptionsCollection
-    NamedNodeMap DOMTokenList DOMStringMap CSSStyleDeclaration DOMImplementation MutationObserver MutationRecord AbstractRange Range StaticRange
+    NamedNodeMap DOMTokenList DOMStringMap CSSStyleDeclaration DOMImplementation MutationObserver MutationRecord AbstractRange NodeRange Range StaticRange
     History ElementInternals SVGElement SVGGraphicsElement SVGSVGElement MathMLElement HTMLElement HTMLUnknownElement Window'''.split()
 
 # Attributes that know only some words: those, what it is without the attribute, and what it is with another word.
@@ -500,7 +500,12 @@ class Writer:
                     self.glue(f, f'{self.this(name)} api::{f}(cx, me).give(cx)')
                     defs.append(f'f("toString", 0, {f})')
         return dict(name=name, constructor=constructor, length=length, defs=defs, statics=statics, constants=constants, iterates=iterates,
-                    parent=own['base'] if own['base'] in self.number else None)
+                    parent=self.above(own))
+
+    def above(self, own):
+        if own['base'] and own['base'] not in self.number:
+            raise SystemExit(f'{own["base"]} is not in the list, and another comes from it')
+        return own['base'] or None
 
     def dictionary(self, name):
         """The place of a dictionary in DICTIONARIES."""

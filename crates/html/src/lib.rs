@@ -103,8 +103,9 @@ impl Parser {
 }
 
 /// What a text is inside of an element, as the children of an element in a document of their own.
-pub fn fragment(text: &str, ns: Ns, name: Atom, attrs: Vec<Attr>, quirks: Quirks, scripting: bool) -> (Document, NodeId) {
+pub fn fragment(text: &str, ns: Ns, name: Atom, attrs: Vec<Attr>, quirks: Quirks, scripting: bool, declares: bool) -> (Document, NodeId) {
     let mut parser = Parser::fragment(ns, name, attrs, quirks, scripting);
+    parser.builder.declares = declares;
     parser.feed(text);
     let doc = parser.end();
     let top = doc.html().unwrap_or_else(|| doc.root());

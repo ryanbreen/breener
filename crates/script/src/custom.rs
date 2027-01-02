@@ -409,20 +409,40 @@ impl Cx<'_> {
 
     // Slots.
 
-    pub fn slots_changed(&mut self, parent: NodeId, _nodes: &[NodeId]) {
-        let slots: Vec<NodeId> = {
+    /// Nodes came into PARENT, or are about to leave it. The slots that show others then hear of it.
+    pub fn slots_changed(&mut self, parent: NodeId, nodes: &[NodeId]) {
+        let slots = {
             let doc = self.doc();
             if !doc.has_shadows() {
                 return;
             }
-            match doc.shadow_of(parent) {
-                Some(root) => doc.all(root).filter(|&n| doc.is(n, a::SLOT)).collect(),
-                None if doc.is(parent, a::SLOT) && doc.shadow(doc.top(parent)).is_some() => vec![parent],
-                None => return,
+            let mut out: Vec<NodeId> = if doc.shadow_of(parent).is_some() { nodes.iter().filter_map(|&n| doc.slot_of(n)).collect() } else { vec![] };
+            if let Some(s) = doc.shadow(doc.top(parent)) {
+                if doc.is(parent, a::SLOT) && doc.assigned(parent).is_empty() {
+                    out.push(parent);
+                }
+                let moved: Vec<NodeId> = nodes.iter().flat_map(|&n| doc.all(n)).filter(|&n| doc.is(n, a::SLOT)).collect();
+                if !moved.is_empty() {
+                    // Of slots with one name only the first shows anything.
+                    let root = doc.top(parent);
+                    let name = |n: NodeId| doc.el(n).and_then(|e| e.attr(a::NAME)).unwrap_or("").to_owned();
+                    let others: Vec<NodeId> = doc.all(root).filter(|&n| doc.is(n, a::SLOT) && !moved.contains(&n)).collect();
+                    for n in moved.iter().copied().filter(|&n| !doc.assigned(n).is_empty()) {
+                        out.push(n);
+                        out.extend(others.iter().copied().find(|&o| !s.manual && name(o) == name(n)));
+                    }
+                }
             }
+            out
         };
-        self.w.scripts.borrow_mut().slots.extend(slots);
-        self.soon("observers");
+        self.signal_slots(slots);
+    }
+    /// The slots of one host may all show others.
+    pub fn signal_slots(&mut self, slots: Vec<NodeId>) {
+        if !slots.is_empty() {
+            self.w.scripts.borrow_mut().slots.extend(slots);
+            self.soon("observers");
+        }
     }
     pub fn fire_slot_changes(&mut self) {
         let mut all = std::mem::take(&mut self.w.scripts.borrow_mut().slots);

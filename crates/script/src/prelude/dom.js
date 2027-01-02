@@ -11,7 +11,7 @@
     get, set(v) { visible(key, v); }, enumerable: true, configurable: true,
   });
   const nothing = () => {}, frame = global.requestAnimationFrame, later = global.setTimeout;
-  const soon = () => frame(nothing);
+  const soon = () => { $.looks(); frame(nothing); };
 
   // Performance (High Resolution Time; User Timing; Performance Timeline).
   const origin = $.startOf(), marks = [], watchers = new Set();
@@ -648,7 +648,7 @@
 
   // Custom elements (HTML, section 4.13.4).
   const TAKEN = ['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'];
-  const fits = name => /^[a-z][^\s\0/>A-Z]*$/.test(name) && name.includes('-') && !TAKEN.includes(name);
+  const fits = name => /^[a-z][^\t\n\f\r \0/>A-Z]*$/.test(name) && name.includes('-') && !TAKEN.includes(name);
   const isMaker = f => {
     if (typeof f !== 'function') return false;
     try { new (new Proxy(f, { construct: () => ({}) }))(); return true; } catch { return false; }

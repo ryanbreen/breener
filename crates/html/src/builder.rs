@@ -53,6 +53,8 @@ pub struct Builder {
     open: Vec<NodeId>,
     active: Vec<Active>,
     templates: Vec<Mode>,
+    /// A template can be the shadow tree of what it is in.
+    pub declares: bool,
     head: Option<NodeId>,
     form: Option<NodeId>,
     frameset_ok: bool,
@@ -116,6 +118,7 @@ impl Builder {
             open: Vec::new(),
             active: Vec::new(),
             templates: Vec::new(),
+            declares: true,
             head: None,
             form: None,
             frameset_ok: true,
@@ -277,6 +280,25 @@ impl Builder {
     }
     fn insert_html(&mut self, tag: &Tag) -> NodeId {
         self.insert(Ns::Html, tag.name, html_attrs(tag))
+    }
+    /// The shadow tree that a template stands for. The template itself is nowhere in the document.
+    fn insert_shadow(&mut self, tag: &Tag) -> bool {
+        let get = |name: &str| tag.attrs.iter().find(|a| &*a.0 == name).map(|a| &*a.1);
+        let Some(mode) = get("shadowrootmode").map(str::to_ascii_lowercase).filter(|m| self.declares && (m == "open" || m == "closed")) else { return false };
+        let Some(&host) = self.open.last().filter(|_| self.open.len() > 1 && self.open.len() < DEEPEST) else { return false };
+        if self.doc.shadow_of(host).is_some() || !self.doc.can_host(host) {
+            return false;
+        }
+        let root = self.doc.attach_shadow(host, breener_dom::Shadow {
+            host, open: mode == "open", declared: true, delegates: get("shadowrootdelegatesfocus").is_some(), clonable: get("shadowrootclonable").is_some(),
+            serializable: get("shadowrootserializable").is_some(), manual: get("shadowrootslotassignment").is_some_and(|m| m.eq_ignore_ascii_case("manual")), given: vec![],
+        });
+        let node = self.doc.element(Ns::Html, a::TEMPLATE, html_attrs(tag));
+        if let Some(e) = self.doc.el_mut(node) {
+            e.contents = Some(root);
+        }
+        self.open.push(node);
+        true
     }
     /// An element without an end tag.
     fn insert_void(&mut self, tag: &Tag) {
@@ -658,7 +680,9 @@ impl Builder {
                     self.frameset_ok = false;
                     self.mode = Mode::InTemplate;
                     self.templates.push(Mode::InTemplate);
-                    self.insert_html(tag);
+                    if !self.insert_shadow(tag) {
+                        self.insert_html(tag);
+                    }
                     return Done;
                 }
                 a::HEAD => return Done,

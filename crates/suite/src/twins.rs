@@ -234,7 +234,7 @@ fn change(t: &Twin, c: &mut Chance) -> String {
             format!("field {}: {on} {value:?}", n.index())
         }
         21 if doc.el(n).is_some_and(|e| matches!(e.name.as_str(), "div" | "span" | "p" | "section") && e.shadow.is_none()) => {
-            let root = doc.attach_shadow(n, Shadow { host: n, open: true, manual: false, delegates: false, clonable: false, serializable: false, given: vec![] });
+            let root = doc.attach_shadow(n, Shadow::of(n));
             let text = format!("<style>{}:host{{{}}}:host(.a){{{}}}::slotted(.b){{{}}}</style><div>{}<slot></slot></div><slot name=s>{}</slot>", rules(c), calm(c, 2), calm(c, 2), calm(c, 2), parts(c, 5), parts(c, 3));
             let other = parse(&format!("<!doctype html><body>{text}"));
             if let Some(b) = other.body() {
