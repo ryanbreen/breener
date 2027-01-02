@@ -310,14 +310,14 @@ impl Browser {
             self.tell_view(n);
         }
     }
+    /// Only the page that is shown has anything on the graphics device.
+    pub fn rest_others(&mut self) {
+        let shown = self.shown;
+        self.tabs.iter_mut().enumerate().filter(|t| t.0 != shown).for_each(|t| t.1.brush.rest());
+    }
     /// The graphics device was lost, and every picture that it had.
     pub fn again(&mut self) {
-        for t in &mut self.tabs {
-            t.brush.lost();
-            if let Some(p) = &t.page {
-                p.say(ToPage::Again);
-            }
-        }
+        self.tabs.iter_mut().for_each(|t| t.brush.rest());
     }
     fn tell_view(&self, at: usize) {
         let tab = &self.tabs[at];
@@ -521,7 +521,7 @@ impl Browser {
             }
             FromPage::Picture { id, w, h, pixels, .. } => {
                 self.fresh(at);
-                self.tabs[at].brush.picture(id, w, h, &pixels.0);
+                self.tabs[at].brush.picture(id, w, h, pixels.0, shown);
                 shown
             }
             FromPage::Forget { id } => {
