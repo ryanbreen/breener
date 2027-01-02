@@ -144,7 +144,7 @@ names a page asked for in vain, and the thirty pages of [tests.md](tests.md) sai
 standard. Scripts stop the parser unless they are `async`, `defer`, or modules. Requests go on meanwhile. Observers of sizes and of what is
 seen are asked after a layout, before the frame. A page in a tab that is not shown runs its timers once a second and draws nothing.
 
-**Limits.** A task has 10 seconds and the objects of a page 1 GiB. Then the script ends with an error that it cannot catch, and the page
+**Limits.** A task has 10 seconds, the objects of a page 1 GiB, and the tree a million nodes. Then the script ends with an error that it cannot catch, and the page
 goes on without it. The window never waits for any of this, so a loop without an end leaves the page to be scrolled, and its tab to be closed.
 
 **Workers** are engines of their own in the page's process, at most twelve. They take turns with the page on its thread for now, so one that computes for

@@ -17,7 +17,8 @@ pub fn new_document(cx: &mut Cx) -> Res<(u16, u64)> {
 impl Cx<'_> {
     pub fn make_document(&mut self, html: bool, kind: &str) -> NodeId {
         let n = { let mut doc = self.w.doc.borrow_mut(); let n = doc.create(Kind::Document); doc.adopt(n, n); n };
-        self.w.infos.borrow_mut().insert(n, Info { url: self.w.url(), html, kind: kind.into(), quirks: Quirks::No });
+        let url = self.w.url();
+        self.w.infos.borrow_mut().insert(n, Info { url, html, kind: kind.into(), quirks: Quirks::No });
         self.w.loose.borrow_mut().insert(n);
         n
     }

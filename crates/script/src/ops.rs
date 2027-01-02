@@ -74,6 +74,9 @@ impl Cx<'_> {
     }
     pub fn pre_insert(&mut self, parent: NodeId, node: NodeId, child: Option<NodeId>) -> Res<()> {
         self.may_insert(parent, node, child, false)?;
+        if self.doc().count() > crate::scripts::NODES {
+            return self.vm.end();
+        }
         let before = if child == Some(node) { self.doc().next(node) } else { child };
         self.insert(parent, node, before, true);
         Ok(())

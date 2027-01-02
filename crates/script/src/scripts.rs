@@ -88,6 +88,8 @@ struct Timer {
 /// What a page may use up. A script that wants more ends, and the page stays as it is.
 pub const MEMORY: usize = 1 << 30;
 pub const TIME: Duration = Duration::from_secs(10);
+/// As many nodes as the document may have before a script can add no more. They are not on the engine's heap.
+pub const NODES: usize = 1_000_000;
 
 #[derive(Default)]
 pub struct Scripts {
