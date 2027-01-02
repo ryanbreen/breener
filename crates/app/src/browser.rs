@@ -43,7 +43,10 @@ pub struct Entry {
     trip: Trip,
     /// Whether what is shown there is the answer to what was sent.
     posted: bool,
+    written: Written,
 }
+/// What somebody wrote into a page, as the page itself put it, and the origin that gets it back.
+type Written = Option<(String, Rc<Bytes>)>;
 /// How somebody comes to a page.
 #[derive(Clone, Default, Debug)]
 pub struct Trip {
@@ -139,11 +142,12 @@ struct Load {
     offered: bool,
     /// Whether the page asks for a password.
     secret: bool,
+    written: Written,
 }
 impl Load {
     fn empty() -> Self {
         Self { number: 0, page: None, url: None, who: Who::Person, space: Space::Public, asked: HashMap::new(), came: 0, mode: Mode::Usual, wanted: None,
-            trip: Trip::default(), posted: false, good: true, noted: false, policy: String::new(), hears: Hears::default(), files: HashMap::new(), keys: VecDeque::new(), copies: 0, touched: None, offered: false, secret: false }
+            trip: Trip::default(), posted: false, good: true, noted: false, policy: String::new(), hears: Hears::default(), files: HashMap::new(), keys: VecDeque::new(), copies: 0, touched: None, offered: false, secret: false, written: None }
     }
     /// For whom it asks.
     fn who(&self) -> Who {
@@ -235,6 +239,8 @@ impl Tab {
 const JUST_NOW: Duration = Duration::from_secs(5);
 /// What is sent is kept for going back to its answer, up to so many bytes.
 const KEPT: u64 = 8 << 20;
+/// How many bytes of what somebody wrote are kept for the pages that a tab was on.
+const WRITTEN: usize = 16 << 20;
 /// A page cannot have more requests open than this, and no address is longer.
 const REQUESTS: usize = 4096;
 const ADDRESS: usize = 1 << 16;
@@ -379,7 +385,7 @@ impl Browser {
         let Some(w) = self.own.before().filter(|w| !w.tabs.is_empty()) else { return false };
         for (n, k) in w.tabs.into_iter().enumerate() {
             let history: Vec<Entry> = k.steps.into_iter().filter_map(|s| {
-                Some(Entry { url: Url::parse(&s.url)?, title: s.title, scroll: s.scroll, who: Who::Person, trip: Trip::default(), posted: false })
+                Some(Entry { url: Url::parse(&s.url)?, title: s.title, scroll: s.scroll, who: Who::Person, trip: Trip::default(), posted: false, written: None })
             }).collect();
             self.shown = n.saturating_sub(1);
             let at = self.add(false);
@@ -495,6 +501,15 @@ impl Browser {
         let tab = &mut self.tabs[at];
         if let Some(e) = tab.history.get_mut(tab.at) {
             e.scroll = tab.scroll.1;
+            e.written = tab.now.written.take();
+        }
+        // The oldest of it goes when there is too much.
+        let mut room = WRITTEN;
+        for e in tab.history.iter_mut().rev() {
+            match e.written.as_ref().map(|w| w.1.0.len()) {
+                Some(n) if n > room => e.written = None,
+                n => room -= n.unwrap_or(0),
+            }
         }
         let asked = std::mem::take(&mut tab.now.asked);
         tab.question = None;
@@ -546,7 +561,7 @@ impl Browser {
                 if tab.url() != Some(&url) {
                     let (who, trip, posted) = tab.history.get(tab.at).map_or((who, trip, false), |e| (e.who.clone(), e.trip.clone(), e.posted));
                     tab.history.truncate(tab.at + 1);
-                    tab.history.push(Entry { url, title, scroll: 0.0, who, trip, posted });
+                    tab.history.push(Entry { url, title, scroll: 0.0, who, trip, posted, written: None });
                     tab.at += 1;
                 }
                 return tab.now.say(ToPage::Anchor { name });
@@ -627,7 +642,14 @@ impl Browser {
         self.prepare();
         let started = self.spare.take();
         let view = self.view(self.tabs[at].zoom);
-        let mut load = Load { mode, wanted: scroll.filter(|s| *s > 0.0), who, trip, ..Load::empty() };
+        // Somebody who comes back, or whose page ended, finds what they wrote.
+        let tab = &mut self.tabs[at];
+        let written = match step {
+            Step::To(n) if mode == Mode::Back && n != tab.at => tab.history.get(n).and_then(|e| e.written.clone()),
+            Step::To(_) if mode == Mode::Back || tab.gone => tab.now.written.clone(),
+            _ => None,
+        };
+        let mut load = Load { mode, wanted: scroll.filter(|s| *s > 0.0), who, trip, written, ..Load::empty() };
         let mut brush = Brush::default();
         let failed = started.is_none();
         if let Some((number, page)) = started {
@@ -665,7 +687,7 @@ impl Browser {
                 let mut trip = load.trip.clone();
                 // What is too large to keep cannot be sent again.
                 trip.post.take_if(|p| p.size() > KEPT);
-                tab.history.push(Entry { url, title: title.clone(), scroll: 0.0, who: load.who.clone(), trip, posted: load.posted });
+                tab.history.push(Entry { url, title: title.clone(), scroll: 0.0, who: load.who.clone(), trip, posted: load.posted, written: None });
             }
             Step::To(n) => {
                 tab.at = n.min(tab.history.len().saturating_sub(1));
@@ -1119,6 +1141,9 @@ impl Browser {
                         load.url = Some(to);
                     }
                 }
+                if let (0, Some((_, w))) = (own, load.written.take_if(|w| load.url.as_ref().map(breener_net::origin) == Some(w.0.clone()))) {
+                    load.say(ToPage::Back { fields: (*w).clone() });
+                }
                 load.say(ToPage::Head { id: own, url, status, kind });
                 own == 0
             }
@@ -1243,6 +1268,13 @@ impl Browser {
             FromPage::Secret {} => {
                 if let Some(l) = tab.load(next) {
                     l.secret = true;
+                }
+                false
+            }
+            FromPage::Kept { fields } => {
+                if let Some(l) = tab.load(next).filter(|_| fields.0.len() <= breener_page::WRITTEN) {
+                    let origin = l.url.as_ref().map(breener_net::origin);
+                    l.written = origin.filter(|_| !fields.0.is_empty()).map(|o| (o, Rc::new(fields)));
                 }
                 false
             }

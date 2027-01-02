@@ -139,6 +139,7 @@ pub(crate) fn has(e: &Element, name: Atom) -> bool {
 /// in one pass, so that nobody looks through the whole page for each field of it.
 #[derive(Default)]
 pub struct Index {
+    all: Vec<NodeId>,
     owner: HashMap<NodeId, NodeId>,
     fields: HashMap<NodeId, Vec<NodeId>>,
     groups: HashMap<(Option<NodeId>, Box<str>), Vec<NodeId>>,
@@ -165,6 +166,7 @@ impl Index {
             let here = if e.is(a::FORM) { Some(n) } else { above };
             around.push((n, here));
             let Some(kind) = Kind::of(e) else { continue };
+            own.all.push(n);
             let form = match e.attr(names::form()) {
                 Some(id) => forms.get(id).copied().filter(|f| doc.is(*f, a::FORM)),
                 None => above.or_else(|| e.state.as_ref()?.form.filter(|f| doc.alive(*f).is_some() && doc.is(*f, a::FORM))),
@@ -183,6 +185,10 @@ impl Index {
             }
         }
         own
+    }
+    /// All fields of the page in their order.
+    pub fn all(&self) -> &[NodeId] {
+        &self.all
     }
     /// The form that a field belongs to.
     pub fn form(&self, n: NodeId) -> Option<NodeId> {

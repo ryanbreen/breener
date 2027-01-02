@@ -190,6 +190,8 @@ wire! {
         Do { what: Edit } = 24,
         /// A name and a password that somebody wants to have in this form.
         Fill { name: String, password: String } = 25,
+        /// What the page said with `Kept` when somebody was here before.
+        Back { fields: Bytes } = 26,
     }
 }
 wire! {
@@ -229,6 +231,8 @@ wire! {
         Policy { text: String } = 24,
         /// The page asks for a password. It comes before the page is complete.
         Secret {} = 25,
+        /// What somebody wrote into the page, for when they come back to it. Only a page reads that.
+        Kept { fields: Bytes } = 26,
     }
 }
 

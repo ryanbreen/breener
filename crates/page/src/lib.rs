@@ -17,6 +17,8 @@ mod after;
 pub mod fields;
 mod gallery;
 mod hands;
+mod keep;
+pub use keep::LONGEST as WRITTEN;
 
 pub mod paint;
 pub mod popup;
@@ -319,7 +321,9 @@ impl Page {
                 self.say(FromPage::Taken { taken });
             }
             ToPage::Key { .. } => {}
+            ToPage::Back { fields } => self.hands.before_all = Some(fields),
             ToPage::Seen { focus, .. } => {
+                self.hands.writing &= focus;
                 if !focus && self.hands.popup.is_some() {
                     self.with(|p, doc| {
                         p.close();
@@ -397,7 +401,7 @@ impl Page {
             let bytes_url: Rc<str> = self.url.bare().to_string().into();
             self.pictures.wanted.borrow_mut().retain(|u| *u != bytes_url);
             parser.feed(&text);
-            self.body = Body::Done(Box::new(breener_form::settled(parser.end())));
+            self.body = self.whole(parser.end());
             self.dirty = true;
             return;
         }
@@ -408,7 +412,7 @@ impl Page {
             let (doc, bad) = breener_html::xml::parse(&text);
             let is_known = doc.html().and_then(|h| doc.el(h)).is_some_and(|e| matches!(e.name, a::HTML | a::SVG));
             if is_known && (bad.is_none() || doc.body().is_some()) {
-                self.body = Body::Done(Box::new(breener_form::settled(doc)));
+                self.body = self.whole(doc);
                 self.dirty = true;
                 return;
             }
@@ -421,6 +425,12 @@ impl Page {
         parser.feed(&decoder.decode(&bytes, false));
         self.body = Body::Reading(Box::new(parser), Box::new(decoder));
         self.dirty = true;
+    }
+    /// A document that is complete, and has what somebody wrote into it before.
+    fn whole(&mut self, doc: Document) -> Body {
+        let mut doc = breener_form::settled(doc);
+        self.give_back(&mut doc);
+        Body::Done(Box::new(doc))
     }
     fn end(&mut self, error: Option<String>) {
         if let Some(e) = error {
@@ -439,7 +449,7 @@ impl Page {
         self.body = match std::mem::replace(&mut self.body, Body::Unread(Vec::new())) {
             Body::Reading(mut p, mut d) => {
                 p.feed(&d.decode(&[], true));
-                Body::Done(Box::new(breener_form::settled(p.end())))
+                self.whole(p.end())
             }
             other => other,
         };
@@ -568,6 +578,7 @@ impl Page {
             self.go_to_anchor();
         }
         self.start_field();
+        self.keep();
     }
 
     /// Look for what the page needs: its title, its base, and its sheets, which come back in their order.

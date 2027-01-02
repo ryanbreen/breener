@@ -23,3 +23,6 @@ libfont = { path = "../../deps/libs/libfont" }
 libgfx = { path = "../../deps/libs/libgfx" }
 libimg = { path = "../../deps/libs/libimg" }
 libimg-encode = { path = "../../deps/libs/libimg-encode" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+breener-keychain = { path = "../keychain" }

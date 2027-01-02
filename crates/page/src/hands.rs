@@ -60,6 +60,11 @@ pub struct Hands {
     /// Whether the complete page was searched for a field for a password.
     pub searched: bool,
     hears: Option<(bool, bool, bool, u32)>,
+    /// Whether the window does not know yet what the fields say, and whether somebody is still writing.
+    pub unkept: bool,
+    pub writing: bool,
+    /// What the fields said when somebody was here before.
+    pub before_all: Option<crate::wire::Bytes>,
     /// Where the options of a list that are chosen with the shift key begin.
     from: usize,
     /// The room of the list that is open, and how high it is inside.
@@ -105,7 +110,7 @@ impl Page {
         self.body = body;
         out
     }
-    fn index(&mut self, doc: &Document) -> Rc<Index> {
+    pub(crate) fn index(&mut self, doc: &Document) -> Rc<Index> {
         let now = doc.count();
         match &self.hands.index {
             Some((count, i)) if *count == now => i.clone(),
@@ -156,6 +161,7 @@ impl Page {
     /// The field that had the keyboard is done.
     fn leave(&mut self, doc: &mut Document) {
         self.close();
+        self.hands.writing = false;
         let Some(n) = self.hands.fields.focus.and_then(|n| doc.alive(n)) else { return };
         if form::kind(doc, n).is_some() && form::value(doc, n) != self.hands.before {
             if let Some(e) = doc.el_mut(n) {
@@ -240,12 +246,12 @@ impl Page {
     pub(crate) fn done(&mut self, doc: &mut Document, d: Done) {
         match d {
             Done::Nothing => {}
-            Done::Changed | Done::Said(_) => self.dirty = true,
+            Done::Changed | Done::Said(_) => (self.dirty, self.hands.unkept) = (true, true),
             Done::Reset(f) => {
                 let index = self.index(doc);
                 form::reset(doc, &index, f);
                 self.hands.past = Past::default();
-                self.dirty = true;
+                (self.dirty, self.hands.unkept) = (true, true);
             }
             Done::Stop(n, w) => {
                 self.dirty |= self.uses().value;
@@ -621,6 +627,7 @@ impl Page {
         }
         self.hands.follow = true;
         self.repaint = true;
+        (self.hands.unkept, self.hands.writing) = (true, self.hands.fields.focus == Some(n));
     }
     fn choose_text(&mut self, doc: &mut Document, n: NodeId, from: usize, to: usize) {
         if let Some(e) = doc.el_mut(n) {
@@ -666,7 +673,7 @@ impl Page {
     fn put(&mut self, doc: &mut Document, n: NodeId, text: String, chosen: (u32, u32)) {
         if let Some(e) = doc.el_mut(n) {
             let s = e.state();
-            (s.value, s.chosen) = (Some(text.into()), Some(chosen));
+            (s.value, s.written, s.chosen) = (Some(text.into()), true, Some(chosen));
         }
         self.hands.fields.back = false;
         self.hands.goal = None;
