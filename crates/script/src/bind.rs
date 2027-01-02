@@ -502,7 +502,8 @@ impl<'a> Cx<'a> {
     }
     pub fn mark_url(&mut self, n: NodeId, name: Atom) -> Res {
         let Some(own) = self.attr(n, name) else { return Ok(self.vm.name("")) };
-        let whole = self.w.base_of(n).join(&own).map_or(own, |u| u.to_string());
+        let base = crate::href::Record::parse(&self.w.base_of(n).to_string(), None);
+        let whole = crate::href::Record::parse(&own, base.as_ref()).map_or(own, |u| u.to_string());
         Ok(self.vm.text(whole))
     }
     pub fn mark_word(&mut self, n: NodeId, name: Atom, words: &[&'static str], without: Option<&'static str>, other: Option<&'static str>) -> Res {

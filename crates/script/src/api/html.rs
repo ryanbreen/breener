@@ -3,12 +3,12 @@
 use super::element::{around, sizes};
 use crate::bind::{class, real_number, slot, Cx};
 use crate::events::{Mark, Target};
+use crate::href::Record;
 use crate::forms;
 use crate::glue::i;
 use crate::ops::{byte_at, units};
 use crate::world::{form_of, is_disabled, is_selected, options, Ask, Kinds, List};
 use breener_dom::{a, Atom, Attr, Kind, NodeId, Ns};
-use breener_url::Url;
 use bu_js::{Res, Value};
 
 // Of every element.
@@ -344,9 +344,9 @@ pub fn element_internals_set_form_value(cx: &mut Cx, n: NodeId, v: Value, _: Val
 
 // Links (HTML, section 4.6.3).
 
-fn link(cx: &Cx, me: NodeId) -> Option<Url> {
+fn link(cx: &Cx, me: NodeId) -> Option<Record> {
     let href = cx.doc().el(me)?.attr(a::HREF)?.to_owned();
-    cx.w.base_of(me).join(&href)
+    Record::parse(&href, Record::parse(&cx.w.base_of(me).to_string(), None).as_ref())
 }
 pub fn html_hyperlink_element_utils_href(cx: &mut Cx, me: NodeId) -> Res {
     cx.mark_url(me, a::HREF)
@@ -361,49 +361,34 @@ pub fn set_hyperlink_element_utils_href(cx: &mut Cx, me: NodeId, v: String) {
     cx.put_attr(me, a::HREF, &v);
 }
 pub fn hyperlink_element_utils_origin(cx: &mut Cx, me: NodeId) -> String {
-    link(cx, me).map_or(String::new(), |u| crate::policy::Origin::of(&u).to_string())
+    link(cx, me).map_or(String::new(), |u| u.origin())
 }
 pub fn hyperlink_element_utils_protocol(cx: &mut Cx, me: NodeId) -> String {
     link(cx, me).map_or(":".into(), |u| format!("{}:", u.scheme))
 }
-pub fn hyperlink_element_utils_username(_: &mut Cx, _: NodeId) -> &'static str {
-    ""
+pub fn hyperlink_element_utils_username(cx: &mut Cx, me: NodeId) -> String {
+    link(cx, me).map_or(String::new(), |u| u.username)
 }
-pub fn hyperlink_element_utils_password(_: &mut Cx, _: NodeId) -> &'static str {
-    ""
+pub fn hyperlink_element_utils_password(cx: &mut Cx, me: NodeId) -> String {
+    link(cx, me).map_or(String::new(), |u| u.password)
 }
 pub fn hyperlink_element_utils_host(cx: &mut Cx, me: NodeId) -> String {
-    link(cx, me).map_or(String::new(), |u| u.authority())
+    link(cx, me).map_or(String::new(), |u| u.host_text())
 }
 pub fn hyperlink_element_utils_hostname(cx: &mut Cx, me: NodeId) -> String {
-    link(cx, me).map_or(String::new(), |u| u.host)
+    link(cx, me).and_then(|u| u.host).unwrap_or_default()
 }
 pub fn hyperlink_element_utils_port(cx: &mut Cx, me: NodeId) -> String {
     link(cx, me).and_then(|u| u.port).map_or(String::new(), |p| p.to_string())
 }
 pub fn hyperlink_element_utils_pathname(cx: &mut Cx, me: NodeId) -> String {
-    link(cx, me).map_or(String::new(), |u| u.path)
+    link(cx, me).map_or(String::new(), |u| u.path_text())
 }
 pub fn hyperlink_element_utils_search(cx: &mut Cx, me: NodeId) -> String {
     link(cx, me).and_then(|u| u.query).filter(|q| !q.is_empty()).map_or(String::new(), |q| format!("?{q}"))
 }
 pub fn hyperlink_element_utils_hash(cx: &mut Cx, me: NodeId) -> String {
     link(cx, me).and_then(|u| u.fragment).filter(|q| !q.is_empty()).map_or(String::new(), |q| format!("#{q}"))
-}
-fn change_link(cx: &mut Cx, me: NodeId, f: impl FnOnce(&mut Url)) {
-    if let Some(mut u) = link(cx, me) {
-        f(&mut u);
-        cx.put_attr(me, a::HREF, &u.to_string());
-    }
-}
-pub fn set_hyperlink_element_utils_search(cx: &mut Cx, me: NodeId, v: String) {
-    change_link(cx, me, |u| u.query = Some(v.trim_start_matches('?').to_owned()).filter(|q| !q.is_empty()));
-}
-pub fn set_hyperlink_element_utils_hash(cx: &mut Cx, me: NodeId, v: String) {
-    change_link(cx, me, |u| u.fragment = Some(v.trim_start_matches('#').to_owned()).filter(|q| !q.is_empty()));
-}
-pub fn set_hyperlink_element_utils_pathname(cx: &mut Cx, me: NodeId, v: String) {
-    change_link(cx, me, |u| u.path = if v.starts_with('/') { v } else { format!("/{v}") });
 }
 pub fn html_anchor_element_text(cx: &mut Cx, me: NodeId) -> String {
     cx.doc().text(me)
