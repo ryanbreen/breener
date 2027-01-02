@@ -56,7 +56,8 @@ that carries many answers never waits for one of them. When a page goes away, ea
 and change in the same moment as it does (`arrive` in `browser.rs`). Where a followed link leads is said as a notice until then. An address that somebody typed stays
 in the line, because the page before is covered at once. A page that cannot be started leaves a card with its own address, never the page before
 under a new name. When an address is too long for the line, the end of its host is what stays: first the registered domain, by the [Public
-Suffix List](origin.md), then the names before it.
+Suffix List](origin.md), then the names before it. A page's process asks for the page itself once. The window refuses each further
+question of that kind, as its answer could lead elsewhere and would give the old process the address and the rights of another site.
 
 **Who may ask for what is one function** (`may` in `reach.rs`), for links, redirects, sheets, pictures, and fonts alike. Somebody at the keyboard goes anywhere. A
 page from the network never leads to a file. It also reaches nothing that is nearer to this computer than its own server: one from the
@@ -144,7 +145,7 @@ names a page asked for in vain, and the thirty pages of [tests.md](tests.md) sai
 standard. Scripts stop the parser unless they are `async`, `defer`, or modules. Requests go on meanwhile. Observers of sizes and of what is
 seen are asked after a layout, before the frame. A page in a tab that is not shown runs its timers once a second and draws nothing.
 
-**Limits.** A task has 10 seconds, the objects of a page 1 GiB, and the tree a million nodes. Then the script ends with an error that it cannot catch, and the page
+**Limits.** A task has 10 seconds, the objects of a page 1 GiB, and the tree a million nodes, whether they come from scripts or from the page's own text. Then the script ends with an error that it cannot catch, and the page
 goes on without it. The window never waits for any of this, so a loop without an end leaves the page to be scrolled, and its tab to be closed.
 
 **Workers** are engines of their own in the page's process, at most twelve. They take turns with the page on its thread for now, so one that computes for

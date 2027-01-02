@@ -1096,7 +1096,9 @@ impl Window {
                 Said::Copy(text) => self.act(Action::Copy(text), ui),
                 Said::Choose(at, options) => {
                     let (page, zoom) = (self.page(), self.b.tab().map_or(1.0, |t| t.zoom));
-                    let place = Rect::new(page.x + (at[0] * zoom) as i32, page.y + (at[1] * zoom) as i32, (at[2] * zoom) as i32, (at[3] * zoom) as i32);
+                    // The page can say any place.
+                    let inside = |n: f32, most: i32| ((n * zoom) as i32).clamp(0, most.max(0));
+                    let place = Rect::new(page.x + inside(at[0], page.w), page.y + inside(at[1], page.h), inside(at[2], page.w), inside(at[3], page.h));
                     let mut items = Vec::new();
                     let mut actions = Vec::new();
                     for (n, (text, (is, can))) in options.into_iter().enumerate().take(2000) {

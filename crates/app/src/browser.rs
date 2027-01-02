@@ -13,6 +13,7 @@ use breener_page::scene::{FromPage, How, Item, Move, Rect, Scene, ToPage, View, 
 use breener_url::policy::Origin;
 use breener_url::Url;
 use breener_wire::Bytes;
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::io::PipeReader;
@@ -86,6 +87,8 @@ struct Load {
     page: Option<Process<ToPage>>,
     url: Option<Url>,
     who: Who,
+    /// The page itself was asked for, which happens once: the answer says what the tab names, and where the page is from.
+    begun: Cell<bool>,
     /// Where the page came from, which decides what it may ask for.
     space: Space,
     /// The requests of this page that are not answered yet: the network's number, and the page's.
@@ -110,6 +113,7 @@ impl Load {
             page: None,
             url: None,
             who: Who::Person,
+            begun: Cell::new(false),
             space: Space::Public,
             asked: HashMap::new(),
             came: 0,
@@ -1060,14 +1064,15 @@ impl Browser {
             return refuse("This page asks for too much\nBreener does not go on with it.");
         }
         let (Some(url), Some(top)) = (Url::parse(text), load.url.clone()) else { return refuse("This is not an address\nBreener cannot read it.") };
-        // The first request is for the page itself, which the window chose.
-        if id == 0 && url.bare() != top.bare() {
+        // The first request is for the page itself, which the window chose. Another answer to it would be another page.
+        if id == 0 && (load.begun.get() || url.bare() != top.bare()) {
             return refuse("The page asked for another one\nThat is for you to do.");
         }
         let who = if id == 0 { load.who.clone() } else { load.who() };
         if let Err(why) = may(&who, &url.scheme, None) {
             return refuse(why);
         }
+        load.begun.set(load.begun.get() || id == 0);
         let number = load.number;
         if url.scheme == "file" {
             if matches!(what, Want::Data) {

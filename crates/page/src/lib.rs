@@ -175,11 +175,15 @@ pub struct Page {
     overran: u32,
     /// How many fonts the window has from this page, and their bytes.
     sent_fonts: (usize, usize),
+    /// The images that wait for the picture of an address that a script gave them.
+    images: HashMap<Rc<str>, Vec<(NodeId, breener_script::Handle)>>,
     /// The addresses in the scene that the window has, and what they were made with.
     sent: Option<(Vec<std::sync::Arc<str>>, Url)>,
 }
 
 const MAIN: u32 = 0;
+/// How many nodes the text of a page can make. What comes after them is left out.
+const NODES: usize = 1_000_000;
 /// How long a page waits for its sheets before it shows itself without them.
 const PATIENCE: Duration = Duration::from_secs(4);
 /// The time of one picture.
@@ -230,6 +234,7 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>, options: Option
         timed: Instant::now(),
         overran: 0,
         sent_fonts: (0, 0),
+        images: HashMap::new(),
         sent: None,
     };
     // While nobody has a page for this process yet, the engine is made for it.
@@ -551,8 +556,10 @@ impl Page {
             }
             Body::Reading(p, d) => {
                 let text = d.decode(bytes, false);
-                p.add(&text);
-                self.pump();
+                if self.w.doc.borrow().count() < NODES {
+                    p.add(&text);
+                    self.pump();
+                }
             }
             Body::Done => {}
         }
@@ -795,45 +802,45 @@ impl Page {
         });
     }
     fn tell_picture(&mut self, key: &str) {
-        // Those to which a script gave it hear of it in `see_images`.
-        let others: HashSet<NodeId> = self.w.images.borrow().iter().map(|i| i.0).collect();
         let good = self.sight.look.borrow().pictures.is_here(key);
         let window = { let look = self.sight.look.borrow(); (look.view.w, look.view.scale) };
-        self.tell(good, |w, doc, n| {
-            let e = doc.el(n)?;
-            (e.is(a::IMG) && !others.contains(&n) && w.base.borrow().join(&breener_layout::choose(doc, n, window)?)?.to_string() == key).then_some(())
-        });
+        // Those to which a script gave it come first. One can have got another address since.
+        let own = self.images.remove(key).unwrap_or_default();
+        let others: HashSet<NodeId> = own.iter().map(|i| i.0).collect();
+        let what = if good { "load" } else { "error" };
+        let mut left = others.clone();
+        let own = { let doc = self.w.doc.borrow(); own.into_iter().map(|(n, h)| (n, h, Some(what).filter(|_| left.remove(&n) && address_of(&self.w, &doc, n, window).is_some_and(|u| *u == *key)))).collect() };
+        self.tell_images(own);
+        self.tell(good, |w, doc, n| (doc.is(n, a::IMG) && !others.contains(&n) && *address_of(w, doc, n, window)? == *key).then_some(()));
     }
-    /// Images with an address from a script: ask for what they want, wherever they are, and tell those whose picture is there.
+    /// Images to which a script gave an address: ask for what they want, wherever they are, and tell those whose picture is there already.
     fn see_images(&mut self) {
         if self.w.images.borrow().is_empty() || self.running().is_none() {
             return;
         }
-        let all = self.w.images.take();
-        let (mut wait, mut told) = (vec![], vec![]);
+        let mut told = vec![];
         {
             let mut look = self.sight.look.borrow_mut();
-            let window = (look.view.w, look.view.scale);
             let doc = self.w.doc.borrow();
-            for (n, h) in all {
-                let url = breener_layout::choose(&doc, n, window).and_then(|u| self.w.base.borrow().join(&u)).map(|u| Rc::<str>::from(u.to_string()));
+            for (n, h) in self.w.images.take() {
                 let lazy = doc.is_connected(n) && doc.el(n).is_some_and(|e| e.attr(breener_dom::Atom::new("loading")).is_some_and(|l| l.eq_ignore_ascii_case("lazy")));
-                match url {
-                    None => told.push((n, h, None)),
+                match address_of(&self.w, &doc, n, (look.view.w, look.view.scale)) {
                     Some(u) if look.pictures.is_here(&u) => told.push((n, h, Some("load"))),
                     Some(u) if look.pictures.has_failed(&u) => told.push((n, h, Some("error"))),
-                    // Its box asks for it when somebody comes near.
-                    Some(_) if lazy => told.push((n, h, None)),
-                    Some(u) => {
+                    Some(u) if !lazy => {
                         look.pictures.want(&u);
-                        wait.push((n, h));
+                        self.images.entry(u).or_default().push((n, h));
                     }
+                    // The box of one that can wait asks for it when somebody comes near.
+                    _ => told.push((n, h, None)),
                 }
             }
         }
-        *self.w.images.borrow_mut() = wait;
+        self.tell_images(told);
+    }
+    fn tell_images(&mut self, all: Vec<(NodeId, breener_script::Handle, Option<&'static str>)>) {
         let Some(e) = self.running() else { return };
-        for (n, h, what) in told {
+        for (n, h, what) in all {
             e.task(|cx| {
                 if let Some(what) = what {
                     cx.fire_plain(breener_script::events::Target::Node(n), what);
@@ -1163,4 +1170,9 @@ fn find(tree: &breener_layout::Tree, f: &breener_layout::Frag, nodes: &HashSet<N
         return Some(y);
     }
     f.children.iter().find_map(|c| find(tree, c, nodes, y))
+}
+
+/// The address of the picture that an image wants now.
+fn address_of(w: &World, doc: &Document, n: NodeId, window: (f32, f32)) -> Option<Rc<str>> {
+    Some(w.base.borrow().join(&breener_layout::choose(doc, n, window)?)?.to_string().into())
 }

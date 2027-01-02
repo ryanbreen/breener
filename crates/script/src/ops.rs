@@ -298,8 +298,8 @@ impl Cx<'_> {
                 }
             }
             a::SRC | a::SRCSET if new.is_some() && self.doc().is(n, a::IMG) => {
-                let all = self.w.images.borrow().iter().any(|i| i.0 == n);
-                if !all {
+                let known = self.w.images.borrow().last().is_some_and(|i| i.0 == n);
+                if !known {
                     let v = self.wrap(n);
                     let h = self.vm.keep(v);
                     self.w.images.borrow_mut().push((n, h));

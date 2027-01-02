@@ -223,7 +223,7 @@ pub struct World {
     pub reopened: Cell<bool>,
     /// Somebody waits for something to come into sight, or for its size.
     pub looks: Cell<bool>,
-    /// Images to which a script gave an address. Each is kept until its picture is there, whether it stands in the page or not.
+    /// Images to which a script just gave an address, whether they stand in the page or not. Each is kept until its picture is there.
     pub images: RefCell<Vec<(NodeId, bu_js::Handle)>>,
     /// How often a name was asked for that stands in an ID or a name somewhere: for the variables that elements are.
     names: RefCell<(u64, HashSet<Box<str>>)>,
