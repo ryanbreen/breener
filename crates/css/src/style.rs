@@ -524,6 +524,8 @@ properties! {
     ColumnCount "column-count" no [column_count]
     ColumnWidth "column-width" no [column_width]
     ColumnSpan "column-span" no [column_span]
+    ScrollbarWidth "scrollbar-width" no [bar_width]
+    ScrollbarColor "scrollbar-color" yes [bar_color]
     ColumnRuleWidth "column-rule-width" no [rule_width]
     ColumnRuleStyle "column-rule-style" no [rule_style]
     ColumnRuleColor "column-rule-color" no [rule_color]
@@ -746,6 +748,9 @@ pub struct Style {
     pub field_lines: Option<f32>,
     /// How wide and how high its bars for scrolling are, if the page says so. They take their room from what is in it.
     pub bars: [f32; 2],
+    /// Whether the standard's own properties say something of its bars. Then `::-webkit-scrollbar` has no say.
+    pub bar_width: bool,
+    pub bar_color: bool,
     pub line_clamp: Option<u32>,
     /// The custom properties, which all are inherited.
     pub custom: Rc<Custom>,
@@ -932,6 +937,8 @@ impl Style {
             field: None,
             field_lines: None,
             bars: [0.0; 2],
+            bar_width: false,
+            bar_color: false,
             line_clamp: None,
             custom: Rc::default(),
         })

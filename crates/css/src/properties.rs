@@ -999,6 +999,14 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
         }
         P::ColumnCount => s.column_count = if w == Some("auto") { None } else { Some(whole(t, c).filter(|n| *n > 0)? as u32) },
         P::ColumnWidth => s.column_width = if w == Some("auto") { None } else { Some(pixels(t, c).filter(|n| *n >= 0.0)?) },
+        P::ScrollbarWidth => s.bar_width = match w? { "auto" => false, "thin" | "none" => true, _ => return None },
+        P::ScrollbarColor => s.bar_color = if w == Some("auto") {
+            false
+        } else {
+            let [thumb, track] = words(t)[..] else { return None };
+            color(thumb, c).and(color(track, c))?;
+            true
+        },
         P::ColumnSpan => s.column_span = match w? { "all" => true, "none" => false, _ => return None },
         P::ColumnRuleWidth => s.rule_width = border_width(t, c)?,
         P::ColumnRuleStyle => s.rule_style = read!(BorderStyle),
