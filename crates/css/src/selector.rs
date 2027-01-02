@@ -597,8 +597,9 @@ impl<'a> Matcher<'a> {
             Part::Class(own) => e.attr(a::CLASS).is_some_and(|v| v.split(breener_dom::is_space).any(|c| self.same_name(c, own))),
             Part::Attr { lower, name, op, value, fold } => {
                 let name = if html { *lower } else { *name };
-                let fold = fold.unwrap_or_else(|| html && FOLDED.contains(&name.as_str()));
-                e.attrs.iter().filter(|at| at.name == name && at.ns != AttrNs::Xmlns).any(|at| holds(&at.value, *op, value, fold))
+                // Hardly an element has the attribute, and the list is long.
+                let fold = || fold.unwrap_or_else(|| html && FOLDED.contains(&name.as_str()));
+                e.attrs.iter().filter(|at| at.name == name && at.ns != AttrNs::Xmlns).any(|at| holds(&at.value, *op, value, fold()))
             }
             Part::Is(all, _) => self.any(all, id),
             Part::Not(all) => !self.any(all, id),
@@ -706,7 +707,7 @@ impl<'a> Matcher<'a> {
     fn seen(&self, n: NodeId, depth: u32) -> bool {
         match self.doc.kind(n) {
             Kind::Text(t) => !t.trim_ascii().is_empty(),
-            Kind::Element(e) => match &*e.name.to_string() {
+            Kind::Element(e) => match e.name.as_str() {
                 "base" | "link" | "meta" | "nextid" | "script" | "style" | "template" | "title" if e.ns == Ns::Html => false,
                 "a" | "center" | "div" | "font" | "footer" | "header" | "nav" | "section" | "span" if e.ns == Ns::Html && depth < 8 => {
                     self.doc.children(n).any(|n| self.seen(n, depth + 1))
@@ -716,7 +717,7 @@ impl<'a> Matcher<'a> {
             _ => false,
         }
     }
-        fn disabled(&self, id: NodeId, e: &Element) -> bool {
+    fn disabled(&self, id: NodeId, e: &Element) -> bool {
         e.attr(a::DISABLED).is_some()
             || e.name == a::OPTION && self.up(id).is_some_and(|p| self.doc.is(p, a::OPTGROUP) && self.doc.el(p).is_some_and(|p| p.attr(a::DISABLED).is_some()))
             || e.name != a::OPTION && self.doc.ancestors(id).any(|n| self.doc.is(n, a::FIELDSET) && self.doc.el(n).is_some_and(|e| e.attr(a::DISABLED).is_some()))

@@ -12,7 +12,6 @@ use breener_dom::{a, Atom, Document, Element, NodeId, Ns, Quirks};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 /// A sheet with the sheets that it imports. None is one that did not come.
@@ -38,8 +37,9 @@ enum Origin {
     Hint,
     Page,
 }
-/// The layer of all that is in none, which wins.
+/// The layer of all that is in none, which wins, and the one of what an element itself says.
 const NO_LAYER: u32 = u32::MAX;
+const INLINE: u32 = NO_LAYER - 1;
 
 struct Entry {
     selectors: Rc<[Selector]>,
@@ -49,8 +49,6 @@ struct Entry {
     origin: Origin,
     layer: u32,
     order: u32,
-    /// What has to be somewhere above an element for the selector to match.
-    above: Filter,
     important: bool,
     /// What it asks of the boxes around: its sheet, and the place there.
     around: Option<(Rc<Sheet>, usize)>,
@@ -61,24 +59,33 @@ impl Entry {
     }
 }
 
-/// Names that are somewhere above an element, as bits. A bit can be there by chance, and is never missing.
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
-struct Filter([u64; 4]);
+/// The bits of a name of a kind. The same ones can be those of another name, by chance.
+fn bits(kind: char, name: &str) -> [u16; 3] {
+    // FNV, whose lowest bits say the least.
+    let h = name.bytes().fold(0xcbf2_9ce4_8422_2325 ^ kind as u64, |h, b| (h ^ u64::from(b.to_ascii_lowercase())).wrapping_mul(0x100_0000_01b3));
+    [20, 34, 48].map(|n| (h >> n) as u16 & 1023)
+}
+/// The names of an element, or of those above one, as bits. What is not there has hardly ever all of its bits: a page's
+/// root alone may have thirty classes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Filter([u64; 16]);
+impl Default for Filter {
+    fn default() -> Self {
+        let mut all = [0; 16];
+        all[0] = 1;
+        Self(all)
+    }
+}
 impl Filter {
     fn add(&mut self, kind: char, name: &str) {
-        let mut h = DefaultHasher::new();
-        kind.hash(&mut h);
-        for b in name.bytes() {
-            b.to_ascii_lowercase().hash(&mut h);
-        }
-        let h = h.finish();
-        for n in [h as u8, (h >> 8) as u8] {
+        for n in bits(kind, name) {
             self.0[usize::from(n >> 6)] |= 1 << (n & 63);
         }
     }
-    fn has(&self, other: &Self) -> bool {
-        self.0.iter().zip(other.0).all(|(own, other)| own & other == other)
+    fn has(&self, need: &Need) -> bool {
+        need.0.iter().all(|n| self.0[usize::from(n >> 6)] >> (n & 63) & 1 == 1)
     }
+    /// The same with the names of an element.
     fn element(mut self, e: &Element) -> Self {
         self.add('t', e.name.as_str());
         if let Some(id) = e.attr(a::ID) {
@@ -89,21 +96,42 @@ impl Filter {
         }
         self
     }
-    fn needed(s: &Selector) -> Self {
-        let (mut out, mut above) = (Self::default(), false);
-        for (n, (parts, _)) in s.parts.iter().enumerate() {
-            if n > 0 {
-                above = matches!(s.parts[n - 1].1, Comb::Below | Comb::Child);
-            }
-            if above {
-                for part in parts {
-                    match part {
-                        Part::Tag(lower, _) => out.add('t', lower.as_str()),
-                        Part::Id(id) => out.add('#', id),
-                        Part::Class(c) => out.add('.', c),
-                        _ => {}
-                    }
-                }
+    /// The names of an element and those of its attributes.
+    fn whole(e: &Element) -> Self {
+        let mut own = Self::default().element(e);
+        e.attrs.iter().for_each(|at| own.add('[', at.name.as_str()));
+        own
+    }
+}
+/// The bits of the names that a selector asks for, or of the first ones of many. The first bit is always there.
+#[derive(Clone, Copy, Default)]
+struct Need([u16; 12]);
+impl Need {
+    fn part(&mut self, n: &mut usize, part: &Part) {
+        let own = match part {
+            Part::Tag(lower, _) => bits('t', lower.as_str()),
+            Part::Id(id) => bits('#', id),
+            Part::Class(c) => bits('.', c),
+            Part::Attr { lower, .. } => bits('[', lower.as_str()),
+            _ => return,
+        };
+        if let Some(place) = self.0.get_mut(*n..*n + 3) {
+            place.copy_from_slice(&own);
+            *n += 3;
+        }
+    }
+    /// What an element has to have itself for a selector.
+    fn own(s: &Selector) -> Self {
+        let (mut out, mut n) = (Self::default(), 0);
+        s.parts[0].0.iter().for_each(|p| out.part(&mut n, p));
+        out
+    }
+    /// What has to be somewhere above it.
+    fn above(s: &Selector) -> Self {
+        let (mut out, mut n) = (Self::default(), 0);
+        for (k, (parts, _)) in s.parts.iter().enumerate().skip(1) {
+            if matches!(s.parts[k - 1].1, Comb::Below | Comb::Child) {
+                parts.iter().filter(|p| !matches!(p, Part::Attr { .. })).for_each(|p| out.part(&mut n, p));
             }
         }
         out
@@ -155,11 +183,17 @@ struct Buckets {
 /// The sheets of a page for one window, ready to be asked.
 pub struct Cascade {
     entries: Vec<Entry>,
+    /// What an element and those above it have to have for each entry, side by side: most entries end here.
+    sieve: Vec<[Need; 2]>,
     buckets: Buckets,
     pub fonts: Vec<FontFace>,
     pub forms: Vec<NamedForms>,
     env: Env,
+    /// The custom properties that came of those above and of these declarations. Some sheets give fifty to every element.
+    customs: RefCell<Customs>,
 }
+/// By the place of the ones above, which are kept with the answer, and by the places of the declarations.
+type Customs = HashMap<(*const Custom, Vec<*const Decl>), (Rc<Custom>, Rc<Custom>)>;
 
 thread_local!(static BROWSER: [Rc<Sheet>; 3] = {
     let none = |u: &str| u.to_owned();
@@ -250,7 +284,7 @@ impl Cascade {
             flat.add(&tree.sheet, &tree.imports, Origin::Page, &[], &env, 0);
         }
         let ranks = flat.ranks();
-        let mut own = Self { entries: Vec::new(), buckets: Buckets::default(), fonts: flat.fonts, forms: flat.forms, env };
+        let mut own = Self { entries: Vec::new(), sieve: Vec::new(), buckets: Buckets::default(), fonts: flat.fonts, forms: flat.forms, env, customs: RefCell::default() };
         for (order, (sheet, n, origin, layer)) in flat.rules.iter().enumerate() {
             let rule = &sheet.rules[*n];
             let important = rule.block.iter().any(|d| d.important);
@@ -259,6 +293,7 @@ impl Cascade {
                     continue;
                 }
                 let at = own.entries.len() as u32;
+                own.sieve.push([Need::own(selector), Need::above(selector)]);
                 own.entries.push(Entry {
                     selectors: rule.selectors.clone(),
                     n,
@@ -266,7 +301,6 @@ impl Cascade {
                     origin: *origin,
                     layer: layer.map_or(NO_LAYER, |l| ranks[l]),
                     order: order as u32,
-                    above: Filter::needed(selector),
                     important,
                     around: rule.around.map(|n| (sheet.clone(), n)),
                 });
@@ -276,19 +310,25 @@ impl Cascade {
         own
     }
 
-    fn candidates(&self, e: &Element, out: &mut Vec<u32>) {
+    /// The entries that may match an element with these names above it.
+    fn candidates(&self, e: &Element, above: &Filter, out: &mut Vec<u32>) {
         out.clear();
-        out.extend(&self.buckets.rest);
+        let own = Filter::whole(e);
+        let mut add = |all: &[u32]| out.extend(all.iter().filter(|n| {
+            let [a, b] = &self.sieve[**n as usize];
+            own.has(a) && above.has(b)
+        }));
+        add(&self.buckets.rest);
         let lower = |s: &str| -> String { s.to_ascii_lowercase() };
         if let Some(l) = self.buckets.tags.get(&e.name) {
-            out.extend(l);
+            add(l);
         }
         if let Some(l) = e.attr(a::ID).and_then(|id| self.buckets.ids.get(&lower(id))) {
-            out.extend(l);
+            add(l);
         }
         for c in e.classes() {
             if let Some(l) = self.buckets.classes.get(&*if c.bytes().any(|b| b.is_ascii_uppercase()) { Cow::Owned(lower(c)) } else { Cow::Borrowed(c) }) {
-                out.extend(l);
+                add(l);
             }
         }
         out.sort_unstable();
@@ -348,7 +388,7 @@ impl Cascade {
             };
             let script = e.any_attr(a::LANG).map(Script::of).filter(|s| *s != above.script);
             let above = script.map_or(above.clone(), |script| Rc::new(Style { script, ..(*above).clone() }));
-            self.candidates(e, &mut found);
+            self.candidates(e, &filter, &mut found);
             matched.clear();
             let size = |name: Option<&str>, kind: Container| stack.iter().rev().find_map(|l| {
                 let s = &l.computed.style;
@@ -373,7 +413,7 @@ impl Cascade {
             };
             for &n in &found {
                 let entry = &self.entries[n as usize];
-                if filter.has(&entry.above) && matcher.matches(entry.selector(), id) && holds(&entry.around) {
+                if matcher.matches(entry.selector(), id) && holds(&entry.around) {
                     matched.push(n);
                 }
             }
@@ -474,7 +514,6 @@ impl Cascade {
         // All declarations from the strongest on, each with its origin and its layer.
         let mut all: Vec<(&Decl, Origin, u32)> = Vec::new();
         let entries = || matched.iter().rev().map(|&n| &self.entries[n as usize]);
-        let inline_layer = NO_LAYER - 1;
         let mut loud: Vec<&Entry> = entries().filter(|e| e.important).collect();
         loud.sort_by_key(|e| (e.origin, e.layer));
 
@@ -482,13 +521,13 @@ impl Cascade {
             all.extend(e.block.iter().rev().filter(|d| d.important).map(|d| (d, e.origin, e.layer)));
         }
         if let Some(block) = inline {
-            all.extend(block.iter().rev().filter(|d| d.important).map(|d| (d, Origin::Page, inline_layer)));
+            all.extend(block.iter().rev().filter(|d| d.important).map(|d| (d, Origin::Page, INLINE)));
         }
         for e in loud.iter().filter(|e| e.origin != Origin::Browser) {
             all.extend(e.block.iter().rev().filter(|d| d.important).map(|d| (d, e.origin, e.layer)));
         }
         if let Some(block) = inline {
-            all.extend(block.iter().rev().filter(|d| !d.important).map(|d| (d, Origin::Page, inline_layer)));
+            all.extend(block.iter().rev().filter(|d| !d.important).map(|d| (d, Origin::Page, INLINE)));
         }
         let mut hinted = Some(hinted);
         for e in entries() {
@@ -671,6 +710,24 @@ impl Cascade {
 
     /// The custom properties of an element: its own with every `var()` in them done, and those from above.
     fn custom(&self, parent: &Style, all: &[(&Decl, Origin, u32)]) -> Rc<Custom> {
+        let own = || all.iter().filter(|d| matches!(d.0.what, What::Custom(_)));
+        // What an element itself says, by its style or by old attributes, does not stay where it is, as the rules do.
+        if own().next().is_none() || own().any(|d| d.2 == INLINE || d.1 == Origin::Hint) {
+            return Self::solve(parent, all);
+        }
+        let key = (Rc::as_ptr(&parent.custom), own().map(|d| std::ptr::from_ref(d.0)).collect::<Vec<_>>());
+        if let Some((_, known)) = self.customs.borrow().get(&key) {
+            return known.clone();
+        }
+        let out = Self::solve(parent, all);
+        let mut customs = self.customs.borrow_mut();
+        if customs.len() >= 4096 {
+            customs.clear();
+        }
+        customs.insert(key, (parent.custom.clone(), out.clone()));
+        out
+    }
+    fn solve(parent: &Style, all: &[(&Decl, Origin, u32)]) -> Rc<Custom> {
         let mut own: BTreeMap<Rc<str>, Option<Rc<[Token]>>> = BTreeMap::new();
         let mut skipped: Vec<(&Rc<str>, Origin, u32, bool)> = Vec::new();
         for (d, origin, layer) in all {
@@ -695,24 +752,21 @@ impl Cascade {
         if own.is_empty() {
             return parent.custom.clone();
         }
-        let mut out: Custom = (*parent.custom).clone();
-        for name in own.keys() {
-            out.remove(name);
-        }
         // Each name is done when those that it speaks of are. One that comes back to itself has no value.
         struct Solver<'a> {
             own: &'a BTreeMap<Rc<str>, Option<Rc<[Token]>>>,
-            out: RefCell<Custom>,
+            up: &'a Custom,
+            out: RefCell<BTreeMap<Rc<str>, Option<Rc<[Token]>>>>,
             open: RefCell<Vec<Rc<str>>>,
             looped: RefCell<Vec<Rc<str>>>,
             bad: RefCell<Vec<Rc<str>>>,
         }
         impl Solver<'_> {
             fn get(&self, name: &str) -> Option<Rc<[Token]>> {
-                if let Some(t) = self.out.borrow().get(name) {
+                if let Some(Some(t)) = self.out.borrow().get(name) {
                     return Some(t.clone());
                 }
-                let (name, value) = self.own.get_key_value(name)?;
+                let Some((name, value)) = self.own.get_key_value(name) else { return self.up.get(name).cloned() };
                 let at = self.open.borrow().iter().position(|n| n == name);
                 if let Some(at) = at {
                     let open = self.open.borrow();
@@ -729,18 +783,25 @@ impl Cascade {
                 let done = done.filter(|_| !self.looped.borrow().contains(name));
                 match &done {
                     Some(t) => {
-                        self.out.borrow_mut().insert(name.clone(), t.clone());
+                        self.out.borrow_mut().insert(name.clone(), Some(t.clone()));
                     }
                     None => self.bad.borrow_mut().push(name.clone()),
                 }
                 done
             }
         }
-        let solver = Solver { own: &own, out: RefCell::new(out), open: RefCell::default(), looped: RefCell::default(), bad: RefCell::default() };
+        // Without a value of its own, a name has none, whatever it is above.
+        let out = own.keys().map(|n| (n.clone(), None)).collect();
+        let solver = Solver { own: &own, up: &parent.custom, out: RefCell::new(out), open: RefCell::default(), looped: RefCell::default(), bad: RefCell::default() };
         for name in own.keys() {
             solver.get(name);
         }
-        Rc::new(solver.out.into_inner())
+        let out = solver.out.into_inner();
+        // Some sheets give every element the same ones again.
+        if out.iter().all(|(name, v)| v.as_ref() == parent.custom.get(name)) {
+            return parent.custom.clone();
+        }
+        Rc::new(Custom::new(out, &parent.custom))
     }
 }
 
