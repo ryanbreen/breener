@@ -4,15 +4,13 @@ use crate::browsers::{self, Browser, Programs, NAMES, SAFARI};
 use crate::group::group;
 use crate::pixels::{differ, Picture};
 use crate::places::{self, Cause, Element, Off};
+use crate::screen::Screen;
 use crate::serve::Page;
 use crate::wire::base64;
 use crate::{note, Failed};
 use libjson::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-
-/// The pairs that are looked at: Breener with Safari, Breener with Chrome, and those two with each other.
-pub const PAIRS: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
 
 /// A cause as it is told to somebody.
 #[derive(Clone, Debug)]
@@ -30,7 +28,7 @@ pub struct Told {
 #[derive(Clone, Debug)]
 pub struct Looked {
     pub page: Page,
-    /// Of each pair: how many things there are and are off, and the share of points that differ.
+    /// Of each pair (Breener with Safari, Breener with Chrome, and those two with each other): how many things there are and are off, and the share of points that differ.
     pub off: [Off; 3],
     pub differs: [f64; 3],
     /// How high the page is in each.
@@ -105,23 +103,31 @@ pub struct Looks<'a> {
     pub views: u32,
     open: [Option<Box<dyn Browser + Send>>; 3],
     pub versions: [String; 3],
+    /// A page with all colors, and what became of them in both others.
+    colors: String,
+    screens: [Option<Screen>; 3],
 }
 impl<'a> Looks<'a> {
-    pub fn new(programs: &'a Programs, views: u32) -> Self {
-        Self { programs, views, open: [None, None, None], versions: Default::default() }
+    pub fn new(programs: &'a Programs, views: u32, colors: String) -> Self {
+        Self { programs, views, open: [None, None, None], versions: Default::default(), colors, screens: [None, None, None] }
     }
     pub fn quit(&mut self) {
         self.open.iter_mut().filter_map(Option::take).for_each(|mut b| b.quit());
     }
     /// One page in all three, and the work that is left for its pictures, which needs no browser.
     fn page(&mut self, page: &Page) -> Result<(Looked, [Picture; 3]), Failed> {
-        let (programs, views) = (self.programs, self.views);
+        let (programs, views, colors) = (self.programs, self.views, &self.colors);
         let seen: Vec<Result<Seen, String>> = std::thread::scope(|s| {
-            let all: Vec<_> = self.open.iter_mut().enumerate().map(|(which, b)| {
+            let all: Vec<_> = self.open.iter_mut().zip(&mut self.screens).enumerate().map(|(which, (b, screen))| {
                 s.spawn(move || {
                     let mut once = || -> Result<Seen, Failed> {
                         if b.is_none() {
-                            *b = Some(browsers::start(which, programs)?);
+                            let b = b.insert(browsers::start(which, programs)?);
+                            if which > 0 && screen.is_none() {
+                                b.open(colors, false)?;
+                                b.rest()?;
+                                *screen = Screen::read(&Picture::read(&b.picture()?)?, programs.size.0);
+                            }
                         }
                         see(b.as_mut().ok_or("no browser")?.as_mut(), page, programs.size, views)
                     };
@@ -211,16 +217,21 @@ impl<'a> Looks<'a> {
                     let first: std::thread::ScopedJoinHandle<'_, Looked> = work.remove(0);
                     ready.extend(first.join());
                 }
-                let scratch = &scratch;
+                let (scratch, screens) = (&scratch, self.screens.clone());
                 work.push(s.spawn(move || {
                     let mut marked = Vec::new();
-                    for (n, (a, b)) in PAIRS.iter().enumerate() {
-                        let (share, picture) = differ(&pictures[*a], &pictures[*b]);
+                    // Breener's picture as each of the others has it from the screen.
+                    let [own, safari, chrome] = pictures;
+                    let as_in = |which: usize| screens[which].as_ref().map_or_else(|| own.clone(), |s| s.show(&own));
+                    let own = [as_in(1), as_in(2)];
+                    let sides = [(&own[0], &safari), (&own[1], &chrome), (&safari, &chrome)];
+                    for (n, (a, b)) in sides.into_iter().enumerate() {
+                        let (share, picture) = differ(a, b);
                         looked.differs[n] = share;
                         marked.push(picture);
                     }
                     let near = if looked.near == SAFARI { 0 } else { 1 };
-                    for (k, p) in [&pictures[0], &pictures[1], &pictures[2], &marked[near]].into_iter().enumerate() {
+                    for (k, p) in [&own[near], &safari, &chrome, &marked[near]].into_iter().enumerate() {
                         looked.pictures.push(shown(p, scratch, &format!("{n}-{k}")).unwrap_or_default());
                     }
                     looked

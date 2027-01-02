@@ -170,6 +170,9 @@ impl Server {
         }
         Ok(server)
     }
+    pub fn colors_page(&self) -> String {
+        format!("http://127.0.0.1:{}/colors", self.nowhere)
+    }
     pub fn start_page(&self) -> String {
         format!("http://127.0.0.1:{}/start", self.nowhere)
     }
@@ -226,6 +229,9 @@ impl Server {
                 if let Some(time) = path.strip_prefix("/mark/") {
                     self.marks.lock().unwrap_or_else(PoisonError::into_inner).extend(time.parse::<f64>().ok());
                     return ("HTTP/1.1 204 No Content\r\n".into(), Vec::new());
+                }
+                if path == "/colors" {
+                    return ("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n".into(), crate::screen::page().into());
                 }
                 if path == "/start" {
                     return ("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n".into(), START.into());

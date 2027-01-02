@@ -11,6 +11,7 @@ mod pixels;
 mod places;
 mod procs;
 mod report;
+mod screen;
 mod serve;
 mod wire;
 
@@ -110,7 +111,7 @@ fn run() -> Result<(), Failed> {
     let timed: Vec<Page> = timed.split(',').filter_map(|n| server.pages.iter().find(|p| p.name == n)).cloned().collect();
     let load = procs::load();
 
-    let mut l = looks::Looks::new(&p, views);
+    let mut l = looks::Looks::new(&p, views, server.colors_page());
     let looked = if has("looks") { l.all(&chosen) } else { Vec::new() };
     l.quit();
     let mut versions = l.versions.clone();
