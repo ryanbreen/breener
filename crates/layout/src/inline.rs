@@ -435,7 +435,8 @@ impl Layout<'_> {
         let shaped = self.shape(block, run);
         let (mut min, mut max) = (0.0f32, 0.0f32);
         // What cannot be cut, the line so far, and the blanks at the end of both.
-        let (mut word, mut line, mut blank) = (0.0f32, 0.0f32, 0.0f32);
+        let indent = self.style(block).text_indent.of(None).unwrap_or(0.0);
+        let (mut word, mut line, mut blank) = (indent.max(0.0), 0.0f32, 0.0f32);
         // The part of those that is never left out.
         let mut stays = 0.0f32;
         for b in &shaped.bits {
@@ -496,7 +497,6 @@ impl Layout<'_> {
             }
         }
         line += stays;
-        let indent = self.style(block).text_indent.of(None).unwrap_or(0.0);
         min = min.max(word);
         // A little more, so that what was added up in another order still fits.
         (min, max.max(line + indent).max(min) + if max.max(line) > 0.0 { 0.02 } else { 0.0 })
@@ -559,6 +559,8 @@ impl Layout<'_> {
             let (end, forced, band) = loop {
                 let (mut l, mut r) = floats.band(at.0, at.0 + w, at.1 + y, guess);
                 let mut room = r - l - less;
+                // A float is a little wider than its text, and takes that from what stands beside it.
+                let slack = |room: f32| if room < w - less - 0.005 { 0.04 } else { 0.01 };
                 let (mut x, mut blank) = (indent, 0.0f32);
                 let mut cut: Option<usize> = None;
                 let mut any = false;
@@ -571,10 +573,10 @@ impl Layout<'_> {
                         if b.ends == Break::Must {
                             break (b.at as usize, true);
                         }
-                        if x - blank > room + 0.01 {
+                        if x - blank > room + slack(room) {
                             break (b.at as usize, false);
                         }
-                        if x - blank + hyphen <= room + 0.01 || cut.is_none() {
+                        if x - blank + hyphen <= room + slack(room) || cut.is_none() {
                             cut = Some(b.at as usize);
                         }
                     }
@@ -626,7 +628,7 @@ impl Layout<'_> {
                                 let f = self.alone(b.id, &Space::shrink(w, h), &mut own);
                                 let s = self.style(b.id);
                                 let wide = f.w + s.margin[1].or_zero(w) + s.margin[3].or_zero(w);
-                                if waiting.is_empty() && (!any || x - blank + wide <= room + 0.01) {
+                                if waiting.is_empty() && (!any || x - blank + wide <= room + slack(room)) {
                                     all.frags.push(self.float(f, own, w, y, floats, at, out));
                                     (l, r) = floats.band(at.0, at.0 + w, at.1 + y, guess);
                                     room = r - l - less;
@@ -644,8 +646,8 @@ impl Layout<'_> {
                     }
                     // What ends right behind it can take some of the room back.
                     let back = |b: &Bit| if b.what == What::Close(true) { let (m, p) = self.side(b.id, false, w); Some(m + p) } else { None };
-                    let over = counts && adds > 0.0 && x + adds > room + 0.01;
-                    if over && x + adds + bits[k + 1..].iter().map_while(back).sum::<f32>().min(0.0) > room + 0.01 {
+                    let over = counts && adds > 0.0 && x + adds > room + slack(room);
+                    if over && x + adds + bits[k + 1..].iter().map_while(back).sum::<f32>().min(0.0) > room + slack(room) {
                         if let Some(at) = cut {
                             break (at, false);
                         }
@@ -659,7 +661,7 @@ impl Layout<'_> {
                         if splits {
                             let mut wide = x;
                             let mut n = b.from;
-                            while n < b.to && wide + shaped.adv[n as usize] <= room + 0.01 {
+                            while n < b.to && wide + shaped.adv[n as usize] <= room + slack(room) {
                                 wide += shaped.adv[n as usize];
                                 n += 1;
                             }

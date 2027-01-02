@@ -319,12 +319,43 @@ impl<'a> Builder<'a> {
         out
     }
 
+    /// A block is no part of the inline boxes around it, and still goes with them: it is as faint, is drawn when they are,
+    /// and has their lines under its text.
+    fn look_through(&mut self, open: &[BoxId], id: BoxId) {
+        let mut own = Style::clone(self.style(id));
+        let mut changed = false;
+        for &o in open.iter().rev() {
+            let over = self.style(o).clone();
+            if over.opacity < 1.0 {
+                own.opacity *= over.opacity;
+                changed = true;
+            }
+            if over.position == Position::Relative && matches!(own.position, Position::Static | Position::Relative) && own.z_index.is_none() {
+                if own.position == Position::Static {
+                    own.inset = Style::default().inset;
+                }
+                (own.position, own.z_index) = (Position::Relative, over.z_index);
+                changed = true;
+            }
+            if over.decoration.contains(&true) && !own.decoration.contains(&true) {
+                own.decoration = over.decoration;
+                own.decoration_color = breener_css::Color::Is(over.decoration_color.with(over.color));
+                (own.decoration_style, own.decoration_width, own.underline_offset) = (over.decoration_style, over.decoration_width.clone(), over.underline_offset.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.boxes[id as usize].style = Rc::new(own);
+        }
+    }
+
     /// Put a block where the box is now. Inline boxes that are open end before it, and go on behind it.
     fn block(&mut self, f: &mut Filling, id: BoxId) {
         let open = f.open.clone();
         for &o in open.iter().rev() {
             f.run.items.push(Item::Close(o, false));
         }
+        self.look_through(&open, id);
         self.cut(f);
         f.children.push(Child::Block(id));
         for &o in &open {
@@ -796,11 +827,12 @@ impl<'a> Builder<'a> {
             let mut value = *value;
             if &**name == "list-item" && e.is(a::OL) {
                 let start = e.attr(a::START).and_then(|v| v.trim().parse::<i32>().ok());
+                // What a sheet of the page says counts, where the list itself says nothing.
                 value = match (start, e.attr(a::REVERSED)) {
                     (Some(s), None) => s.saturating_sub(1),
                     (Some(s), Some(_)) => s.saturating_add(1),
                     (None, Some(_)) => self.src.doc.children(n).filter(|&c| self.src.doc.is(c, a::LI)).count() as i32 + 1,
-                    (None, None) => 0,
+                    (None, None) => value,
                 };
             }
             self.counters.reset(name, value, depth);
