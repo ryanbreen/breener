@@ -10,7 +10,7 @@ pub const PICTURE: usize = 96 << 20;
 const FONTS: usize = 64;
 const FONT_BYTES: usize = 48 << 20;
 /// How much memory the list of a page can take in the window. What is more is left out at its end.
-const LIST: usize = 96 << 20;
+pub(crate) const LIST: usize = 96 << 20;
 
 pub use breener_text::catalog::paths;
 mod after;

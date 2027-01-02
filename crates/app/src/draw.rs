@@ -120,7 +120,9 @@ impl Face {
         }
         missing.sort_unstable();
         missing.dedup();
-        for some in missing.chunks(if self.strange { 4 } else { 64 }) {
+        // Few at once if they are large, as the clock is read between them.
+        let few = (if self.strange { 4.0 } else { 64.0 } * (32.0 / size).powi(2).min(1.0)).ceil() as usize;
+        for some in missing.chunks(few.max(1)) {
             let before = self.font.cache_stats();
             if before.entries + some.len() > GLYPHS || before.bytes > GLYPH_BYTES || budget.glyphs == 0 {
                 return false;

@@ -21,19 +21,19 @@ impl Chance {
     pub fn new(seed: u64) -> Self {
         Self((seed.wrapping_add(1)).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
     }
-    fn next(&mut self) -> u64 {
+    pub fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         ((self.next() >> 33) % n.max(1) as u64) as usize
     }
-    fn one<'a>(&mut self, all: &[&'a str]) -> &'a str {
+    pub fn one<'a>(&mut self, all: &[&'a str]) -> &'a str {
         all[self.below(all.len())]
     }
-    fn is(&mut self, percent: usize) -> bool {
+    pub fn is(&mut self, percent: usize) -> bool {
         self.below(100) < percent
     }
 }
@@ -44,7 +44,7 @@ const TAGS: &[&str] = &[
     "math", "mi", "mo", "mn", "mrow", "mfrac", "msqrt", "mroot", "msub", "msubsup", "munderover", "mtable", "mtr", "mtd", "mover", "mpadded", "mspace", "ruby", "rt", "iframe", "video", "canvas", "object", "noscript", "title", "wbr", "bdo", "bdi",
     "marquee", "frameset", "body", "html", "head", "x-own", "blockquote", "article", "section", "address", "picture", "source", "label", "small", "big", "code", "progress", "meter",
 ];
-const WORDS: &[&str] = &[
+pub const WORDS: &[&str] = &[
     "a", "word", "some words in a row", " ", "\n", "\t", "  two  ", "supercalifragilisticexpialidocious", "\u{645}\u{631}\u{62d}\u{628}\u{627}", "\u{5e9}\u{5c1}\u{5dc}\u{5d5}\u{5dd} (abc) 12", "\u{6771}\u{4eac}\u{3078}\u{884c}\u{304d}\u{307e}\u{3057}\u{3087}\u{3046}\u{3002}",
     "e\u{301}\u{302}\u{303}", "\u{ad}soft\u{ad}hyphen", "\u{200b}", "\u{200d}", "\u{202e}turned", "\u{2067}x\u{2069}", "&amp;", "&nbsp;", "&#0;", "&#x110000;", "&notanentity", "&lt;", "1,234.5", "-", "--", "(", ")", "\u{201c}quote\u{201d}", "\u{1f600}", "\u{3000}", "\u{feff}", "\u{0}", "\u{1}", "<", ">", "</", "<!", "<?", "]]>",
 ];

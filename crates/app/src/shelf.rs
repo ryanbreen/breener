@@ -1,7 +1,7 @@
 //! The pictures and the shapes of a page, and which of them are on the graphics device. What takes long to make is made
 //! by a thread of the page's own, which the window waits for only a moment and can leave behind.
 
-use crate::account::{Account, Hold};
+use crate::account::{Account, Gate, Hold};
 use breener_page::scene::Color;
 use breener_picture::paint::{Canvas, Ink, Path, Rule};
 use breener_picture::{Image, Rgba};
@@ -10,7 +10,7 @@ use libimg::Decoded;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 /// How many things of a page may be on the graphics device at once, and how many bytes of them. Breenix gives a program
@@ -396,16 +396,21 @@ impl Shelf {
     }
 }
 
+/// How many shapes are made at once for all pages. The largest takes some 200 MB while it is made, and the thread of a
+/// page that is closed goes on for a moment.
+static MAKING: LazyLock<Gate> = LazyLock::new(|| Gate::new(2));
+
 fn worker(wake: Option<Wake>) -> Worker {
     let ((jobs, get), (give, done)) = (channel::<(u64, Tile)>(), channel());
     let (gone, late) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (own_gone, own_late) = (gone.clone(), late.clone());
     std::thread::spawn(move || {
         for (id, tile) in get {
+            let _turn = MAKING.enter(1);
             if own_gone.load(Ordering::Relaxed) {
                 return;
             }
-            let image = tile.make(&own_gone).and_then(|i| pack(i.w, i.h, i.pixels.into_flattened()));
+            let image = tile.make(&own_gone).filter(|_| !own_gone.load(Ordering::Relaxed)).and_then(|i| pack(i.w, i.h, i.pixels.into_flattened()));
             if give.send((id, image)).is_err() {
                 return;
             }

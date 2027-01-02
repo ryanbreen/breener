@@ -13,6 +13,7 @@ workspace = true
 breener-dom = { path = "../dom" }
 breener-html = { path = "../html" }
 breener = { path = "../app" }
+breener-net = { path = "../net" }
 breener-page = { path = "../page" }
 breener-picture = { path = "../picture" }
 breener-css = { path = "../css" }
