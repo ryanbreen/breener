@@ -28,12 +28,12 @@ passes when its picture is the same as that of its reference, pixel by pixel, or
 
 | Part | Pass | Fail | Not run |
 | --- | --- | --- | --- |
-| CSS 2 (`css/CSS2`) | 5,482 | 406 | 425 |
+| CSS 2 (`css/CSS2`) | 5,493 | 395 | 425 |
 | Cascade (`css/css-cascade`) | 26 | 8 | 18 |
-| Flexible boxes (`css/css-flexbox`) | 786 | 172 | 76 |
-| Grid (`css/css-grid`) | 783 | 949 | 160 |
-| Tables (`css/css-tables`) | 113 | 40 | 48 |
-| Text (`css/css-text`) | 1,089 | 381 | 116 |
+| Flexible boxes (`css/css-flexbox`) | 788 | 170 | 76 |
+| Grid (`css/css-grid`) | 787 | 945 | 160 |
+| Tables (`css/css-tables`) | 115 | 38 | 48 |
+| Text (`css/css-text`) | 1,086 | 384 | 116 |
 | Selectors (`css/selectors`) | 106 | 12 | 113 |
 
 Those that were not run need scripts, or else paper, somebody's hands, or settings of a browser. What most of the failures have in common:

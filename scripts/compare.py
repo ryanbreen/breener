@@ -94,7 +94,7 @@ class Machine:
                                f'N=$(stat -f %Su /dev/console); U=$(id -u "$N"); exec launchctl asuser "$U" sudo -u "$N" -H sh -c {shlex.quote(inner)}']).returncode
 
     def get(self, folder, to):
-        with subprocess.Popen([self.name, 'run', '--root', '--', 'tar', 'cf', '-', '-C', f'{BASE}/{folder}', '.'], stdout=subprocess.PIPE) as p:
+        with subprocess.Popen([self.name, 'run', '--root', '--', 'tar', 'cf', '-', '--exclude', './scratch', '-C', f'{BASE}/{folder}', '.'], stdout=subprocess.PIPE) as p:
             with tarfile.open(fileobj=p.stdout, mode='r|') as t:
                 t.extractall(to, filter='data')
 

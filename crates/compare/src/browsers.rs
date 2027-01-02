@@ -453,10 +453,10 @@ impl Heard {
 impl Read for Heard {
     fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
         if self.left.is_empty() {
-            self.left = match self.from.recv_timeout(Duration::from_secs(60)) {
+            self.left = match self.from.recv_timeout(Duration::from_secs(120)) {
                 Ok(some) => some,
                 Err(RecvTimeoutError::Disconnected) => return Ok(0),
-                Err(RecvTimeoutError::Timeout) => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "nothing was heard for 60 seconds")),
+                Err(RecvTimeoutError::Timeout) => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "nothing was heard for two minutes")),
             };
         }
         let n = into.len().min(self.left.len());

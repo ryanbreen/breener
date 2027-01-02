@@ -147,7 +147,13 @@ fn run() -> Result<(), Failed> {
     let missing = server.missing.lock().map_err(|_| "a lock")?.clone();
     let r = report::Report { looked, figures: f, versions, load: [load, procs::load()], size: p.size, views, delay, missing, took: started.elapsed().as_secs_f64(), last: last.and_then(|l| report::last(&l)) };
     r.write(&out)?;
-    let _ = std::fs::remove_dir_all(&p.scratch);
+    // A process that is about to end can still write into it.
+    for _ in 0..10 {
+        if std::fs::remove_dir_all(&p.scratch).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
     print!("{}", r.words());
     Ok(())
 }
