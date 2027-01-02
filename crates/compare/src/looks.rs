@@ -145,6 +145,11 @@ impl<'a> Looks<'a> {
         for s in seen {
             all.push(s?);
         }
+        if let Some(folder) = &programs.raw {
+            for (s, name) in all.iter().zip(NAMES) {
+                std::fs::write(folder.join(format!("{}-{name}.txt", page.name)), &s.places)?;
+            }
+        }
         let lists: Vec<Vec<Element>> = all.iter().map(|s| places::read(&s.places)).collect();
         let (causes, off) = beside_both(&lists[0], [&lists[1], &lists[2]]);
         let between = places::off(&lists[1], &lists[2], &places::pairs(&lists[1], &lists[2]));

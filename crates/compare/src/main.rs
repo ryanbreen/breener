@@ -44,12 +44,13 @@ const HELP: &str = "breener-compare [OPTIONS] [PAGE...]
   --delay N        how many milliseconds the server waits with each answer
   --commit NAME    what Breener this is
   --last FILE      figures of an earlier run, to compare with
+  --raw            put the places as each browser gave them beside the report
   --cold           empty the system's memory of files before some starts
   --list           only say which pages there are";
 
 fn run() -> Result<(), Failed> {
     let started = Instant::now();
-    let mut p = Programs { breener: PathBuf::new(), chrome: PathBuf::from("/Applications/Google Chrome.app"), scratch: PathBuf::new(), size: (1280, 800), cold: false };
+    let mut p = Programs { breener: PathBuf::new(), chrome: PathBuf::from("/Applications/Google Chrome.app"), scratch: PathBuf::new(), size: (1280, 800), cold: false, raw: None };
     let (mut saved, mut own, mut out, mut last): (Option<PathBuf>, PathBuf, PathBuf, Option<PathBuf>) = (None, PathBuf::from("crates/compare/pages"), PathBuf::from("."), None);
     let (mut parts, mut timed) = (String::new(), String::from("wiki-long,news,plain-hn,mdn"));
     let (mut rounds, mut views, mut delay, mut commit, mut list) = (7usize, 4u32, 0u64, String::new(), false);
@@ -76,6 +77,7 @@ fn run() -> Result<(), Failed> {
             "--commit" => commit = value()?,
             "--last" => last = Some(value()?.into()),
             "--cold" => p.cold = true,
+            "--raw" => p.raw = Some(PathBuf::new()),
             "--list" => list = true,
             "--help" => return Ok(println!("{HELP}")),
             _ if a.starts_with("--") => return Err(format!("there is no {a}\n{HELP}").into()),
@@ -83,6 +85,7 @@ fn run() -> Result<(), Failed> {
         }
     }
     std::fs::create_dir_all(&out)?;
+    p.raw = p.raw.map(|_| out.clone());
     let app = p.breener.clone();
     if p.breener.extension().is_some_and(|e| e == "app") {
         p.breener = browsers::inside(&p.breener, "breener");

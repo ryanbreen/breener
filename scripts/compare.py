@@ -7,6 +7,7 @@
   scripts/compare.py --here              on this Mac. It opens windows, and wants Safari closed
 
   --saved DIR     saved pages, a folder for each (or BREENER_SAVED)
+  --own DIR       other pages of our own
   --out DIR       where the report goes (target/compare)
   --keep          put the figures in docs/compare, for the runs to come
   --built DIR     take breener-compare and Breener.app from there, and build nothing
@@ -125,7 +126,7 @@ def stamp(folder):
 
 
 def main():
-    own = {'--saved': os.environ.get('BREENER_SAVED'), '--out': None, '--built': None, '--machine': 'mac-vm', '--chrome': '/Applications/Google Chrome.app', '--last': None}
+    own = {'--saved': os.environ.get('BREENER_SAVED'), '--out': None, '--built': None, '--machine': 'mac-vm', '--chrome': '/Applications/Google Chrome.app', '--last': None, '--own': None}
     here = keep = again = False
     rest, some, words = [], False, iter(sys.argv[1:])
     for w in words:
@@ -140,7 +141,7 @@ def main():
         elif w == '--set-up':
             again = True
         elif w.startswith('-'):
-            rest += [w] if w in ('--cold', '--list') else [w, next(words, '')]
+            rest += [w] if w in ('--cold', '--list', '--raw') else [w, next(words, '')]
         else:
             some = True
             rest.append(w)
@@ -154,7 +155,7 @@ def main():
     kept = ROOT / 'docs/compare'
     last = own['--last'] or next(iter(sorted(kept.glob('*.json'), reverse=True)), None)
     saved = Path(own['--saved']).absolute() if own['--saved'] else None
-    pages = ROOT / 'crates/compare/pages'
+    pages = Path(own['--own']).absolute() if own['--own'] else ROOT / 'crates/compare/pages'
     name = commit()
 
     def options(base, chrome):

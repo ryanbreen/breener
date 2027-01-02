@@ -25,6 +25,8 @@ pub struct Programs {
     pub size: (u32, u32),
     /// Whether the files that the system keeps in memory may be thrown away before a start.
     pub cold: bool,
+    /// Where the lists of places go as each browser gave them, if somebody wants them.
+    pub raw: Option<PathBuf>,
 }
 
 /// When a page was there, in milliseconds from the moment when the browser began to go to it.
