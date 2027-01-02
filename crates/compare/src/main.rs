@@ -1,0 +1,149 @@
+//! Breener beside Safari and Chrome: the same pages in all three, how far apart they look, and how fast and how large the
+//! browsers are. docs/compare.md says how to use it. `scripts/compare.py` builds it, brings it to where it runs, and
+//! gets the report.
+#![forbid(unsafe_code)]
+
+mod browsers;
+mod figures;
+mod group;
+mod looks;
+mod pixels;
+mod places;
+mod procs;
+mod report;
+mod serve;
+mod wire;
+
+use browsers::Programs;
+use serve::{Page, Server};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::Instant;
+
+type Failed = Box<dyn std::error::Error>;
+
+/// Say what is going on now.
+fn note(text: &str) {
+    eprintln!("compare: {text}");
+}
+
+const HELP: &str = "breener-compare [OPTIONS] [PAGE...]
+
+  Pages by their names, or by a part of them. Without one: all of them, and the times as well.
+
+  --breener FILE   the program, or the application Breener.app
+  --chrome APP     Google Chrome.app
+  --saved DIR      saved pages, a folder for each
+  --own DIR        pages of our own
+  --out DIR        where the report goes
+  --parts LIST     of looks, times, tabs, and starts
+  --rounds N       how often each time is taken (7)
+  --timed LIST     the pages whose times are taken, a long one first
+  --views N        how many windows of each page are compared from its top (4)
+  --size WxH       the size of a page's window (1280x800)
+  --delay N        how many milliseconds the server waits with each answer
+  --commit NAME    what Breener this is
+  --last FILE      figures of an earlier run, to compare with
+  --cold           empty the system's memory of files before some starts
+  --list           only say which pages there are";
+
+fn run() -> Result<(), Failed> {
+    let started = Instant::now();
+    let mut p = Programs { breener: PathBuf::new(), chrome: PathBuf::from("/Applications/Google Chrome.app"), scratch: PathBuf::new(), size: (1280, 800), cold: false };
+    let (mut saved, mut own, mut out, mut last): (Option<PathBuf>, PathBuf, PathBuf, Option<PathBuf>) = (None, PathBuf::from("crates/compare/pages"), PathBuf::from("."), None);
+    let (mut parts, mut timed) = (String::new(), String::from("wiki-long,news,plain-hn,mdn"));
+    let (mut rounds, mut views, mut delay, mut commit, mut list) = (7usize, 4u32, 0u64, String::new(), false);
+    let mut names = Vec::new();
+    let mut all = std::env::args().skip(1);
+    while let Some(a) = all.next() {
+        let mut value = || all.next().ok_or_else(|| format!("{a} needs a value"));
+        match &*a {
+            "--breener" => p.breener = value()?.into(),
+            "--chrome" => p.chrome = value()?.into(),
+            "--saved" => saved = Some(value()?.into()),
+            "--own" => own = value()?.into(),
+            "--out" => out = value()?.into(),
+            "--parts" => parts = value()?,
+            "--rounds" => rounds = value()?.parse()?,
+            "--timed" => timed = value()?,
+            "--views" => views = value()?.parse()?,
+            "--size" => {
+                let v = value()?;
+                let (w, h) = v.split_once('x').ok_or("--size WxH")?;
+                p.size = (w.parse()?, h.parse()?);
+            }
+            "--delay" => delay = value()?.parse()?,
+            "--commit" => commit = value()?,
+            "--last" => last = Some(value()?.into()),
+            "--cold" => p.cold = true,
+            "--list" => list = true,
+            "--help" => return Ok(println!("{HELP}")),
+            _ if a.starts_with("--") => return Err(format!("there is no {a}\n{HELP}").into()),
+            _ => names.push(a),
+        }
+    }
+    std::fs::create_dir_all(&out)?;
+    let app = p.breener.clone();
+    if p.breener.extension().is_some_and(|e| e == "app") {
+        p.breener = browsers::inside(&p.breener, "breener");
+    }
+    p.scratch = std::path::absolute(&out)?.join("scratch");
+    let _ = std::fs::remove_dir_all(&p.scratch);
+    std::fs::create_dir_all(&p.scratch)?;
+    let server = Server::start(saved.as_deref(), &own)?;
+    server.delay.store(delay, Relaxed);
+    let chosen: Vec<Page> = server.pages.iter().filter(|p| names.is_empty() || names.iter().any(|n| p.name == *n) || names.iter().all(|n| server.pages.iter().all(|p| p.name != *n)) && names.iter().any(|n| p.name.contains(&**n))).cloned().collect();
+    if list {
+        chosen.iter().for_each(|p| println!("{}\t{}\t{}", p.name, p.url, p.was));
+        return Ok(());
+    }
+    if chosen.is_empty() {
+        return Err("no page has such a name".into());
+    }
+    if parts.is_empty() {
+        parts = if names.is_empty() { "looks,times,tabs,starts".into() } else { "looks".into() };
+    }
+    let has = |w: &str| parts.split(',').any(|p| p == w);
+    let timed: Vec<Page> = timed.split(',').filter_map(|n| server.pages.iter().find(|p| p.name == n)).cloned().collect();
+    let load = procs::load();
+
+    let mut l = looks::Looks::new(&p, views);
+    let looked = if has("looks") { l.all(&chosen) } else { Vec::new() };
+    l.quit();
+    let mut versions = l.versions.clone();
+    let mut f = figures::Figures::default();
+    if has("times") && !timed.is_empty() {
+        figures::pages(&p, &server, &timed, rounds, &mut f)?;
+    }
+    if has("tabs") {
+        let ten: Vec<Page> = server.pages.iter().filter(|p| !p.own).cloned().collect();
+        figures::tabs(&p, &ten, rounds.min(2), &mut f)?;
+    }
+    if has("starts") && app.extension().is_some_and(|e| e == "app") {
+        figures::starts(&p, &app, &server, rounds, &mut f)?;
+        figures::sizes(&p, &app, &mut f);
+    }
+    for (which, version) in versions.iter_mut().enumerate().skip(1) {
+        if version.is_empty() {
+            if let Ok(mut b) = browsers::start(which, &p) {
+                *version = b.version();
+                b.quit();
+            }
+        }
+    }
+    versions[0] = commit;
+    let missing = server.missing.lock().map_err(|_| "a lock")?.clone();
+    let r = report::Report { looked, figures: f, versions, load: [load, procs::load()], size: p.size, views, delay, missing, took: started.elapsed().as_secs_f64(), last: last.and_then(|l| report::last(&l)) };
+    r.write(&out)?;
+    let _ = std::fs::remove_dir_all(&p.scratch);
+    print!("{}", r.words());
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("compare: {e}");
+        std::process::exit(1);
+    }
+}
+
