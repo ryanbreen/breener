@@ -773,8 +773,11 @@ impl Layout<'_> {
                     _ => {}
                 }
             }
-            if let Some((_, own)) = band.as_ref().filter(|b| b.0.base.is_none()) {
+            if let Some((frag, own)) = band.as_ref().filter(|b| b.0.base.is_none()) {
                 out.extend(own.iter().cloned());
+                if !frag.children.is_empty() {
+                    all.frags.push(frag.clone());
+                }
             } else if let Some((frag, own)) = band {
                 if most.is_none_or(|m| all.count < m) {
                     let base = frag.base.map(|b| b + y);
@@ -892,11 +895,18 @@ impl Layout<'_> {
         if !any {
             // What is placed elsewhere still needs to know where it was.
             let own: Out = bits.iter().filter(|b| b.what == What::Placed).map(|b| if self.style(b.id).in_line { Placed::new(b.id, left, 0.0, room) } else { Placed::new(b.id, 0.0, 0.0, w) }).collect();
-            if own.is_empty() {
+            // So does an empty box, which a link can lead to.
+            let boxes: Vec<Frag> = bits.iter().filter(|b| b.what == What::Open(true)).map(|b| {
+                let mut f = Frag::new(b.id, Piece::Box);
+                f.x = if s.is_rtl() { room } else { 0.0 };
+                f
+            }).collect();
+            if own.is_empty() && boxes.is_empty() {
                 return None;
             }
             let mut frag = Frag::new(block, Piece::Line);
             (frag.x, frag.w) = (left, room);
+            frag.children = boxes.into();
             return Some((frag, own));
         }
         if let (Some(l), true) = (leaves.last_mut(), lead != 0.0) {

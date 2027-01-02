@@ -160,7 +160,7 @@ fn largest(t: &Tab, (w, h): (f32, f32)) -> f32 {
 
 /// What was drawn just now, for the times of a page. LATE says that some of it comes with the next frame.
 pub fn drawn(t: &mut Tab, size: (f32, f32), late: bool) {
-    if t.drawn.whole || t.turn <= t.drawn.from {
+    if t.drawn.whole || t.turn <= t.drawn.from && !t.gone {
         return;
     }
     let now = now();

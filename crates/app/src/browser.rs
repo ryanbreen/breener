@@ -480,7 +480,8 @@ impl Browser {
             }
         }
         (tab.now, tab.title, tab.brush, tab.times) = (load, title, brush, times);
-        tab.drawn = Drawn { from: tab.turn, ..Drawn::default() };
+        // What is empty until the page comes is not the page.
+        tab.drawn = Drawn { from: tab.turn + u64::from(scene.is_none()), ..Drawn::default() };
         (tab.gone, tab.notice, tab.loading, tab.told, tab.scroll) = (false, None, true, 0.0, (0.0, 0.0));
         tab.scrollers.clear();
         (tab.scene, tab._scene) = match scene {
