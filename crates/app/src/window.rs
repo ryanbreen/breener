@@ -1,11 +1,12 @@
 //! The window: the address line, the tabs, and the page between them and the pointer.
 
-use crate::ask::{Ask, Said, What};
-use crate::browser::{self, Browser, Options, Pressed, Wish};
+use crate::ask::{Ask, Form, Said, What};
+use crate::browser::{self, Browser, Options, Pressed, Tab, Wish};
 use crate::draw::{self, Mark, Place, Tools};
 use crate::icons;
 use crate::lists::{Do, Lists, Of};
 use crate::own::State;
+use crate::seen;
 use crate::vault::{self, Vault};
 use crate::words::Words;
 use breener_page::scene::{Edit, Held, Item, Layer, Look, Move, Scene, ToPage};
@@ -123,7 +124,7 @@ struct Files {
     reader: breengel::folders::Reader,
     /// When it was opened: letters that follow each other quickly are one name.
     since: std::time::Instant,
-    tab: u64,
+    load: u64,
     what: u32,
     many: bool,
     kinds: Vec<FileKind>,
@@ -172,6 +173,8 @@ pub struct Window {
     vault: Option<Box<dyn Vault>>,
     /// A login that went out, to ask about when the next page is there.
     keep: Option<(String, String, String)>,
+    /// The page that a password is to be offered to, as soon as its field is seen.
+    offers: Option<u64>,
     never: HashSet<String>,
     /// Where files were chosen the last time.
     folder: Vec<u8>,
@@ -194,7 +197,7 @@ const LONGEST: usize = 2000;
 fn short(url: &Url, wide: i32, theme: &Theme) -> String {
     let start = if url.host.is_empty() { String::new() } else { format!("{}://", url.scheme) };
     let fits = |t: &str| text::text_width_at(format!("{start}{t}").as_bytes(), theme.text.body, theme) <= wide;
-    let (own, whole) = (url.named(&fits), url.authority());
+    let (own, whole) = (url.squeezed(&fits), url.authority());
     let all = readable(url);
     if own == whole { all } else { all.replacen(&whole, &own, 1) }
 }
@@ -288,6 +291,7 @@ impl Window {
             talk: None,
             vault: vault::of_system(),
             keep: None,
+            offers: None,
             never: HashSet::new(),
             folder: Vec::new(),
             told: false,
@@ -421,7 +425,7 @@ impl Window {
         let room = (self.size.0 / (7 * self.b.tabs.len().max(1) as i32) - 6).clamp(10, 30) as usize;
         let labels: Vec<String> = self.b.tabs.iter().map(|t| match (&t.title, t.url()) {
             (title, _) if !title.is_empty() => title.clone(),
-            (_, Some(url)) => url.named(&|t| t.len() <= room),
+            (_, Some(url)) => url.squeezed(&|t| t.len() <= room),
             _ => "New Tab".into(),
         }).collect();
         if numbers != self.numbers {
@@ -773,7 +777,7 @@ impl Window {
     /// Go where the page leads. It may not lead everywhere.
     fn open(&mut self, url: &str, behind: bool, quiet: bool, ui: &mut Ui) {
         let Some(url) = Url::parse(url) else { return };
-        if let Err(why) = self.b.follow(url, behind, quiet) {
+        if let Err(why) = self.b.follow(url, behind, quiet, true) {
             self.tell(why, ui);
         }
     }
@@ -1262,7 +1266,7 @@ impl Window {
     /// The menu with what has no button of its own.
     fn open_more(&mut self) {
         self.tooltip.hide();
-        let url = self.b.tab().and_then(|t| t.url()).map(|u| u.bare().to_string());
+        let url = self.b.tab().and_then(Tab::kept_url);
         let marked = url.as_ref().is_some_and(|u| self.b.own.marks.has(u));
         let all = [
             ("New Private Tab", Shortcut::cmd_shift(b'n'), true, Action::Private),
@@ -1286,17 +1290,17 @@ impl Window {
     /// Do what the pages asked for, if their tab is the one that is seen.
     fn grant(&mut self, ui: &mut Ui) -> bool {
         let mut any = false;
+        if let Some(failed) = self.b.cleared.take() {
+            any = true;
+            let text = if failed.is_empty() { "Cleared".to_owned() } else { format!("Not all of it could be cleared. {}", failed.join(". ")) };
+            self.say(text, ui);
+        }
         while let Some((tab, w)) = self.b.wishes.pop_front() {
             if self.b.tab().is_none_or(|t| t.number != tab) {
                 continue;
             }
             any = true;
             match w {
-                Wish::Go { url, aside, quiet } => {
-                    if let Err(why) = self.b.follow(url, aside, quiet) {
-                        self.tell(why, ui);
-                    }
-                }
                 Wish::Copy(text) => {
                     let done = libbui::clipboard::connected().is_some_and(|c| c.set(&text));
                     if !done {
@@ -1312,12 +1316,15 @@ impl Window {
                 }
                 Wish::Say(text) => self.tell(&text, ui),
                 Wish::Keep { origin, name, password } => self.keep = Some((origin, name, password)),
-                Wish::Asks => self.offer(false),
-                Wish::Again(by) if self.talk.is_none() => self.talk = Some(Talk::Ask(Ask::again(tab, by, self.whole(), Theme::active()))),
-                Wish::Pick { what, many, accept } if self.talk.is_none() => {
+                Wish::Asks => self.offers = self.b.tab().map(|t| t.load_number()),
+                Wish::Again(by) if self.talk.is_none() => {
+                    let load = self.b.tab().map_or(0, |t| t.load_number());
+                    self.talk = Some(Talk::Ask(Ask::again(load, by, self.whole(), Theme::active())));
+                }
+                Wish::Pick { load, what, many, accept } if self.talk.is_none() => {
                     let ends = browser::endings(&accept);
                     let kinds = if ends.is_empty() { Vec::new() } else { vec![FileKind::new("Files of this kind", &ends.iter().map(String::as_str).collect::<Vec<_>>())] };
-                    self.talk = Some(Talk::Files(Box::new(Files { picker: self.picker(&kinds), reader: breengel::folders::Reader::new(), since: std::time::Instant::now(), tab, what, many, kinds, chosen: Vec::new(), more: None })));
+                    self.talk = Some(Talk::Files(Box::new(Files { picker: self.picker(&kinds), reader: breengel::folders::Reader::new(), since: std::time::Instant::now(), load, what, many, kinds, chosen: Vec::new(), more: None })));
                     self.look_at_folders(ui);
                 }
                 Wish::Again(_) | Wish::Pick { .. } => {}
@@ -1353,23 +1360,48 @@ impl Window {
             if !again && !known && !self.never.contains(&origin) {
                 self.talk = Some(Talk::Ask(Ask::keep(origin, name, password, whole, theme)));
             }
+        } else if let Some(load) = self.offers {
+            // The page first scrolls to a field that the keyboard came to.
+            if self.b.tab().map(|t| t.load_number()) != Some(load) {
+                self.offers = None;
+            } else if self.form().is_ok() {
+                self.offers = None;
+                self.offer(false);
+            }
         }
+    }
+    /// The form that a password can go into: one that a person sees, and that sends to where its page is from.
+    fn form(&self) -> Result<Form, String> {
+        let t = self.b.tab().ok_or_else(String::new)?;
+        let asks = t.asks().ok_or("Click in the field for the password first")?;
+        let origin = t.origin().ok_or("This page comes from no server")?;
+        let to = Url::parse(&asks.to).ok_or("This field belongs to no form, so nothing was filled in")?;
+        if breener_net::origin(&to) != origin {
+            return Err(format!("Nothing was filled in, as this form goes to another site: {}", breener_url::shown_origin(&breener_net::origin(&to))));
+        }
+        let at = seen::field(&t.scene, self.port(), self.page_scale(), t.scroll, &t.scrollers, asks.what).filter(|_| asks.seen);
+        let at = at.ok_or("Nothing was filled in, as the field for the password cannot be seen")?;
+        Ok(Form { load: t.load_number(), origin, what: asks.what, to: asks.to.clone(), at })
     }
     /// Offer a password that is kept for the page. ASKED says that somebody wants to hear of it if there is none.
     fn offer(&mut self, asked: bool) {
         let Some((tab, origin)) = self.b.tab().and_then(|t| Some((t.number, t.origin()?))) else { return };
         let names = self.vault.as_ref().map(|v| v.names(&origin)).unwrap_or_default();
-        if !names.is_empty() && self.talk.is_none() {
-            self.talk = Some(Talk::Ask(Ask::fill(tab, origin, names, self.whole(), Theme::active())));
-        } else if asked {
-            self.toast = Some("No password is kept for this site".into());
+        if names.is_empty() {
+            self.toast = Some("No password is kept for this site".into()).filter(|_| asked).or(self.toast.take());
+        } else if self.talk.is_none() {
+            match self.form() {
+                Ok(form) => self.talk = Some(Talk::Ask(Ask::fill(tab, form, names, self.whole(), Theme::active()))),
+                Err(why) if asked => self.toast = Some(why),
+                Err(_) => {}
+            }
         }
     }
     fn show_list(&mut self, of: Of) {
         self.talk = Some(Talk::List(Lists::new(of, &self.b.own, self.whole(), Theme::active())));
     }
     fn bookmark(&mut self, ui: &mut Ui) {
-        let Some((url, title)) = self.b.tab().and_then(|t| Some((t.url()?.bare().to_string(), t.title.clone()))) else { return };
+        let Some((url, title)) = self.b.tab().and_then(|t| Some((t.kept_url()?, t.title.clone()))) else { return };
         let text = match self.b.own.mark(&url, &title) {
             Ok(true) => "Bookmarked".to_owned(),
             Ok(false) => "The bookmark is gone".to_owned(),
@@ -1435,19 +1467,19 @@ impl Window {
         };
         let Some(Talk::Ask(a)) = self.talk.take() else { return };
         match &a.what {
-            What::Again { tab, by } => {
-                if let Some(at) = self.b.tabs.iter().position(|t| t.number == *tab).filter(|_| yes) {
+            What::Again { load, by } => {
+                if let Some(at) = self.b.tabs.iter().position(|t| t.load_number() == *load).filter(|_| yes) {
                     match by {
                         Some(by) => self.b.travel(at, *by, true),
                         None => self.b.reload(at, true),
                     }
                 }
             }
-            What::Net { tab, id, login } => {
+            What::Net { tab, id, login, stays } => {
                 let with = if *login { (a.text("name"), a.text("password")) } else { Default::default() };
                 self.b.answer(*tab, *id, yes.then_some(with));
                 // A form that nobody wants to send stays as it is filled in.
-                if let Some(at) = self.b.tabs.iter().position(|t| t.number == *tab).filter(|_| !yes && !login) {
+                if let Some(at) = self.b.tabs.iter().position(|t| t.number == *tab).filter(|_| !yes && *stays) {
                     self.b.stop(at);
                 }
             }
@@ -1459,29 +1491,26 @@ impl Window {
                     self.tell(&why, ui);
                 }
             }
-            What::Fill { tab, origin, names } => {
+            What::Fill { tab, form, names } if yes => {
                 let n = a.dialog.form().map(|f| f.bytes("name").to_vec()).unwrap_or_default();
                 let name = names.iter().find(|m| m.as_bytes() == n).or(names.first());
-                // The page can be another one by now.
-                let same = self.b.tab().is_some_and(|t| t.number == *tab && t.origin().as_ref() == Some(origin));
-                if let (Some(name), Some(v), true) = (name, &self.vault, yes && same) {
-                    match v.get(origin, name) {
-                        Some(password) => self.b.touch(ToPage::Fill { name: name.clone(), password }),
-                        None => self.tell("The keychain did not give the password", ui),
-                    }
+                // The page can be another one by now, and the field somewhere else.
+                if self.b.tab().is_none_or(|t| t.number != *tab) || self.form().as_ref() != Ok(form) {
+                    return self.tell("Nothing was filled in, as the page changed in the meantime", ui);
+                }
+                match name.and_then(|name| Some((name, self.vault.as_ref()?.get(&form.origin, name)?))) {
+                    Some((name, password)) => self.b.fill(form.what, &form.to, name, password),
+                    None => self.tell("The keychain did not give the password", ui),
                 }
             }
             What::Clear if yes => {
                 let since = a.since().map_or(0, |s| breener_store::now() - s);
                 let on = |k: &str, bits: u8| if a.is_on(k) { bits } else { 0 };
                 let kinds = on("cookies", breener_net::COOKIES) | on("files", breener_net::FILES) | on("history", breener_net::SERVERS);
-                let text = match self.b.clear(kinds, a.is_on("history"), since) {
-                    Ok(()) => "Cleared".to_owned(),
-                    Err(e) => format!("Not all of it could be cleared: {e}"),
-                };
-                self.say(text, ui);
+                // It says so when it is done, also in the files.
+                self.b.clear(kinds, a.is_on("history"), since);
             }
-            What::Clear | What::More => {}
+            What::Clear | What::Fill { .. } | What::More => {}
         }
     }
     fn list_said(&mut self, what: Do, ui: &mut Ui) {
@@ -1530,7 +1559,7 @@ impl Window {
         true
     }
     fn picked(&mut self, e: PickerEvent, ui: &mut Ui) {
-        let whole = self.whole();
+        let (whole, private) = (self.whole(), self.is_private());
         let Some(Talk::Files(f)) = &mut self.talk else { return };
         if f.picker.loading() {
             ui.timer(FOLDERS, 20, 0);
@@ -1538,7 +1567,10 @@ impl Window {
         match e {
             PickerEvent::Cancel => {}
             PickerEvent::Open(path) => {
-                self.folder = f.picker.folder().to_vec();
+                // Where somebody looked from a private tab is not for other tabs to show.
+                if !private {
+                    self.folder = f.picker.folder().to_vec();
+                }
                 f.chosen.push(PathBuf::from(std::ffi::OsString::from_vec(path)));
                 if f.many && f.chosen.len() < 1000 {
                     f.more = Some(Ask::more(&f.chosen, whole, Theme::active()));
@@ -1568,7 +1600,7 @@ impl Window {
         if let Some(Talk::Files(f)) = self.talk.take() {
             if !f.chosen.is_empty() {
                 let all = f.chosen.into_iter().map(|p| { let kind = browser::type_of(&p.to_string_lossy()).to_owned(); (p, kind) }).collect();
-                self.b.give(f.tab, f.what, all);
+                self.b.give(f.load, f.what, all);
             }
         }
     }

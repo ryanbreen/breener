@@ -138,10 +138,84 @@ pub fn finish(part: &Path, path: &Path) -> io::Result<PathBuf> {
 }
 /// Say on macOS that a file came from elsewhere, so that the system looks at it before it runs. The form is that of
 /// the files which programs of the system leave: flags, the time, and who saved it.
-pub fn mark(file: &File, now: i64) {
+pub fn mark(file: &File, now: i64) -> io::Result<()> {
     if cfg!(target_os = "macos") {
-        let _ = bu_sys::xattr::set(file, b"com.apple.quarantine", format!("0081;{now:08x};Breener;").as_bytes());
+        return bu_sys::xattr::set(file, MARK, format!("0081;{now:08x};Breener;").as_bytes());
     }
+    Ok(())
+}
+const MARK: &[u8] = b"com.apple.quarantine";
+/// What is missing at a file that is there as a whole, if something is: on macOS the mark that it came from elsewhere. It
+/// is read back, as some disks take it and keep nothing.
+pub fn lacks(path: &Path, now: i64) -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let look = || {
+        let file = File::open(path)?;
+        let mut value = [0; 256];
+        match bu_sys::xattr::get(&file, MARK, &mut value) {
+            Ok(n) if value[..n].ends_with(b";Breener;") => Ok(()),
+            _ => mark(&file, now).and_then(|()| bu_sys::xattr::get(&file, MARK, &mut value).map(drop)),
+        }
+    };
+    look().err().map(|e| format!("It has no mark that it came from the internet, so macOS would not look at it before it runs: {e}."))
+}
+
+/// How much of a disk stays free, whatever is saved: a twentieth of it, and never less or more than these. The system, other
+/// programs, and Breener's own files need room to go on, and a page can send files without an end.
+#[derive(Clone, Copy)]
+pub struct Reserve {
+    pub least: u64,
+    pub most: u64,
+}
+impl Default for Reserve {
+    fn default() -> Self {
+        Self { least: 200_000_000, most: 2_000_000_000 }
+    }
+}
+/// The room that a download may still take, looked up again after every few bytes of it.
+pub struct Room {
+    dir: PathBuf,
+    reserve: Reserve,
+    left: u64,
+}
+impl Room {
+    pub fn new(path: &Path, reserve: Reserve) -> Self {
+        Self { dir: path.parent().unwrap_or(path).to_owned(), reserve, left: 0 }
+    }
+    /// How many bytes may still come, and how many stay free. None if the system does not say.
+    fn look(&self) -> Option<(u64, u64)> {
+        let s = bu_sys::statfs(&self.dir).ok()?;
+        let unit = u64::try_from(s.f_frsize).ok().filter(|u| *u > 0)?;
+        let keeps = (s.f_blocks.saturating_mul(unit) / 20).clamp(self.reserve.least, self.reserve.most);
+        Some((s.f_bavail.saturating_mul(unit).saturating_sub(keeps), keeps))
+    }
+    /// Take so many bytes of it, or say why not.
+    pub fn take(&mut self, bytes: u64) -> Result<(), String> {
+        const STEP: u64 = 4 << 20;
+        if self.left < bytes {
+            let Some((room, keeps)) = self.look() else { return Ok(()) };
+            self.fits(bytes, room, keeps)?;
+            self.left = room.min(STEP.max(bytes));
+        }
+        self.left -= bytes;
+        Ok(())
+    }
+    /// Whether all of a file would fit, before it begins.
+    pub fn all(&self, bytes: u64) -> Result<(), String> {
+        self.look().map_or(Ok(()), |(room, keeps)| self.fits(bytes, room, keeps))
+    }
+    fn fits(&self, bytes: u64, room: u64, keeps: u64) -> Result<(), String> {
+        if bytes <= room {
+            return Ok(());
+        }
+        Err(format!("Breener leaves {} of the disk free, as the system and other programs need that to go on. Remove something, and try again.", size(keeps)))
+    }
+}
+/// A number of bytes as people say it.
+fn size(n: u64) -> String {
+    if n >= 1_000_000_000 { format!("{:.1} GB", n as f64 / 1e9) } else { format!("{} MB", n / 1_000_000) }
 }
 
 #[cfg(test)]

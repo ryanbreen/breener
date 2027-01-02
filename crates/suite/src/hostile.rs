@@ -903,7 +903,7 @@ fn of_a_form(c: &mut Chance) -> FromPage {
         7 => FromPage::Copy { text: long(c) },
         8 => FromPage::Pick { what: c.below(9) as u32, many: c.is(50), accept: long(c) },
         9 => FromPage::Leave { back: c.is(50) },
-        10 => FromPage::Asks { name: c.is(50) },
+        10 => FromPage::Asks { at: c.below(9) as u32, what: c.below(9) as u32, to: long(c), seen: c.is(50) },
         11 => match c.below(3) {
             0 => FromPage::Secret {},
             1 => FromPage::Policy { text: long(c) },
@@ -911,7 +911,7 @@ fn of_a_form(c: &mut Chance) -> FromPage {
         },
         _ => {
             let pieces = (0..c.below(4)).map(|_| if c.is(50) { Piece::File { id: c.next() as u32 } } else { Piece::Bytes { bytes: Bytes(long(c).into_bytes()) } }).collect();
-            FromPage::Submit { url, post: c.is(70).then(|| (long(c), pieces)), target: c.one(&["", "_blank", "x", "_top"]).into(), quiet: c.is(50), keep: c.is(50).then(|| (long(c), long(c))) }
+            FromPage::Submit { url, post: c.is(70).then(|| (long(c), pieces)), target: c.one(&["", "_blank", "x", "_top"]).into(), quiet: c.is(50), keep: c.is(50).then(|| (long(c), long(c))), secret: c.is(50) }
         }
     }
 }

@@ -2,7 +2,7 @@
 //! and `about` needs them.
 
 mod site;
-pub use site::{is_ending, registered};
+pub use site::{is_ending, registered, shown_origin};
 
 use std::fmt;
 

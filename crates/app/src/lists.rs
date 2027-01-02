@@ -1,6 +1,6 @@
 //! The lists of Breener's own: where somebody was, their bookmarks, and what they saved.
 
-use crate::own::{Own, State};
+use crate::own::{Download, Own, State};
 use breengel::{InputState, Rect, Surface, Theme};
 use libbui::text::{self, Align};
 use libbui::widget::button::{Button, Kind};
@@ -130,7 +130,7 @@ impl Lists {
                     b.set_label(if d.is_some_and(|d| d.state == State::Going) { "Stop" } else if d.is_some_and(|d| d.can_go_on()) { "Resume" } else { "Save Again" });
                     d.is_some_and(|d| d.state != State::Done)
                 }
-                Do::Open(_) if self.of == Of::Downloads => d.is_some_and(|d| d.state == State::Done),
+                Do::Open(_) if self.of == Of::Downloads => d.is_some_and(Download::can_open),
                 _ => at.is_some(),
             };
             b.set_enabled(on);
@@ -163,12 +163,12 @@ impl Lists {
         let e = self.list.update(i);
         self.agree(own);
         match e {
-            ListEvent::Activated(n) => self.activate(n),
+            ListEvent::Activated(n) => self.activate(n, own),
             _ => Do::Nothing,
         }
     }
-    fn activate(&self, n: usize) -> Do {
-        let can = self.buttons.iter().any(|b| matches!(b.0, Do::Open(_)));
+    fn activate(&self, n: usize, own: &Own) -> Do {
+        let can = self.of != Of::Downloads || own.downloads.get(n).is_some_and(Download::can_open);
         if can { Do::Open(n) } else { Do::Nothing }
     }
     pub fn key(&mut self, k: &KeyInput<'_>, own: &Own) -> Do {
@@ -179,7 +179,7 @@ impl Lists {
                 self.field.set_focused(!writes);
                 self.list.set_focused(writes);
             }
-            Key::Enter => return self.list.selected().map_or(Do::Close, |n| self.activate(n)),
+            Key::Enter => return self.list.selected().map_or(Do::Close, |n| self.activate(n, own)),
             Key::Delete | Key::Backspace if !writes && self.of != Of::History => return self.at(Do::Remove(0)),
             Key::Up | Key::Down | Key::PageUp | Key::PageDown if writes => {
                 self.list.set_focused(true);
@@ -194,7 +194,7 @@ impl Lists {
             }
             _ => {
                 if let ListEvent::Activated(n) = self.list.key(k) {
-                    return self.activate(n);
+                    return self.activate(n, own);
                 }
             }
         }

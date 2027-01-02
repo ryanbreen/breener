@@ -166,7 +166,7 @@ impl Jar {
     /// Forget those that were made or used since then.
     pub fn clear(&mut self, since: i64) -> io::Result<()> {
         self.0.change_here(Change::Clear { since });
-        self.0.renew()
+        self.0.wipe()
     }
 
     /// What goes behind `Cookie:`, or what a script gets to read. Empty if there is none.

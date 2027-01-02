@@ -14,5 +14,6 @@ mod px;
 mod shelf;
 pub mod picture;
 pub mod script;
+mod seen;
 pub mod window;
 mod words;

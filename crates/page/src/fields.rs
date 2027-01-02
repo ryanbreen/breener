@@ -44,6 +44,8 @@ pub struct View {
     pub parts: Vec<(Unit, f32, f32)>,
     /// The sign at its end: two small arrows, a cross, or what opens a list.
     pub sign: Option<Rect>,
+    /// How much of its color it has, from 0 to 1, with all that it is in.
+    pub fade: f32,
     known: Vec<(Vec<char>, Rc<Written>)>,
     by: Option<(Rc<Style>, Option<f32>)>,
 }
@@ -192,7 +194,7 @@ impl Painter<'_> {
             _ => {}
         }
         self.press(n, all, s, true);
-        self.fields.views.insert(n, View { all, room, around: self.around.clone(), ..View::default() });
+        self.fields.views.insert(n, View { all, room, around: self.around.clone(), fade: env.fade, ..View::default() });
     }
 
     /// A small arrow in the middle of a place, which points down or up.
@@ -287,7 +289,7 @@ impl Painter<'_> {
         let own = self.fields.focus == Some(n);
         let writable = form::is_writable(self.doc, n);
         let mut view = self.fields.views.remove(&n).unwrap_or_default();
-        (view.all, view.sign) = (all, None);
+        (view.all, view.sign, view.fade) = (all, None, env.fade);
         view.around.clone_from(&self.around);
 
         // The signs take their room from the end.

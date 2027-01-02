@@ -8,6 +8,7 @@ use breener_wire::{wire, Bytes, Reader, Wire};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use bu_http::date;
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -35,7 +36,7 @@ wire! {
 }
 
 /// The fields that are kept. All others say nothing about a later use.
-const FIELDS: [&str; 12] = ["referrer-policy", "content-disposition", "content-type", "location", "cache-control", "expires", "date", "age", "last-modified", "etag", "vary", "pragma"];
+const FIELDS: [&str; 13] = ["x-content-type-options", "referrer-policy", "content-disposition", "content-type", "location", "cache-control", "expires", "date", "age", "last-modified", "etag", "vary", "pragma"];
 
 /// The name of a file for an address, as one site uses it.
 pub fn name(site: &str, url: &str) -> String {
@@ -248,19 +249,27 @@ impl Cache {
             let _ = std::fs::remove_file(dir.join(name));
         }
     }
-    /// Forget what came at this time or later.
-    pub fn clear(&self, since: i64) {
+    /// Forget what came at this time or later. The first thing that could not be removed is what this tells.
+    pub fn clear(&self, since: i64) -> io::Result<()> {
         let mut m = lock(&self.memory);
         m.all.retain(|_, k| (k.1.came as i64) < since);
         m.size = m.all.values().map(|k| k.1.body.0.len()).sum();
         drop(m);
-        let list = self.dir.as_ref().and_then(|d| std::fs::read_dir(d).ok());
-        for e in list.into_iter().flatten().flatten() {
+        let Some(dir) = &self.dir else { return Ok(()) };
+        let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+        let list = match std::fs::read_dir(dir) {
+            Err(e) if gone(&e) => return Ok(()),
+            l => l?,
+        };
+        let mut out = Ok(());
+        for e in list {
+            let e = e?;
             let came = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
             if came.is_none_or(|t| t.as_secs() as i64 >= since) {
-                let _ = std::fs::remove_file(e.path());
+                out = out.and(std::fs::remove_file(e.path()).or_else(|e| if gone(&e) { Ok(()) } else { Err(e) }));
             }
         }
+        out
     }
     pub fn keep(&self, site: &str, kept: &Kept) {
         let name = name(site, &kept.url);

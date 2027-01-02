@@ -36,6 +36,8 @@ pub struct Log<S> {
     state: S,
     /// None if nothing is kept beyond this program, or if another one has the file.
     place: Option<Place>,
+    /// Why this program cannot write the file, though there is one.
+    barred: Option<String>,
 }
 struct Place {
     path: PathBuf,
@@ -59,7 +61,8 @@ pub fn folder(path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-fn open(path: &Path, anew: bool) -> io::Result<File> {
+/// Open a file that is for its owner alone, with nothing in it if it is to be ANEW.
+pub fn open(path: &Path, anew: bool) -> io::Result<File> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let file = OpenOptions::new().read(true).write(true).create(true).truncate(anew).mode(0o600).open(path)?;
     if file.metadata()?.permissions().mode() & 0o77 != 0 {
@@ -107,6 +110,12 @@ impl Place {
         (self.file, self.size, self.base) = (Some(file), all.len() as u64, all.len() as u64);
         Ok(())
     }
+    /// Leave nothing in the file, nor in one that was never finished.
+    fn empty(&mut self) -> io::Result<()> {
+        step(&mut |cut| if cut.is_none() { open(&self.path, true)?.sync_all() } else { Ok(()) })?;
+        let _ = std::fs::remove_file(self.path.with_extension("new"));
+        Ok(())
+    }
     fn add(&mut self, data: &[u8]) -> io::Result<()> {
         let Some(file) = &mut self.file else { return Err(io::ErrorKind::NotFound.into()) };
         if let Err(e) = write(file, data) {
@@ -122,7 +131,7 @@ impl Place {
 
 impl<S: State> Default for Log<S> {
     fn default() -> Self {
-        Self { state: S::default(), place: None }
+        Self { state: S::default(), place: None, barred: None }
     }
 }
 impl<S: State> std::ops::Deref for Log<S> {
@@ -140,8 +149,7 @@ impl<S: State> Log<S> {
             if let Some(dir) = path.parent() {
                 folder(dir)?;
             }
-            let lock = open(&path.with_extension("lock"), false)?;
-            lock.try_lock().map_err(|_| io::Error::from(io::ErrorKind::WouldBlock))?;
+            let lock = lock(path)?;
             let file = open(path, false)?;
             // The start of a change that never came to its end.
             let whole = good >= NAME.len() as u64 && file.set_len(good).is_ok();
@@ -151,7 +159,10 @@ impl<S: State> Log<S> {
             }
             Ok(Place { path: path.to_owned(), file, _lock: lock, size: good, base: good / TIMES })
         };
-        new.place = place().ok();
+        match place() {
+            Ok(p) => new.place = Some(p),
+            Err(e) => new.barred = Some(barred(&e)),
+        }
         new
     }
     /// Read what is there, and say how much of it is good.
@@ -222,6 +233,30 @@ impl<S: State> Log<S> {
         self.state.whole().iter().for_each(|c| record(c, &mut all));
         p.renew(&all)
     }
+    /// The same after something was cleared. It is done only when nothing of that stands in the file any more, and
+    /// otherwise this says why. What could not be written now is written with the next change.
+    pub fn wipe(&mut self) -> io::Result<()> {
+        if let Some(why) = &self.barred {
+            return Err(io::Error::other(why.clone()));
+        }
+        let done = self.renew();
+        let Some(p) = &mut self.place else { return done };
+        done.or_else(|e| {
+            p.file = None;
+            // To leave nothing takes no room, so that works on a full disk too.
+            if self.state.whole().is_empty() { p.empty() } else { Err(e) }
+        })
+    }
+}
+/// Why a file cannot be written, as the one reads it who wanted that.
+pub fn barred(e: &io::Error) -> String {
+    if e.kind() == io::ErrorKind::WouldBlock { "another Breener is open and has them".into() } else { e.to_string() }
+}
+/// The lock beside a file, which the first program has until its end.
+pub fn lock(path: &Path) -> io::Result<File> {
+    let lock = open(&path.with_extension("lock"), false)?;
+    lock.try_lock().map_err(|_| io::Error::from(io::ErrorKind::WouldBlock))?;
+    Ok(lock)
 }
 
 #[cfg(test)]
@@ -314,6 +349,55 @@ mod tests {
             }
         }
         assert!(crashes > 60, "{crashes}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Words are cleared, and the program ends or the disk is full at each step of it. Whatever says that it is done left
+    /// nothing in any file, and whatever does not left all or nothing.
+    #[test]
+    fn what_was_cleared_is_gone_from_the_files() {
+        let dir = place("wipe");
+        let there = |path: &Path| [path.to_owned(), path.with_extension("new")].iter().any(|p| std::fs::read(p).is_ok_and(|t| t.windows(6).any(|w| w == b"secret")));
+        let (mut done, mut not) = (0, 0);
+        for (all, bytes) in [(true, 0), (true, 9), (true, 5000), (false, 0), (false, 9), (false, 5000)] {
+            for at in 0..9 {
+                let path = dir.join(format!("words-{all}-{bytes}-{at}"));
+                let mut log = Log::<Words>::open(&path);
+                log.change(("a".into(), "secret".into())).unwrap();
+                log.change(("b".into(), if all { String::new() } else { "stays".into() })).unwrap();
+                log.change_here(("a".into(), String::new()));
+                power(Some((at, bytes)));
+                let said = log.wipe();
+                let off = power(None);
+                if said.is_ok() {
+                    assert!(!there(&path), "{all} {bytes} {at}");
+                    done += 1;
+                } else {
+                    assert!(off);
+                    not += 1;
+                }
+                // The next change writes what could not be written.
+                log.change(("c".into(), "later".into())).unwrap();
+                assert!(!there(&path), "{all} {bytes} {at}");
+                drop(log);
+                let log = Log::<Words>::open(&path);
+                assert_eq!((log.0.get("a"), log.0.contains_key("b"), &*log.0["c"]), (None, !all, "later"));
+            }
+        }
+        assert!(done > 5 && not > 5, "{done} {not}");
+        // Another program has the file, so it says that, and does nothing.
+        let path = dir.join("two");
+        let mut one = Log::<Words>::open(&path);
+        one.change(("a".into(), "secret".into())).unwrap();
+        let mut two = Log::<Words>::open(&path);
+        two.change_here(("a".into(), String::new()));
+        assert!(two.wipe().unwrap_err().to_string().contains("another Breener") && there(&path));
+        one.change_here(("a".into(), String::new()));
+        one.wipe().unwrap();
+        two.change(("a".into(), "secret".into())).unwrap();
+        assert!(!there(&path));
+        // Without a file there is nothing to say.
+        Log::<Words>::default().wipe().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 

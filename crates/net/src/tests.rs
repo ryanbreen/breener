@@ -1,14 +1,14 @@
 //! Servers that want to hold the network, and what a page beside them still gets.
 
 use crate::connect::{Limits, Pool, Stop};
-use crate::{serve_with, FromNet, Mode, Part, Places, Post, Question, Resume, Space, ToNet, Way, Who, COOKIES, LONGEST};
+use crate::{serve_with, FromNet, Mode, Need, Part, Places, Post, Question, Reserve, Resume, Space, ToNet, Way, Who, COOKIES, FILES, LONGEST, SERVERS};
 use breener_wire::Bytes;
 use breener_wire::{receive, send};
 use std::io::{PipeWriter, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SHORT: Limits = Limits { connect: Duration::from_millis(800), head: Duration::from_millis(800), step: Duration::from_millis(800) };
@@ -61,9 +61,12 @@ impl Net {
         Self::at(Places::default())
     }
     fn at(places: Places) -> Self {
+        Self::with(places, Reserve::default())
+    }
+    fn with(places: Places, reserve: Reserve) -> Self {
         let (input, to) = std::io::pipe().unwrap();
         let (mut hear, output) = std::io::pipe().unwrap();
-        std::thread::spawn(move || serve_with(input, output, places, SHORT));
+        std::thread::spawn(move || serve_with(input, output, places, SHORT, reserve));
         let (tell, from) = channel();
         std::thread::spawn(move || {
             while let Ok(Some(m)) = receive::<FromNet>(&mut hear) {
@@ -75,7 +78,9 @@ impl Net {
         Self { to, from }
     }
     fn get_as(&mut self, id: u32, url: String, tab: u32, who: Who) {
-        send(&mut self.to, &ToNet::Get { id, url, site: format!("http://{tab}"), rank: 3, mode: Mode::Usual, tab, who, way: Way { page: false, ..Way::person() } }).unwrap();
+        // A part of a page that is there too.
+        let way = Way { need: Need::Picture, from: Some(url.clone()), ..Way::person() };
+        send(&mut self.to, &ToNet::Get { id, url, site: format!("http://{tab}"), rank: 3, mode: Mode::Usual, tab, who, way }).unwrap();
     }
     fn get(&mut self, id: u32, port: u16, path: &str, tab: u32) {
         self.get_as(id, format!("http://127.0.0.1:{port}/{path}"), tab, Who::Person);
@@ -380,27 +385,27 @@ fn many_answers_on_one_connection() {
     let (port, count) = server(|tcp, _| second(tcp));
     // The same thread carries HTTP/3, so that one has only a connection that was made up.
     for third in [false, true] {
-        let pool = Arc::new(Pool::new(None, SHORT));
+        let pool = Arc::new(Pool::new(None, true, SHORT));
         let url = breener_url::Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
         pool.try_second(&url, 1, third);
         let (who, stop) = (Who::Person, Stop::default());
         let start = Instant::now();
         // One that drips ends, and the one beside it is not held.
-        let drips = pool.ask(&url, &[], None, 1, &who, &stop).unwrap();
+        let drips = pool.ask(&url, &[], None, (1, 0), &who, &stop).unwrap();
         let mut out = Vec::new();
-        pool.ask(&url, &[], None, 1, &who, &stop).unwrap().copy(&mut out).unwrap();
+        pool.ask(&url, &[], None, (1, 0), &who, &stop).unwrap().copy(&mut out).unwrap();
         assert_eq!((&out[..], start.elapsed() < Duration::from_millis(500)), (&b"well"[..], true));
         // The same for stop, before the header and after it.
         let (own, stopped) = (pool.clone(), stop.clone());
         let (at, asks) = (url.clone(), std::thread::spawn);
-        let waits = asks(move || own.ask(&at, &[], None, 1, &Who::Person, &stopped).err().unwrap().0);
+        let waits = asks(move || own.ask(&at, &[], None, (1, 0), &Who::Person, &stopped).err().unwrap().0);
         assert!(drips.copy(&mut Vec::new()).is_err());
         assert!(start.elapsed() < Duration::from_secs(3));
         let now = Instant::now();
         stop.set();
         waits.join().unwrap();
         assert!(now.elapsed() < Duration::from_millis(200));
-        assert!(pool.ask(&url, &[], None, 1, &who, &stop).is_err());
+        assert!(pool.ask(&url, &[], None, (1, 0), &who, &stop).is_err());
     }
     assert_eq!(count.load(Relaxed), 1);
 }
@@ -505,9 +510,14 @@ fn what_is_sent_arrives_once() {
 #[test]
 fn cookies_go_where_they_belong() {
     let dir = folder("cookies");
-    let port = answers(|head, body| match head.split(' ').nth(1).unwrap() {
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let hears = heard.clone();
+    let port = answers(move |head, body| {
+        hears.lock().unwrap().push(head.to_owned());
+        match head.split(' ').nth(1).unwrap() {
         "/set" => ("302 Found\r\nSet-Cookie: a=1; HttpOnly; Max-Age=99\r\nSet-Cookie: s=1; SameSite=Strict\r\nLocation: /".into(), vec![]),
         _ => echo(head, body),
+        }
     });
     let places = || Places { own: Some(dir.clone()), ..Places::default() };
     let mut net = Net::at(places());
@@ -518,8 +528,11 @@ fn cookies_go_where_they_belong() {
     let led = || Way { from: Some(two.clone()), policy: "no-referrer".into(), ..Way::person() };
     assert_eq!(net.text(3, &one, led()), "GET / HTTP/1.1|Cookie: a=1#");
     assert!(!net.text(4, &one, Way { post: Some(Post { kind: "a/b".into(), parts: vec![] }), ..led() }).contains("Cookie"));
-    assert_eq!(net.text(5, &one, Way { page: false, ..led() }), "GET / HTTP/1.1#");
-    assert_eq!(net.text(6, &format!("{two}set"), Way { page: false, from: Some(one.clone()), policy: "no-referrer".into(), ..Way::person() }), "GET / HTTP/1.1#");
+    heard.lock().unwrap().clear();
+    assert_eq!(net.text(5, &one, Way { need: Need::Picture, ..led() }), "");
+    assert_eq!(net.text(6, &format!("{two}set"), Way { need: Need::Picture, from: Some(one.clone()), policy: "no-referrer".into(), ..Way::person() }), "");
+    assert_eq!(net.text(6, &two, Way::person()), "GET / HTTP/1.1#");
+    assert!(heard.lock().unwrap().len() == 4 && !heard.lock().unwrap().concat().contains("Cookie"), "{heard:?}");
     // A private tab knows nothing of it, and leaves nothing.
     assert_eq!(net.text(7, &one, Way { jar: 1, ..Way::person() }), "GET / HTTP/1.1#");
     assert_eq!(net.text(8, &format!("{one}set"), Way { jar: 1, ..Way::person() }), "GET / HTTP/1.1|Cookie: a=1; s=1#");
@@ -551,21 +564,23 @@ fn a_login_is_asked_for() {
     let mut turn = 0;
     let (all, text) = net.all(1, |_| {
         turn += 1;
-        Some(("me", if turn == 1 { "wrong" } else { "open" }))
+        Some(("me", if turn == 2 { "wrong" } else { "open" }))
     });
     assert!(text.starts_with("GET /a HTTP/1.1|Authorization: Basic"), "{text}");
     let origin = format!("http://127.0.0.1:{port}");
-    for (n, again) in [(0, false), (1, true)] {
+    // First whether the password may go out for all to read, once, and then the login.
+    assert_eq!(all[0], FromNet::Ask { id: 1, question: Question::Open { origin: origin.clone() } });
+    for (n, again) in [(1, false), (2, true)] {
         assert_eq!(all[n], FromNet::Ask { id: 1, question: Question::Login { origin: origin.clone(), realm: "The <cellar>".into(), plain: true, again } });
     }
     // It is known from now on, also to what a page has in it.
-    assert!(net.text(2, &at("b"), Way { page: false, ..Way::person() }).contains("Authorization: Basic"));
+    assert!(net.text(2, &at("b"), Way { need: Need::Picture, from: Some(at("a")), ..Way::person() }).contains("Authorization: Basic"));
     net.page(3, &at("digest"), Way { jar: 2, ..Way::person() });
     let (all, text) = net.all(3, |_| Some(("me", "x")));
     assert!(matches!(&all[0], FromNet::Ask { question: Question::Login { plain: false, .. }, .. }) && text.contains("nc=00000001"), "{text}");
     // No is an answer too, and a picture never asks.
     assert_eq!(net.text(4, &at("c"), Way { jar: 3, ..Way::person() }), "who are you?");
-    net.page(5, &at("c"), Way { jar: 3, page: false, ..Way::person() });
+    net.page(5, &at("c"), Way { jar: 3, need: Need::Picture, from: Some(at("a")), ..Way::person() });
     assert!(!net.all(5, |_| None).0.iter().any(|m| matches!(m, FromNet::Ask { .. })));
 }
 
@@ -597,5 +612,246 @@ fn a_file_is_saved_and_goes_on() {
     assert!(matches!(all.last(), Some(FromNet::End { error: None, .. })), "{all:?}");
     assert!(std::fs::read(dir.join("a b.zip")).unwrap() == data);
     assert_eq!((std::fs::read_dir(&dir).unwrap().count(), count.load(Relaxed)), (1, 2));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What a server heard, line by line.
+type Heard = Arc<Mutex<Vec<String>>>;
+/// A server that writes down what it hears before it answers.
+fn listens(go: impl Fn(&str, &str) -> (String, Vec<u8>) + Send + Sync + 'static) -> (u16, Heard) {
+    let heard = Heard::default();
+    let own = heard.clone();
+    let port = answers(move |head, body| {
+        own.lock().unwrap().push(format!("{head}{}", String::from_utf8_lossy(body)));
+        go(head.split(' ').nth(1).unwrap(), head)
+    });
+    (port, heard)
+}
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000IHDR and so on";
+
+/// A page of one site asks for things of another one, where somebody is logged in.
+#[test]
+fn another_site_hears_of_nobody_and_gives_no_text() {
+    let (port, heard) = listens(|path, head| {
+        let ok = |kind: &str, body: &[u8]| (format!("200 OK\r\nCache-Control: max-age=99\r\nContent-Type: {kind}"), body.to_vec());
+        let on = |to: &str| (format!("302 Found\r\nLocation: {to}"), vec![]);
+        let port = head.lines().find_map(|l| l.strip_prefix("Host: ")?.rsplit_once(':')).unwrap().1;
+        match path {
+            "/in" => ("200 OK\r\nSet-Cookie: who=me; SameSite=None; Secure; Max-Age=99".into(), b"<p>in".to_vec()),
+            "/letters" if !head.contains("Authorization") => ("401 Unauthorized\r\nWWW-Authenticate: Basic realm=x\r\nContent-Type: text/html".into(), b"<p>who are you?".to_vec()),
+            "/letters" => ok("text/html", b"<p>your letters"),
+            "/json" => ok("application/json", b"{\"balance\": 7}"),
+            "/png" | "/png?who=me" => ok("image/png", PNG),
+            "/css" => ok("text/css", b"p { color: red }"),
+            "/font" => ok("font/woff2", b"wOF2 and so on"),
+            "/to-letters" => on(&format!("http://localhost:{port}/letters")),
+            "/to-png" => on(&format!("http://localhost:{port}/png?who=me")),
+            // There, and back again.
+            "/back" => on(&format!("http://localhost:{port}/back2")),
+            "/back2" => on(&format!("http://127.0.0.1:{port}/letters")),
+            _ => ok("text/plain", b"plain"),
+        }
+    });
+    let mut net = Net::new();
+    let (mine, other) = (format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}"));
+    for at in [&mine, &other] {
+        net.text(1, &format!("{at}/in"), Way::person());
+        net.page(2, &format!("{at}/letters"), Way::person());
+        assert_eq!(net.all(2, |_| Some(("me", "open"))).1, "<p>your letters");
+    }
+    heard.lock().unwrap().clear();
+    let mut get = |url: String, need: Need| {
+        net.page(3, &url, Way { need, from: Some(format!("{mine}/page")), ..Way::person() });
+        let (all, text) = net.all(3, |q| panic!("{q:?}"));
+        let url = all.iter().find_map(|m| if let FromNet::Head { url, .. } = m { Some(url.clone()) } else { None });
+        assert!(matches!(all.last(), Some(FromNet::End { error, .. }) if error.is_none() == url.is_some()), "{all:?}");
+        assert!(url.is_some() || text.is_empty());
+        url.map(|u| (u, text))
+    };
+    // Twice each, as the second answer comes from what is kept.
+    for _ in 0..2 {
+        for (path, need) in [("letters", Need::Picture), ("letters", Need::Sheet), ("letters", Need::Font), ("json", Need::Font), ("json", Need::Sheet), ("json", Need::Picture), ("plain", Need::Sheet), ("png", Need::Sheet), ("css", Need::Picture), ("png", Need::Font)] {
+            assert_eq!(get(format!("{other}/{path}"), need.clone()), None, "{path} {need:?}");
+        }
+        for (path, need) in [("png", Need::Picture), ("css", Need::Sheet), ("font", Need::Font)] {
+            assert_eq!(get(format!("{other}/{path}"), need.clone()).unwrap().0, format!("{other}/{path}"));
+        }
+        // Its own server leads to the other one, whose words are still not for it, nor the address in the end.
+        assert_eq!(get(format!("{mine}/to-letters"), Need::Picture), None);
+        assert_eq!(get(format!("{mine}/to-png"), Need::Picture).unwrap().0, format!("{mine}/to-png"));
+    }
+    let all = heard.lock().unwrap().drain(..).collect::<Vec<_>>();
+    let (own, foreign): (Vec<_>, Vec<_>) = all.iter().partition(|h| h.contains("Host: 127.0.0.1"));
+    assert!(foreign.len() >= 10 && !foreign.iter().any(|h| h.contains("Cookie") || h.contains("Authorization")), "{foreign:?}");
+    assert!(own.len() >= 2 && own.iter().all(|h| h.contains("Cookie: who=me") && h.contains("Authorization: Basic")), "{own:?}");
+    // What came over another site is nobody's own any more.
+    assert_eq!(get(format!("{mine}/back"), Need::Picture), None);
+    let last = heard.lock().unwrap().last().unwrap().clone();
+    assert!(last.contains("/letters") && last.contains("Host: 127.0.0.1") && !last.contains("Cookie") && !last.contains("Authorization"), "{last}");
+    // To itself a page's own server says all.
+    assert_eq!(get(format!("{mine}/letters"), Need::Picture).unwrap().1, "<p>your letters");
+    // A form of another site brings no login with it: somebody has to give it once more.
+    net.page(4, &format!("{other}/letters"), Way { from: Some(mine.clone()), post: Some(Post { kind: "a/b".into(), parts: vec![] }), ..Way::person() });
+    let (all, text) = net.all(4, |_| None);
+    assert!(text == "<p>who are you?" && matches!(all[0], FromNet::Ask { question: Question::Open { .. }, .. }), "{all:?}");
+}
+
+/// Whether a password is seen on the way is worked out from what would really be sent.
+#[test]
+fn a_password_goes_out_openly_only_if_somebody_says_so() {
+    let (port, heard) = listens(|path, head| {
+        let kind = match path {
+            // The first answer wants a sum of the password, and then the server wants the password itself.
+            "/falls" if head.contains("Authorization") => "Basic realm=\"b\"",
+            "/falls" | "/both" => "Digest realm=\"d\", nonce=\"n\", qop=\"auth\"",
+            "/odd" => "Digest realm=\"d\", nonce=\"n\", algorithm=ROT13, Basic realm=\"b\"",
+            _ => "Basic realm=\"Digest nonce=1\"",
+        };
+        (format!("401 Unauthorized\r\nWWW-Authenticate: {kind}"), b"no".to_vec())
+    });
+    let mut net = Net::new();
+    let origin = format!("http://127.0.0.1:{port}");
+    let open = Question::Open { origin: origin.clone() };
+    for (id, (path, before)) in [("falls", vec![Question::Login { origin: origin.clone(), realm: "d".into(), plain: false, again: false }]), ("odd", vec![]), ("basic", vec![]), ("falls", vec![])].into_iter().enumerate() {
+        let (id, mut asked) = (id as u32, Vec::new());
+        net.page(id, &format!("{origin}/{path}"), Way::person());
+        let (_, text) = net.all(id, |q| {
+            asked.push(q.clone());
+            (q != open).then_some(("me", "hunter2"))
+        });
+        assert_eq!((text.as_str(), asked), ("no", [before, vec![open.clone()]].concat()), "{path}");
+    }
+    let all = heard.lock().unwrap().concat();
+    assert!(all.contains("Authorization: Digest") && !all.contains("Authorization: Basic"), "{all}");
+}
+
+/// What Breener filled in goes to the origin that somebody saw, and no further.
+#[test]
+fn a_password_that_was_filled_in_goes_nowhere_else() {
+    let (port, heard) = listens(|path, head| {
+        let port = head.lines().find_map(|l| l.strip_prefix("Host: ")?.rsplit_once(':')).unwrap().1;
+        match path {
+            "/here" => ("307 On\r\nLocation: /end".into(), vec![]),
+            "/there" => (format!("308 On\r\nLocation: http://localhost:{port}/end"), vec![]),
+            "/see" => (format!("303 On\r\nLocation: http://localhost:{port}/end"), vec![]),
+            _ => ("200 OK".into(), b"end".to_vec()),
+        }
+    });
+    let mut net = Net::new();
+    let way = || Way { post: Some(Post { kind: "a/b".into(), parts: vec![Part::Here { own: Bytes(b"pw=hunter2".to_vec()) }] }), from: Some(format!("http://127.0.0.1:{port}/")), bound: true, ..Way::person() };
+    for (id, path, text, came) in [(1, "here", "end", true), (2, "there", "", false), (3, "see", "end", true)] {
+        net.page(id, &format!("http://127.0.0.1:{port}/{path}"), way());
+        let (all, got) = net.all(id, |_| None);
+        assert!(got == text && matches!(all.last(), Some(FromNet::End { error, .. }) if error.is_none() == came), "{path}: {all:?}");
+    }
+    assert!(!heard.lock().unwrap().iter().any(|h| h.contains("Host: localhost") && h.contains("hunter2")));
+}
+
+/// Whether these words are in any file below a folder, or in the name of one.
+fn holds(dir: &std::path::Path, words: &str) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let path = e.path();
+        e.file_name().to_string_lossy().contains(words) || if path.is_dir() { holds(&path, words) } else { std::fs::read(&path).is_ok_and(|t| t.windows(words.len()).any(|w| w == words.as_bytes())) }
+    })
+}
+
+#[test]
+fn a_password_in_an_address_goes_into_no_file() {
+    let dir = folder("secret");
+    let (port, _) = listens(|path, _| match path.split('?').next().unwrap() {
+        "/login" => (format!("301 On\r\nCache-Control: max-age=99\r\nLocation: /done?{}", path.split('?').nth(1).unwrap()), vec![]),
+        "/get" => (format!("200 OK\r\nContent-Type: application/zip\r\nETag: \"x\""), b"zip".to_vec()),
+        _ => ("200 OK\r\nCache-Control: max-age=99\r\nETag: \"x\"".into(), path.as_bytes().to_vec()),
+    });
+    let places = Places { cache: Some(dir.join("cache")), own: Some(dir.join("own")), downloads: Some(dir.join("saved")), save: Some(dir.join("save")), saved: None };
+    std::fs::create_dir_all(dir.join("save")).unwrap();
+    let mut net = Net::at(places);
+    let at = |path: &str| format!("http://127.0.0.1:{port}/{path}");
+    assert_eq!(net.text(1, &at("login?pw=hunter2"), Way { secret: true, ..Way::person() }), "/done?pw=hunter2");
+    net.page(2, &at("get?pw=hunter2"), Way { secret: true, ..Way::person() });
+    let (all, _) = net.all(2, |_| None);
+    assert!(matches!(&all[0], FromNet::Save { url, mark, .. } if *url == at("get") && mark.is_empty()), "{all:?}");
+    assert!(!holds(&dir, "hunter2"));
+    // And so that this is no accident: another address is kept.
+    net.text(3, &at("done?pw=other"), Way::person());
+    assert!(holds(&dir.join("cache"), "pw=other") && holds(&dir.join("save"), "pw=other"));
+    drop(net);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// "Cleared" is said when nothing is in the files any more, and otherwise what is still there.
+#[test]
+fn what_is_cleared_is_gone_or_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("clear");
+    let (port, _) = listens(|path, _| {
+        // The answer to a question that was asked before somebody cleared everything.
+        if path == "/late" {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        ("200 OK\r\nCache-Control: max-age=99\r\nSet-Cookie: who=secret; Max-Age=99".into(), b"secret".to_vec())
+    });
+    let places = || Places { cache: Some(dir.join("cache")), own: Some(dir.join("own")), ..Places::default() };
+    let at = |path: &str| format!("http://127.0.0.1:{port}/{path}");
+    let clear = |net: &mut Net| {
+        send(&mut net.to, &ToNet::Clear { kinds: COOKIES | FILES | SERVERS, since: 0 }).unwrap();
+        loop {
+            if let FromNet::Cleared { failed } = net.from.recv_timeout(SOON).unwrap() {
+                return failed;
+            }
+        }
+    };
+    let mut one = Net::at(places());
+    one.text(1, &at("a"), Way::person());
+    assert!(holds(&dir, "secret"));
+    // Another Breener says that it cannot, and why, and it writes nothing into the folder of the first one.
+    let mut two = Net::at(places());
+    two.text(1, &at("b"), Way::person());
+    let failed = clear(&mut two);
+    assert_eq!(failed.iter().map(|f| f.split(':').next().unwrap()).collect::<Vec<_>>(), ["Cookies", "Files from the network", "The list of servers"]);
+    assert!(failed.iter().all(|f| f.ends_with("another Breener is open and has them")) && holds(&dir, "secret"));
+    one.page(2, &at("late"), Way::person());
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(clear(&mut one), Vec::<String>::new());
+    assert!(!holds(&dir, "secret"));
+    assert_eq!(one.all(2, |_| None).1, "secret");
+    two.text(3, &at("c"), Way::person());
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!holds(&dir, "secret"), "what was asked for before came back");
+    // A folder that lets nothing be removed.
+    one.text(4, &at("d"), Way::person());
+    let files = dir.join("cache/files");
+    std::fs::set_permissions(&files, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = clear(&mut one);
+    assert!(failed.len() == 1 && failed[0].starts_with("Files from the network: "), "{failed:?}");
+    std::fs::set_permissions(&files, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(clear(&mut one).is_empty() && !holds(&dir, "secret"));
+    drop((one, two));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file that would fill the disk does not begin, and one that says nothing of its length ends in time.
+#[test]
+fn a_download_leaves_room_on_the_disk() {
+    let dir = folder("room");
+    let (port, _) = server(|mut tcp, _| {
+        let length = if question(&mut tcp).unwrap().starts_with("GET /long") { "Content-Length: 900000000\r\n" } else { "" };
+        let _ = tcp.write_all(format!("HTTP/1.1 200 OK\r\n{length}Content-Type: application/zip\r\nConnection: close\r\n\r\n").as_bytes());
+        let part = vec![b'x'; 1 << 20];
+        while tcp.write_all(&part).is_ok() {}
+    });
+    let s = bu_sys::statfs(&dir).unwrap();
+    // So that about 40 MB may come.
+    let keeps = s.f_bavail * s.f_frsize as u64 - 40_000_000;
+    let mut net = Net::with(Places { downloads: Some(dir.clone()), ..Places::default() }, Reserve { least: keeps, most: keeps });
+    for (id, path) in [(1, "long"), (2, "endless")] {
+        net.page(id, &format!("http://127.0.0.1:{port}/{path}"), Way::person());
+        let (all, _) = net.all(id, |_| None);
+        let Some(FromNet::End { error: Some(e), .. }) = all.last() else { panic!("{all:?}") };
+        assert!(e.starts_with("There is not enough room on the disk\nBreener leaves ") && e.contains(" GB of the disk free, as the system"), "{e}");
+        let came = all.iter().filter_map(|m| if let FromNet::Saved { bytes, .. } = m { Some(*bytes) } else { None }).max();
+        assert!(if id == 1 { all.len() == 1 } else { came.is_none_or(|c| c < 80_000_000) }, "{came:?}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

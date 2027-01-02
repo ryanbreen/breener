@@ -8,7 +8,7 @@ use crate::account::Hold;
 use crate::child::{self, File, Heard, Inbox, News, Process};
 use crate::draw::Brush;
 use crate::own::{self, Download, Own};
-use breener_net::{may, FromNet, Mode, Part, Post, Question, Space, ToNet, Way, Who, LONGEST};
+use breener_net::{may, origin, FromNet, Mode, Need, Part, Post, Question, Space, ToNet, Way, Who, LONGEST};
 use breener_page::paths;
 use breener_page::scene::{Edit, FromPage, Held, Item, Piece, Scene, ToPage, View, Want};
 use breener_url::Url;
@@ -20,6 +20,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[cfg(test)]
+mod tests;
 
 /// What a browser is started with.
 #[derive(Clone, Default)]
@@ -45,6 +48,17 @@ pub struct Entry {
     posted: bool,
     written: Written,
 }
+impl Entry {
+    /// Its address as it goes into a file: without what somebody wrote into a form with a password.
+    fn kept_url(&self) -> String {
+        bare(&self.url, self.trip.secret)
+    }
+}
+/// An address without its fragment, and without what a form with a password has sent in it if it is SECRET.
+fn bare(url: &Url, secret: bool) -> String {
+    let url = url.bare();
+    if secret { Url { query: None, ..url }.to_string() } else { url.to_string() }
+}
 /// What somebody wrote into a page, as the page itself put it, and the origin that gets it back.
 type Written = Option<(String, Rc<Bytes>)>;
 /// How somebody comes to a page.
@@ -56,14 +70,28 @@ pub struct Trip {
     pub post: Option<Rc<Post>>,
     /// Whether somebody wrote something for it, into a form.
     pub form: bool,
+    /// Whether that form had a field for a password, so that one can be in the address.
+    pub secret: bool,
+    /// Whether Breener filled in a password there.
+    pub bound: bool,
+    /// Whether a person did something that led there, and not the page alone.
+    pub acted: bool,
+}
+/// A field for a password, or the one for the name with it, got the keyboard.
+#[derive(Clone, Debug)]
+pub struct Asks {
+    at: u32,
+    pub what: u32,
+    pub to: String,
+    pub seen: bool,
 }
 /// What a page wants from the window, or what the window has to ask about it.
 pub enum Wish {
-    Go { url: Url, aside: bool, quiet: bool },
     Copy(String),
     /// The keyboard leaves the page at its end, or at its start.
     Leave(bool),
-    Pick { what: u32, many: bool, accept: String },
+    /// LOAD is the one that gets the files, and no page that comes after it.
+    Pick { load: u64, what: u32, many: bool, accept: String },
     /// A name and a password went out of this origin's page.
     Keep { origin: String, name: String, password: String },
     /// A person went to a field for a password, for the first time on this page.
@@ -140,8 +168,14 @@ struct Load {
     copies: u32,
     /// When somebody last did something in it.
     touched: Option<Instant>,
-    /// Whether a password was offered for it.
+    /// When somebody last clicked or pressed a key, if nothing came of it yet. One file can be saved for it.
+    act: Option<Instant>,
+    /// Whether the page saved a file without such an act, which it may do once.
+    spent: bool,
+    asks: Option<Asks>,
+    /// Whether a password was offered for it, and whether one was filled in.
     offered: bool,
+    filled: bool,
     /// Whether the page asks for a password.
     secret: bool,
     written: Written,
@@ -149,7 +183,7 @@ struct Load {
 impl Load {
     fn empty() -> Self {
         Self { number: 0, page: None, url: None, who: Who::Person, begun: false, space: Space::Public, asked: HashMap::new(), came: 0, mode: Mode::Usual, wanted: None,
-            trip: Trip::default(), posted: false, good: true, noted: false, policy: String::new(), hears: Hears::default(), files: HashMap::new(), keys: VecDeque::new(), copies: 0, touched: None, offered: false, secret: false, written: None }
+            trip: Trip::default(), posted: false, good: true, noted: false, policy: String::new(), hears: Hears::default(), files: HashMap::new(), keys: VecDeque::new(), copies: 0, touched: None, act: None, spent: true, asks: None, offered: false, filled: false, secret: false, written: None }
     }
     /// For whom it asks.
     fn who(&self) -> Who {
@@ -163,6 +197,18 @@ impl Load {
     /// Whether a person did something in it just now, so that it may open a tab or a window of ours.
     fn is_touched(&self) -> bool {
         self.touched.is_some_and(|t| t.elapsed() < JUST_NOW)
+    }
+    /// Use what a person did for something that the page does.
+    fn take_act(&mut self) -> bool {
+        self.act.take().is_some_and(|t| t.elapsed() < JUST_NOW)
+    }
+    /// Its address as it goes into a file.
+    fn kept_url(&self) -> Option<String> {
+        self.url.as_ref().map(|u| bare(u, self.trip.secret))
+    }
+    /// The same as it is told to those that it leads to.
+    fn from(&self) -> Option<String> {
+        self.kept_url()
     }
 }
 /// A page that is on its way while another one is seen.
@@ -178,6 +224,8 @@ pub struct Tab {
     pub number: u64,
     /// Nothing of it is kept.
     pub private: bool,
+    /// Whose cookies, logins, and files it has: 0, or the number of this round of private tabs.
+    jar: u32,
     /// It was open the last time, and loads when somebody looks at it.
     asleep: bool,
     /// What the network has to know before it goes on.
@@ -218,6 +266,18 @@ impl Tab {
     pub fn held(&self) -> usize {
         self.now.page.as_ref().map_or(0, |p| p.account().held())
     }
+    /// The number of the load that is seen.
+    pub fn load_number(&self) -> u64 {
+        self.now.number
+    }
+    /// The address of what is on the screen as it goes into a file.
+    pub fn kept_url(&self) -> Option<String> {
+        self.history.get(self.at).map(Entry::kept_url)
+    }
+    /// The field for a password that the field with the keyboard belongs to.
+    pub fn asks(&self) -> Option<&Asks> {
+        self.now.asks.as_ref().filter(|a| a.at == self.now.hears.what)
+    }
     pub fn hears(&self) -> Hears {
         self.now.hears
     }
@@ -227,10 +287,10 @@ impl Tab {
     }
     /// The origin of the page that is seen, if it is one of a server.
     pub fn origin(&self) -> Option<String> {
-        self.now.url.as_ref().filter(|u| matches!(&*u.scheme, "http" | "https")).map(breener_net::origin)
+        self.now.url.as_ref().filter(|u| matches!(&*u.scheme, "http" | "https")).map(origin)
     }
     fn jar(&self) -> u32 {
-        u32::from(self.private)
+        self.jar
     }
     fn load(&mut self, next: bool) -> Option<&mut Load> {
         if next { self.next.as_mut().map(|n| &mut n.load) } else { Some(&mut self.now) }
@@ -281,6 +341,12 @@ pub struct Browser {
     /// Files that somebody saves, of which the server said nothing yet.
     starting: HashMap<u32, Download>,
     last_file: u32,
+    /// The number of this round of private tabs. The next one has nothing of it.
+    jar: u32,
+    /// How many answers to `clear` are still to come, and what failed so far.
+    clearing: Option<(u32, Vec<String>)>,
+    /// What is still in the files after all else was cleared.
+    pub cleared: Option<Vec<String>>,
     /// Whether the tabs look different from what is written down.
     moved: bool,
 }
@@ -310,10 +376,17 @@ impl Browser {
             wishes: VecDeque::new(),
             starting: HashMap::new(),
             last_file: 0,
+            jar: 1,
+            clearing: None,
+            cleared: None,
             moved: false,
         };
         new.prepare();
         Ok(new)
+    }
+    #[cfg(test)]
+    pub(crate) fn inbox(&self) -> &Inbox {
+        &self.inbox
     }
     /// What has a byte waiting when there is news.
     pub fn bell(&self) -> &PipeReader {
@@ -406,9 +479,12 @@ impl Browser {
     }
     /// Write down what is open, for the next start.
     pub fn keep_tabs(&mut self) {
-        if !std::mem::take(&mut self.moved) {
-            return;
+        if std::mem::take(&mut self.moved) {
+            // A disk that is full costs the tabs of the next start, and nothing now.
+            let _ = self.write_tabs(false);
         }
+    }
+    fn write_tabs(&mut self, forget: bool) -> io::Result<()> {
         use breener_store::past::{Kept, Step};
         let whole = |e: &Entry| e.url.to_string().len() <= ADDRESS;
         let shown = self.tabs.iter().take(self.shown).filter(|t| !t.private).count();
@@ -416,17 +492,16 @@ impl Browser {
             // So much of the way is enough.
             let from = t.at.saturating_sub(20);
             let scroll = |n: usize, e: &Entry| if n == t.at && !t.asleep { t.scroll.1 } else { e.scroll };
-            let steps = t.history.iter().enumerate().skip(from).take(40).filter(|(_, e)| whole(e)).map(|(n, e)| Step { url: e.url.to_string(), title: e.title.clone(), scroll: scroll(n, e) });
+            let steps = t.history.iter().enumerate().skip(from).take(40).filter(|(_, e)| whole(e)).map(|(n, e)| Step { url: if e.trip.secret { e.kept_url() } else { e.url.to_string() }, title: e.title.clone(), scroll: scroll(n, e) });
             Kept { at: (t.at - from) as u32, steps: steps.collect() }
         }).collect();
-        // A disk that is full costs the tabs of the next start, and nothing now.
-        let _ = self.own.keep_tabs(shown, tabs);
+        self.own.keep_tabs(shown, tabs, forget)
     }
     /// Open a tab again that was closed, for whoever led there.
     pub fn reopen(&mut self, e: Entry) {
         let at = self.add(false);
         self.show(at);
-        self.visit(at, e.url, e.who, Trip { post: None, form: false, ..e.trip });
+        self.visit(at, e.url, e.who, Trip { post: None, form: false, acted: true, ..e.trip });
     }
     fn add(&mut self, private: bool) -> usize {
         self.last += 1;
@@ -434,6 +509,7 @@ impl Browser {
         let tab = Tab {
             number: self.last,
             private,
+            jar: if private { self.jar } else { 0 },
             asleep: false,
             question: None,
             now: Load::empty(),
@@ -468,16 +544,39 @@ impl Browser {
         if !tab.private {
             self.closed.extend(tab.history.get(tab.at).cloned());
         } else if !self.tabs.iter().any(|t| t.private) {
-            if let Some(net) = &self.net {
-                net.say(ToNet::Forget { jar: 1 });
-            }
-            self.own.downloads.retain(|d| d.jar == 0 || d.state == own::State::Going);
+            self.end_private();
         }
         if self.shown > at || self.shown == self.tabs.len() {
             self.shown = self.shown.saturating_sub(1);
         }
         if !self.tabs.is_empty() {
             self.show(self.shown);
+        }
+    }
+    /// The last private tab is closed: nothing of any of them stays, here or in the network, but the files that somebody
+    /// saved as a whole.
+    fn end_private(&mut self) {
+        let jar = self.jar;
+        self.jar += 1;
+        self.starting.retain(|_, d| d.jar != jar);
+        self.drop_parts(jar);
+        if let Some(net) = &self.net {
+            net.say(ToNet::Forget { jar });
+        }
+    }
+    fn drop_parts(&mut self, jar: u32) {
+        let gone: Vec<Download> = self.own.downloads.extract_if(.., |d| d.jar == jar).collect();
+        for d in gone.iter().filter(|d| d.state != own::State::Done) {
+            self.drop_file(d.id, &d.part);
+        }
+    }
+    /// Stop a file, and leave nothing of it.
+    fn drop_file(&self, id: Option<u32>, part: &str) {
+        if let (Some(id), Some(net)) = (id, &self.net) {
+            net.say(ToNet::Drop { id });
+        }
+        if part.ends_with(breener_net::PART) {
+            let _ = std::fs::remove_file(part);
         }
     }
     /// Nobody waits for these answers any more.
@@ -523,9 +622,10 @@ impl Browser {
         self.visit(at, url, Who::Person, Trip::default());
     }
     /// Go where the page that is seen leads, in a tab of its own if it is BEHIND. Why not, if it may not lead there.
-    pub fn follow(&mut self, url: Url, behind: bool, quiet: bool) -> Result<(), &'static str> {
+    pub fn follow(&mut self, url: Url, behind: bool, quiet: bool, acted: bool) -> Result<(), &'static str> {
         let Some(tab) = self.tab() else { return Ok(()) };
-        let trip = Trip { policy: tab.now.policy.clone(), ..Trip::default() };
+        // An address has room for a password that Breener filled in.
+        let trip = Trip { policy: tab.now.policy.clone(), secret: tab.now.filled, acted, ..Trip::default() };
         self.lead(url, if behind { Aside::Behind } else { Aside::Here }, quiet, trip)
     }
     /// Go where the page that is seen leads, with what it sends.
@@ -536,7 +636,7 @@ impl Browser {
         if !matches!(&*url.scheme, "http" | "https" | "file" | "data" | "about") {
             return Err("This leads to another program\nBreener does not start one for a page.");
         }
-        trip.from = tab.now.url.as_ref().map(|u| u.bare().to_string());
+        trip.from = tab.now.from();
         if quiet {
             trip.policy = "no-referrer".into();
         }
@@ -548,7 +648,9 @@ impl Browser {
         Ok(())
     }
     /// Go to an address, and forget what was ahead in the history.
-    fn visit(&mut self, at: usize, url: Url, who: Who, trip: Trip) {
+    fn visit(&mut self, at: usize, url: Url, who: Who, mut trip: Trip) {
+        let secret = |t: &Tab| t.now.trip.secret && url.query.is_some() && t.now.url.as_ref().is_some_and(|u| u.query == url.query);
+        trip.secret |= [self.tabs.get(at), self.tab()].into_iter().flatten().any(secret);
         let Some(tab) = self.tabs.get_mut(at) else { return };
         // A place in the page that is there already.
         if let (Some(now), Some(name)) = (tab.url(), &url.fragment) {
@@ -604,7 +706,7 @@ impl Browser {
             let by = to as isize - tab.at as isize;
             return self.wishes.push_back((tab.number, Wish::Again(Some(by))));
         }
-        let trip = if posted { trip } else { Trip { post: None, ..trip } };
+        let trip = Trip { post: trip.post.filter(|_| posted), acted: true, ..trip };
         self.load(at, url, who, trip, Step::To(to), Mode::Back, Some(scroll));
     }
     pub fn reload(&mut self, at: usize, sure: bool) {
@@ -618,7 +720,7 @@ impl Browser {
         let Some(tab) = self.tabs.get(at) else { return };
         let Some(Entry { url, who, trip, posted, scroll, .. }) = tab.history.get(tab.at).cloned() else { return };
         let (step, scroll) = (Step::To(tab.at), if mode == Mode::Reload { tab.scroll.1 } else { scroll });
-        let trip = if posted { trip } else { Trip { post: None, ..trip } };
+        let trip = Trip { post: trip.post.filter(|_| posted), acted: true, ..trip };
         self.load(at, url, who, trip, step, mode, Some(scroll));
     }
     pub fn stop(&mut self, at: usize) {
@@ -651,7 +753,9 @@ impl Browser {
             Step::To(_) if mode == Mode::Back || tab.gone => tab.now.written.clone(),
             _ => None,
         };
-        let mut load = Load { mode, wanted: scroll.filter(|s| *s > 0.0), who, trip, written, ..Load::empty() };
+        // What came without a person has no more than what led there.
+        let spent = tab.now.spent && !(trip.acted || who == Who::Person);
+        let mut load = Load { mode, wanted: scroll.filter(|s| *s > 0.0), who, trip, written, spent, ..Load::empty() };
         let mut brush = Brush::default();
         let failed = started.is_none();
         if let Some((number, page)) = started {
@@ -774,6 +878,9 @@ impl Browser {
         if !matches!(&m, ToPage::Touch { on: breener_page::scene::Move::Move | breener_page::scene::Move::Leave, .. }) {
             t.now.touched = Some(Instant::now());
         }
+        if matches!(&m, ToPage::Touch { on: breener_page::scene::Move::Down, .. }) {
+            t.now.act = Some(Instant::now());
+        }
         // The next key is for whatever has the keyboard then, which the page says a moment later.
         if matches!(&m, ToPage::Touch { on: breener_page::scene::Move::Down, what, .. } if *what != 0) || matches!(m, ToPage::Enter { .. }) {
             t.now.hears.field = true;
@@ -786,7 +893,7 @@ impl Browser {
     /// A key for the page that is seen. It comes back as a wish if the page does nothing with it.
     pub fn press(&mut self, k: Pressed, key: String) {
         let Some(t) = self.tab_mut() else { return };
-        t.now.touched = Some(Instant::now());
+        (t.now.touched, t.now.act) = (Some(Instant::now()), Some(Instant::now()));
         // One that does not answer gets no more, and none of them is done twice.
         if t.now.keys.len() < 1000 {
             t.now.say(ToPage::Key { down: true, key, code: String::new(), held: k.held.clone(), again: false });
@@ -800,9 +907,10 @@ impl Browser {
             t.now.say(ToPage::Part { id, to });
         }
     }
-    /// Give the page these files of this computer for its field WHAT. It learns their names, and no more of their paths.
-    pub fn give(&mut self, tab: u64, what: u32, paths: Vec<(PathBuf, String)>) {
-        let Some(t) = self.tabs.iter_mut().find(|t| t.number == tab) else { return };
+    /// Give the page of this LOAD these files of this computer for its field WHAT. It learns their names, and no more of
+    /// their paths.
+    pub fn give(&mut self, load: u64, what: u32, paths: Vec<(PathBuf, String)>) {
+        let Some(t) = self.tabs.iter_mut().find(|t| t.now.number == load) else { return };
         let mut files = Vec::new();
         for (path, kind) in paths {
             let Some(size) = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file).map(|m| m.len()) else { continue };
@@ -825,10 +933,21 @@ impl Browser {
             net.say(ToNet::Answer { id, yes: is, name, password });
         }
     }
+    /// Give the page a password of its origin for its form. From then on the page sends nothing to other sites by itself.
+    pub fn fill(&mut self, what: u32, to: &str, name: &str, password: String) {
+        let Some(t) = self.tab_mut() else { return };
+        // It was no click on the page.
+        (t.now.filled, t.now.touched, t.now.act) = (true, None, None);
+        t.now.say(ToPage::Fill { what, to: to.to_owned(), name: name.to_owned(), password });
+    }
     /// A form of the page that is seen goes out. It can go nowhere that a link could not.
-    fn submit(&mut self, url: &str, post: Option<(String, Vec<Piece>)>, target: &str, quiet: bool) -> Result<(), &'static str> {
-        let Some(tab) = self.tab() else { return Ok(()) };
+    fn submit(&mut self, url: &str, post: Option<(String, Vec<Piece>)>, target: &str, quiet: bool, secret: bool) -> Result<(), &'static str> {
+        let Some(tab) = self.tab_mut() else { return Ok(()) };
         let Some(url) = Url::parse(url) else { return Err("This form leads nowhere\nIts address makes no sense.") };
+        if tab.now.filled && tab.now.url.as_ref().map(origin) != Some(origin(&url)) {
+            return Err("Nothing was sent\nBreener filled in a password on this page, and the form goes to another site.");
+        }
+        let acted = tab.now.take_act();
         let target = target.trim().to_ascii_lowercase();
         let here = matches!(&*target, "" | "_self" | "_top" | "_parent");
         if !here && !tab.now.is_touched() {
@@ -846,7 +965,7 @@ impl Browser {
             }
             None => None,
         };
-        let trip = Trip { from: None, policy: tab.now.policy.clone(), post, form: true };
+        let trip = Trip { policy: tab.now.policy.clone(), post, form: true, secret: secret || tab.now.filled, bound: tab.now.filled, acted, ..Trip::default() };
         self.lead(url, if here { Aside::Here } else { Aside::Before }, quiet, trip)
     }
 
@@ -864,8 +983,8 @@ impl Browser {
         if !matches!(&*url.scheme, "http" | "https") {
             return Err("This cannot be saved\nBreener saves what comes from a server.");
         }
-        let way = Way { save: true, from: t.now.url.as_ref().map(|u| u.bare().to_string()), policy: t.now.policy.clone(), jar: t.jar(), ..Way::person() };
-        let d = Download { id: None, url: url.bare().to_string(), who, jar: way.jar, path: String::new(), part: String::new(), size: 0, bytes: 0, mark: String::new(), state: own::State::Going, at: breener_store::now() };
+        let way = Way { save: true, from: t.now.from(), policy: t.now.policy.clone(), jar: t.jar(), ..Way::person() };
+        let d = Download { id: None, url: url.bare().to_string(), who, jar: way.jar, path: String::new(), part: String::new(), size: 0, bytes: 0, mark: String::new(), state: own::State::Going, at: breener_store::now(), lacks: None };
         self.start(d, way);
         Ok(())
     }
@@ -883,8 +1002,8 @@ impl Browser {
         d.id = Some(id);
         let (url, who) = (d.url.clone(), d.who.clone());
         if let Some(net) = self.net() {
-            // The downloads of all tabs share the workers of a tab that is none.
-            net.say(ToNet::Get { id, site: url.clone(), url, rank: 4, mode: Mode::Reload, tab: u32::MAX, who, way });
+            // The downloads of all tabs share the workers of a tab that is none, and private ones have another.
+            net.say(ToNet::Get { id, site: url.clone(), url, rank: 4, mode: Mode::Reload, tab: u32::MAX - way.jar, who, way });
             self.starting.insert(id, d);
         }
     }
@@ -903,8 +1022,8 @@ impl Browser {
         self.stop_download(n);
         if n < self.own.downloads.len() {
             let d = self.own.downloads.remove(n);
-            if d.state != own::State::Done && d.part.ends_with(breener_net::PART) {
-                let _ = std::fs::remove_file(&d.part);
+            if d.state != own::State::Done {
+                self.drop_file(d.id, &d.part);
             }
         }
     }
@@ -917,21 +1036,45 @@ impl Browser {
                     self.own.download(Download { path, part, size, mark, url: url.clone(), ..d });
                     return Some(true);
                 }
-                let (at, next) = self.asked.remove(id).and_then(|l| self.of_load(l))?;
+                let Some((at, next)) = self.asked.remove(id).and_then(|l| self.of_load(l)) else {
+                    // Its tab was closed while this was on its way.
+                    self.drop_file(Some(*id), &part);
+                    return Some(false);
+                };
                 let load = self.tabs[at].load(next)?;
                 load.asked.remove(id);
                 let who = load.who.clone();
+                if !(load.trip.acted || who == Who::Person) {
+                    let spent = std::mem::replace(&mut load.spent, true);
+                    self.tabs[at].now.spent = true;
+                    if spent {
+                        self.drop_file(Some(*id), &part);
+                        self.turn_back(at, next);
+                        self.say("This page wanted to save one more file. It may do that only when you click on something".into());
+                        return Some(true);
+                    }
+                }
                 let jar = self.tabs[at].jar();
-                self.own.download(Download { id: Some(*id), url: url.clone(), who, jar, path, part, size, mark, bytes: 0, state: own::State::Going, at: breener_store::now() });
+                self.own.download(Download { id: Some(*id), url: url.clone(), who, jar, path, part, size, mark, bytes: 0, state: own::State::Going, at: breener_store::now(), lacks: None });
                 self.turn_back(at, next);
                 Some(true)
             }
-            FromNet::Saved { id, bytes, path } => {
-                let d = self.own.of(*id)?;
+            FromNet::Saved { id, bytes, path, lacks } => {
+                let Some(d) = self.own.of(*id) else {
+                    // It was whole just before nobody wanted it any more.
+                    if let Some(p) = path {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    return Some(false);
+                };
                 d.bytes = *bytes;
                 if let Some(p) = path {
                     (d.path, d.state) = (p.clone(), own::State::Done);
-                    let text = format!("Saved {}", d.name());
+                    d.lacks.clone_from(lacks);
+                    let text = match lacks {
+                        Some(why) => format!("Saved {}, but be careful. {why}", d.name()),
+                        None => format!("Saved {}", d.name()),
+                    };
                     self.say(text);
                 }
                 Some(true)
@@ -970,6 +1113,10 @@ impl Browser {
                 self.turn_back(at, next);
                 Some(true)
             }
+            FromNet::Cleared { failed } => {
+                self.hear_cleared(failed.clone());
+                Some(true)
+            }
             FromNet::Ask { .. } | FromNet::Body { .. } => None,
         }
     }
@@ -992,32 +1139,79 @@ impl Browser {
         }
         let asked = std::mem::take(&mut self.tabs[at].now.asked);
         self.forget(asked);
+        self.last += 1;
+        let blank = self.blank();
         let tab = &mut self.tabs[at];
-        tab.loading = false;
+        // Nothing that its process draws or says stands below the address of another page.
+        (tab.loading, tab.scene, tab._scene, tab.brush) = (false, blank, None, Brush::default());
+        tab.scrollers.clear();
+        tab.turn += 1;
+        tab.now = Load { number: self.last, ..Load::empty() };
+        tab.title.clear();
         if tab.at > 0 {
             tab.history.truncate(tab.at);
             tab.at -= 1;
-            // It is not there any more, so this is no way in the history.
-            self.reload_as(at, Mode::Back);
+            // It is not there any more, so this is no way in the history. What would send a form again asks first.
+            match tab.history.get(tab.at) {
+                Some(e) if e.posted && e.trip.post.is_some() => self.wishes.push_back((tab.number, Wish::Again(None))),
+                _ => self.reload_as(at, Mode::Back),
+            }
         } else {
             tab.history.clear();
-            tab.now = Load::empty();
-            tab.title.clear();
         }
         self.moved = true;
     }
 
-    /// Clear what was kept since then: the sum of COOKIES, FILES, and SERVERS for the network, and where somebody was.
-    pub fn clear(&mut self, kinds: u8, history: bool, since: i64) -> io::Result<()> {
-        if let Some(net) = self.net() {
-            net.say(ToNet::Clear { kinds, since });
+    /// Clear what was kept since then: the sum of COOKIES, FILES, and SERVERS for the network, and where somebody was. What
+    /// came of it is in `cleared` when it is done everywhere.
+    pub fn clear(&mut self, kinds: u8, history: bool, since: i64) {
+        let mut failed = Vec::new();
+        if history {
+            failed.extend(self.clear_history(since));
         }
-        if !history {
-            return Ok(());
+        let (mut waits, before) = self.clearing.take().unwrap_or_default();
+        failed.extend(before);
+        if kinds != 0 {
+            match self.net() {
+                Some(net) => {
+                    net.say(ToNet::Clear { kinds, since });
+                    waits += 1;
+                }
+                None => failed.push(NO_NET.into()),
+            }
         }
+        if waits > 0 { self.clearing = Some((waits, failed)) } else { self.cleared = Some(failed) }
+    }
+    fn clear_history(&mut self, since: i64) -> Vec<String> {
         self.own.downloads.retain(|d| d.at < since || d.state == own::State::Going);
         self.closed.clear();
-        self.own.history.clear(since)
+        let history = self.own.history.clear(since).err().map(|e| format!("The history: {e}"));
+        for at in 0..self.tabs.len() {
+            if self.tabs[at].next.as_ref().is_some_and(|n| matches!(n.step, Step::To(_))) {
+                self.drop_next(at);
+            }
+            // The way back and forward is a history too. The page that is open stays.
+            let Tab { history, at, private, .. } = &mut self.tabs[at];
+            let mut n = 0;
+            let (mut now, mut kept) = (0, 0);
+            history.retain(|e| {
+                let stays = n == *at || *private || since > 0 && self.own.history.has(&e.kept_url());
+                if n == *at {
+                    now = kept;
+                }
+                (n, kept) = (n + 1, kept + usize::from(stays));
+                stays
+            });
+            *at = now;
+        }
+        self.moved = false;
+        let tabs = self.write_tabs(true).err().map(|e| format!("The list of tabs: {e}"));
+        history.into_iter().chain(tabs).collect()
+    }
+    fn hear_cleared(&mut self, more: Vec<String>) {
+        let Some((waits, mut failed)) = self.clearing.take() else { return };
+        failed.extend(more);
+        if waits > 1 { self.clearing = Some((waits - 1, failed)) } else { self.cleared = Some(failed) }
     }
     /// Scroll a page to a place, as far as it goes. Whether that is another one than before.
     pub fn scroll_to(&mut self, at: usize, y: f32) -> bool {
@@ -1068,6 +1262,10 @@ impl Browser {
                     (d.id, d.state) = (None, own::State::Stopped);
                 }
                 self.starting.clear();
+                if let Some((_, mut failed)) = self.clearing.take() {
+                    failed.push(NO_NET.into());
+                    self.cleared = Some(failed);
+                }
                 self.tabs.iter_mut().for_each(|t| t.question = None);
                 let all: Vec<(u32, u64)> = self.asked.drain().collect();
                 for (id, load) in all {
@@ -1105,6 +1303,10 @@ impl Browser {
             News::Page(load, m, _door) => {
                 // The one that waits asks for fonts before it has a page.
                 let Some((at, next)) = self.of_load(load) else { return false };
+                // One that the window ended has said this before, and nobody hears it any more.
+                if self.tabs[at].load(next).is_none_or(|l| l.page.is_none()) {
+                    return false;
+                }
                 self.hear_page(at, next, m)
             }
         }
@@ -1115,6 +1317,7 @@ impl Browser {
         }
         let id = match &m {
             FromNet::Head { id, .. } | FromNet::Body { id, .. } | FromNet::End { id, .. } | FromNet::Ask { id, .. } | FromNet::Save { id, .. } | FromNet::Saved { id, .. } | FromNet::Nothing { id } => *id,
+            FromNet::Cleared { .. } => return false,
         };
         let Some((at, next)) = self.asked.get(&id).and_then(|l| self.of_load(*l)) else { return false };
         let Self { tabs, net, asked, .. } = self;
@@ -1144,7 +1347,7 @@ impl Browser {
                         load.url = Some(to);
                     }
                 }
-                if let (0, Some((_, w))) = (own, load.written.take_if(|w| load.url.as_ref().map(breener_net::origin) == Some(w.0.clone()))) {
+                if let (0, Some((_, w))) = (own, load.written.take_if(|w| load.url.as_ref().map(origin) == Some(w.0.clone()))) {
                     load.say(ToPage::Back { fields: (*w).clone() });
                 }
                 load.say(ToPage::Head { id: own, url, status, kind });
@@ -1170,6 +1373,8 @@ impl Browser {
                 load.asked.remove(&id);
                 asked.remove(&id);
                 load.good &= own != 0 || error.is_none();
+                // Why a part of a page did not come can tell of other sites, and of this computer.
+                let error = error.map(|e| if own == 0 { e } else { "This part of the page did not come\nThe page does not learn why.".into() });
                 load.say(ToPage::End { id: own, error });
                 tab.question.take_if(|q| q.0 == id).is_some()
             }
@@ -1177,7 +1382,7 @@ impl Browser {
                 tab.question = Some((id, question));
                 true
             }
-            FromNet::Save { .. } | FromNet::Saved { .. } | FromNet::Nothing { .. } => false,
+            FromNet::Save { .. } | FromNet::Saved { .. } | FromNet::Nothing { .. } | FromNet::Cleared { .. } => false,
         }
     }
     fn hear_page(&mut self, at: usize, next: bool, m: Heard) -> bool {
@@ -1240,8 +1445,8 @@ impl Browser {
                         e.title.clone_from(&text);
                     }
                     self.moved = true;
-                    if let Some(u) = tab.now.url.as_ref().filter(|_| tab.now.noted) {
-                        let _ = self.own.history.title(&u.bare().to_string(), &text);
+                    if let Some(u) = tab.now.kept_url().filter(|_| tab.now.noted) {
+                        let _ = self.own.history.title(&u, &text);
                     }
                 }
                 !next
@@ -1276,7 +1481,7 @@ impl Browser {
             }
             FromPage::Kept { fields } => {
                 if let Some(l) = tab.load(next).filter(|_| fields.0.len() <= breener_page::WRITTEN) {
-                    let origin = l.url.as_ref().map(breener_net::origin);
+                    let origin = l.url.as_ref().map(origin);
                     l.written = origin.filter(|_| !fields.0.is_empty()).map(|o| (o, Rc::new(fields)));
                 }
                 false
@@ -1304,8 +1509,16 @@ impl Browser {
             // From here on only the page that is seen may say something.
             _ if !shown => false,
             FromPage::Go { url, aside, quiet } => {
-                if let Some(url) = Url::parse(&url).filter(|_| tab.now.is_touched()) {
-                    self.wishes.push_back((tab.number, Wish::Go { url, aside, quiet }));
+                let Some(url) = Url::parse(&url).filter(|_| tab.now.is_touched()) else { return true };
+                // An address has room for a password.
+                if tab.now.filled && tab.now.url.as_ref().map(origin) != Some(origin(&url)) {
+                    self.say("This leads to another site, and Breener filled in a password on this page. Click on the link if you want to go there".into());
+                    return true;
+                }
+                let acted = tab.now.take_act();
+                // At once: a moment later another page can be there, in whose name this would go out.
+                if let Err(why) = self.follow(url, aside, quiet, acted) {
+                    self.say(why.replace('\n', ". "));
                 }
                 true
             }
@@ -1322,19 +1535,23 @@ impl Browser {
             }
             FromPage::Pick { what, many, accept } => {
                 if tab.now.is_touched() {
-                    self.wishes.push_back((tab.number, Wish::Pick { what, many, accept }));
+                    self.wishes.push_back((tab.number, Wish::Pick { load: tab.now.number, what, many, accept }));
                 }
                 true
             }
-            FromPage::Asks { .. } => {
-                if tab.now.is_touched() && !std::mem::replace(&mut tab.now.offered, true) {
+            FromPage::Asks { at, what, to, seen } => {
+                if to.len() > ADDRESS {
+                    return true;
+                }
+                tab.now.asks = Some(Asks { at, what, to, seen });
+                if at == what && tab.now.is_touched() && !std::mem::replace(&mut tab.now.offered, true) {
                     self.wishes.push_back((tab.number, Wish::Asks));
                 }
                 true
             }
-            FromPage::Submit { url, post, target, quiet, keep } => {
+            FromPage::Submit { url, post, target, quiet, keep, secret } => {
                 let (number, origin) = (tab.number, tab.origin().filter(|_| !tab.private));
-                match self.submit(&url, post, &target, quiet) {
+                match self.submit(&url, post, &target, quiet, secret || keep.is_some()) {
                     Ok(()) => {
                         if let (Some(origin), Some((name, password))) = (origin, keep) {
                             self.wishes.push_back((number, Wish::Keep { origin, name, password }));
@@ -1368,7 +1585,7 @@ impl Browser {
         if tab.times.first.is_some() && !tab.now.noted && tab.now.good && !tab.private {
             tab.now.noted = true;
             if let (Some(u), Mode::Usual) = (&tab.now.url, &tab.now.mode) {
-                let _ = self.own.history.visit(&u.bare().to_string(), &tab.title, breener_store::now(), tab.now.who == Who::Person);
+                let _ = self.own.history.visit(&bare(u, tab.now.trip.secret), &tab.title, breener_store::now(), tab.now.who == Who::Person);
             }
         }
         tab.loading = !tab.scene.done || tab.next.is_some();
@@ -1399,6 +1616,18 @@ impl Browser {
         if id == 0 && (load.begun || url.bare() != top.bare()) {
             return refuse("The page asked for another one\nThat is for you to do.");
         }
+        // Nothing else of a page is a page of its own.
+        let need = match what {
+            _ if id == 0 => Need::Page,
+            Want::Document => return refuse("The page asked for another one\nThat is for you to do."),
+            Want::Style => Need::Sheet,
+            Want::Font => Need::Font,
+            Want::Picture => Need::Picture,
+        };
+        // An address has room for a password.
+        if load.filled && origin(&url) != origin(&top) {
+            return refuse("The page asked for something of another site\nBreener filled in a password there.");
+        }
         let who = if id == 0 { load.who.clone() } else { load.who() };
         if let Err(why) = may(&who, &url.scheme, None) {
             return refuse(why);
@@ -1409,20 +1638,21 @@ impl Browser {
             let path = PathBuf::from(String::from_utf8_lossy(&breener_url::unescape(&url.path)).into_owned());
             return child::read(path, number, id, &self.inbox);
         }
-        let site = format!("{}://{}", top.scheme, top.authority());
-        let rank = match what {
-            Want::Document => 0,
-            Want::Style => 1,
-            Want::Font => 2,
-            Want::Picture => 3,
+        let site = origin(&top);
+        let rank = match need {
+            Need::Page => 0,
+            Need::Sheet => 1,
+            Need::Font => 2,
+            Need::Picture => 3,
         };
         let mode = load.mode.clone();
         let mut way = if id == 0 {
             let t = &load.trip;
-            Way { post: t.post.as_deref().cloned(), from: t.from.clone(), policy: t.policy.clone(), form: t.form, ..Way::person() }
+            Way { post: t.post.as_deref().cloned(), from: t.from.clone(), policy: t.policy.clone(), form: t.form, bound: t.bound, ..Way::person() }
         } else {
-            Way { page: false, from: Some(top.bare().to_string()), policy: load.policy.clone(), ..Way::person() }
+            Way { need, from: load.from(), policy: load.policy.clone(), ..Way::person() }
         };
+        way.secret = load.trip.secret;
         self.last_ask = self.last_ask.wrapping_add(1);
         let ask = self.last_ask;
         load.asked.insert(ask, id);
@@ -1437,8 +1667,11 @@ impl Browser {
 impl Drop for Browser {
     fn drop(&mut self) {
         self.keep_tabs();
+        self.drop_parts(self.jar);
     }
 }
+/// What is said of what the network's process has to clear, if it ended before it said that this is done.
+const NO_NET: &str = "Cookies and files from the network: the part of Breener that has them ended before it was done";
 /// Where a page is shown that another one leads to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Aside {

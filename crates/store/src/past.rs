@@ -86,7 +86,11 @@ impl History {
     }
     pub fn clear(&mut self, since: i64) -> io::Result<()> {
         self.change_here(Change::Clear { since });
-        self.renew()
+        self.wipe()
+    }
+    /// Whether somebody was there, as far as this still knows.
+    pub fn has(&self, url: &str) -> bool {
+        self.0.contains_key(url)
     }
     /// The places that were visited last, the newest first, with all these words in their title or address.
     pub fn latest(&self, words: &str, most: usize) -> Vec<&Place> {

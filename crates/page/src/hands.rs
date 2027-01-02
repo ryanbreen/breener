@@ -145,9 +145,8 @@ impl Page {
                 if kind.is_some_and(Kind::is_dated) {
                     self.hands.fields.part = self.units(doc, n).first().copied();
                 }
-                if doc.el(n).is_some_and(|e| e.is(a::INPUT) && e.attr(Atom::new("type")).is_some_and(|t| t.eq_ignore_ascii_case("password"))) {
-                    let name = self.login(doc, n).is_some_and(|l| l.0.is_some());
-                    self.say(FromPage::Asks { name });
+                if let Some((_, field, to)) = self.asks(doc, n) {
+                    self.say(FromPage::Asks { at: n.index() as u32, what: field.index() as u32, to, seen: self.is_seen(field) });
                 }
             }
         }
@@ -308,7 +307,8 @@ impl Page {
         }).collect()));
         let password = index.fields(f).iter().copied().find(|n| form::kind(doc, *n) == Some(Kind::Password) && !form::value(doc, *n).is_empty());
         let keep = password.and_then(|n| Some((self.login(doc, n)?.0.map(|n| form::value(doc, n)).unwrap_or_default(), form::value(doc, n))));
-        self.say(FromPage::Submit { url: sent.url.to_string(), post, target: sent.target, quiet: sent.no_referrer, keep });
+        let secret = index.fields(f).iter().any(|n| form::kind(doc, *n) == Some(Kind::Password));
+        self.say(FromPage::Submit { url: sent.url.to_string(), post, target: sent.target, quiet: sent.no_referrer, keep, secret });
     }
     /// The fields for a name and for a password that belong together with this password.
     fn login(&mut self, doc: &Document, n: NodeId) -> Option<(Option<NodeId>, NodeId)> {
@@ -321,17 +321,29 @@ impl Page {
         let name = all[..at].iter().rev().copied().find(|f| matches!(form::kind(doc, *f), Some(Kind::Text | Kind::Email | Kind::Tel)));
         Some((name, n))
     }
-    /// The name and the password that somebody asked for. Only the form with the keyboard gets them.
-    pub(crate) fn fill(&mut self, name: &str, password: &str) {
+    /// The fields for a name and a password that the field with the keyboard is one of, and where their form goes.
+    fn asks(&mut self, doc: &Document, own: NodeId) -> Option<(Option<NodeId>, NodeId, String)> {
+        let index = self.index(doc);
+        let of = index.form(own);
+        let password = if form::kind(doc, own) == Some(Kind::Password) { own } else { index.fields(of?).iter().copied().find(|n| form::kind(doc, *n) == Some(Kind::Password))? };
+        let (name, _) = self.login(doc, password)?;
+        let to = of.and_then(|f| form::destination(doc, &index, f, (&self.base, &self.url))).map_or_else(String::new, |u| u.to_string());
+        (own == password || name == Some(own)).then_some((name, password, to))
+    }
+    /// Whether a field was drawn the last time so that a person sees it. Where it is, and what lies over it, is for the
+    /// window to say.
+    fn is_seen(&self, n: NodeId) -> bool {
+        self.hands.fields.views.get(&n).is_some_and(|v| v.fade >= 0.5)
+    }
+    /// The name and the password that somebody asked for. Only the form with the keyboard gets them, if its field for the
+    /// password is still the one that they saw, and it still goes where they were told.
+    pub(crate) fn fill(&mut self, what: u32, to: &str, name: &str, password: &str) {
         self.with(|p, doc| {
-            let Some(own) = p.hands.fields.focus else { return };
-            let of_form = || {
-                let index = p.hands.index.as_ref()?.1.clone();
-                index.fields(index.form(own)?).iter().copied().find(|n| form::kind(doc, *n) == Some(Kind::Password))
-            };
-            let Some(n) = (if form::kind(doc, own) == Some(Kind::Password) { Some(own) } else { of_form() }) else { return };
-            let Some((field, n)) = p.login(doc, n) else { return };
-            for (n, text) in [(field, name), (Some(n), password)] {
+            let Some((field, n, now)) = p.hands.fields.focus.and_then(|own| p.asks(doc, own)) else { return };
+            if n.index() as u32 != what || now != to || !p.is_seen(n) {
+                return;
+            }
+            for (n, text) in [(field.filter(|f| p.is_seen(*f)), name), (Some(n), password)] {
                 if let Some(n) = n.filter(|n| form::is_writable(doc, *n)) {
                     form::write(doc, n, text);
                 }

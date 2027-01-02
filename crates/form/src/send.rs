@@ -223,6 +223,14 @@ impl<'a> Ways<'a> {
             _ => Method::Get,
         }
     }
+    fn to(&self, base: &Url, page: &Url) -> Option<Url> {
+        let action = self.of("action").map(|t| t.trim_matches(breener_dom::is_space)).unwrap_or("");
+        if action.is_empty() { Some(page.clone()) } else { base.join(action) }
+    }
+}
+/// Where a form goes that somebody sends with the Return key, without what it says.
+pub fn destination(doc: &Document, index: &Index, form: NodeId, (base, page): (&Url, &Url)) -> Option<Url> {
+    Ways { doc, form, by: index.default_button(form) }.to(base, page)
 }
 /// Where a form goes, with what it says. The method `dialog` gives back none, and its dialog closes instead.
 /// BASE is what addresses in the page hang on, and PAGE is the page's own.
@@ -233,8 +241,7 @@ pub fn submission(doc: &Document, index: &Index, form: NodeId, by: Option<NodeId
     if method == Method::Dialog {
         return None;
     }
-    let action = ways.of("action").map(|t| t.trim_matches(breener_dom::is_space)).unwrap_or("");
-    let mut url = if action.is_empty() { page.clone() } else { base.join(action)? };
+    let mut url = ways.to(base, page)?;
     let all = entries(doc, index, form, by, at, charset, rtl);
     let by_base = || doc.all(doc.root()).find(|n| doc.is(*n, a::BASE) && doc.el(*n).is_some_and(|e| has(e, Atom::new("target")))).and_then(|n| doc.el(n)?.attr(Atom::new("target")));
     let target = ways.of("target").or_else(by_base).unwrap_or("").to_owned();

@@ -353,7 +353,7 @@ impl Page {
             }
             ToPage::Files { what, files } => self.files(what, files),
             ToPage::Do { what } => self.edit(&what),
-            ToPage::Fill { name, password } => self.fill(&name, &password),
+            ToPage::Fill { what, to, name, password } => self.fill(what, &to, &name, &password),
             ToPage::Anchor { name } => {
                 self.anchor = Some(name);
                 self.go_to_anchor();
@@ -810,6 +810,8 @@ impl Page {
         let base = self.base.clone();
         let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
         self.pictures.start();
+        // What is not drawn this time is not seen.
+        self.hands.fields.views.values_mut().for_each(|v| v.fade = 0.0);
         let popup = self.hands.popup.take();
         let (view, scroll) = ((self.view.w, self.view.h), (self.across, self.scroll));
         let mut list = None;

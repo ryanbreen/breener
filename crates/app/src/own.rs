@@ -25,6 +25,8 @@ pub struct Download {
     pub mark: String,
     pub state: State,
     pub at: i64,
+    /// What could not be done for the file when it was whole. It is not offered to be opened then.
+    pub lacks: Option<String>,
 }
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum State {
@@ -41,12 +43,16 @@ impl Download {
     pub fn can_go_on(&self) -> bool {
         !self.mark.is_empty() && matches!(self.state, State::Stopped | State::Failed(_))
     }
+    /// Whether Breener leads somebody to the file.
+    pub fn can_open(&self) -> bool {
+        self.state == State::Done && self.lacks.is_none()
+    }
     /// How it is, in a few words.
     pub fn says(&self) -> String {
         match &self.state {
             State::Going if self.size > 0 => format!("{} of {}", bytes(self.bytes), bytes(self.size)),
             State::Going => format!("{} so far", bytes(self.bytes)),
-            State::Done => bytes(self.bytes),
+            State::Done => self.lacks.as_ref().map_or_else(|| bytes(self.bytes), |why| format!("Be careful. {why} {}", bytes(self.bytes))),
             State::Stopped => format!("Stopped at {}", bytes(self.bytes)),
             State::Failed(why) => why.replace('\n', ". "),
         }
@@ -84,8 +90,13 @@ impl Own {
     pub fn before(&self) -> Option<Window> {
         self.tabs.0.clone()
     }
-    pub fn keep_tabs(&mut self, shown: usize, tabs: Vec<Kept>) -> io::Result<()> {
+    /// Write down what is open. To FORGET what was open before, the file is written as a whole.
+    pub fn keep_tabs(&mut self, shown: usize, tabs: Vec<Kept>, forget: bool) -> io::Result<()> {
         let new = Window { shown: shown as u32, tabs };
+        if forget {
+            self.tabs.change_here(new);
+            return self.tabs.wipe();
+        }
         if self.tabs.0.as_ref() == Some(&new) {
             return Ok(());
         }

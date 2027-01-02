@@ -32,6 +32,16 @@ wire! {
     }
 }
 wire! {
+    /// What an answer is for. The window decides that, and what comes of another site has to be of that kind.
+    enum Need {
+        /// A page of its own, or a file to save.
+        Page = 0,
+        Sheet = 1,
+        Font = 2,
+        Picture = 3,
+    }
+}
+wire! {
     struct Way {
         post: Option<Post>,
         /// The page that leads there or has this in it. None if a person chose the address.
@@ -40,19 +50,25 @@ wire! {
         policy: String,
         /// Whose cookies, logins, and files: 0 for those that stay, and others for private tabs.
         jar: u32,
-        /// Whether the answer is a page of its own, and not a part of one.
-        page: bool,
+        need: Need,
         /// Whether somebody wrote something for it, into a form.
         form: bool,
         /// Write it into a file, whatever it is.
         save: bool,
         resume: Option<Resume>,
+        /// Whether a password is in the address, which then goes into no file, or in that of the page that asks.
+        secret: bool,
+        /// Whether a password that was kept is in what is sent, which then goes to no other origin than the first.
+        bound: bool,
     }
 }
 impl Way {
     /// As somebody asks who chose the address.
     pub fn person() -> Self {
-        Self { post: None, from: None, policy: String::new(), jar: 0, page: true, form: false, save: false, resume: None }
+        Self { post: None, from: None, policy: String::new(), jar: 0, need: Need::Page, form: false, save: false, resume: None, secret: false, bound: false }
+    }
+    pub(crate) fn is_page(&self) -> bool {
+        self.need == Need::Page
     }
 }
 impl Post {

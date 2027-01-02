@@ -80,7 +80,7 @@ impl Inbox {
 }
 
 /// A message on its way, and what goes away as soon as the other side has it.
-struct Out<T>(T, Option<Hold>, Option<Box<dyn Send>>);
+pub(crate) struct Out<T>(pub(crate) T, Option<Hold>, Option<Box<dyn Send>>);
 
 /// A process and the way to it. It ends with this value.
 pub struct Process<T> {
@@ -145,6 +145,7 @@ impl<T> Drop for Process<T> {
 pub const TOO_MUCH: &str = "It wanted more memory than a page may have.";
 pub const NO_SENSE: &str = "It said something that makes no sense.";
 
+#[cfg_attr(test, allow(dead_code))]
 fn spawn(arguments: &[String]) -> io::Result<(Child, ChildStdin, ChildStdout)> {
     let own = std::env::current_exe().or_else(|_| std::env::args_os().next().map(PathBuf::from).ok_or(io::ErrorKind::NotFound))?;
     let mut child = Command::new(own).args(arguments).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
@@ -162,6 +163,42 @@ fn write<T: Wire>(told: Receiver<Out<T>>, mut to: impl Write) {
     }
 }
 
+/// For tests: pages and a network that are no processes. Whoever plays them takes here what they are told.
+#[cfg(test)]
+pub(crate) mod played {
+    use super::*;
+    use std::cell::RefCell;
+    thread_local! {
+        pub static PAGES: RefCell<Vec<(u64, Receiver<Out<ToPage>>, Account)>> = RefCell::default();
+        pub static NETS: RefCell<Vec<Receiver<Out<ToNet>>>> = RefCell::default();
+    }
+    fn process<T>(number: u64, inbox: &Inbox) -> (Process<T>, Receiver<Out<T>>) {
+        let (to, told) = channel();
+        (Process { child: None, to, account: Account::default(), inbox: inbox.clone(), number }, told)
+    }
+    pub fn page(number: u64, inbox: &Inbox) -> io::Result<Process<ToPage>> {
+        let (p, told) = process(number, inbox);
+        PAGES.with_borrow_mut(|a| a.push((number, told, p.account.clone())));
+        Ok(p)
+    }
+    /// What the window hears when a page says this.
+    pub fn news(number: u64, bytes: &[u8], account: &Account) -> News {
+        match hear(&mut &bytes[..], account) {
+            Ok(Some(m)) => News::Page(number, m, Gate::new(1).enter(1)),
+            Ok(None) => News::PageGone(number, None),
+            Err(why) => News::PageGone(number, Some(why)),
+        }
+    }
+    pub fn net(_: &[String], inbox: &Inbox) -> io::Result<Process<ToNet>> {
+        let (p, told) = process(0, inbox);
+        NETS.with_borrow_mut(|a| a.push(told));
+        Ok(p)
+    }
+}
+#[cfg(test)]
+pub(crate) use played::{net, page};
+
+#[cfg(not(test))]
 pub fn page(number: u64, inbox: &Inbox) -> io::Result<Process<ToPage>> {
     let (child, to, from) = spawn(&["--page".into()])?;
     Ok(talk(number, inbox, Some(child), to, from))
@@ -234,6 +271,7 @@ fn hear(from: &mut impl Read, account: &Account) -> Result<Option<Heard>, &'stat
     }))
 }
 
+#[cfg(not(test))]
 pub fn net(arguments: &[String], inbox: &Inbox) -> io::Result<Process<ToNet>> {
     let all: Vec<String> = ["--net".to_owned()].into_iter().chain(arguments.iter().cloned()).collect();
     let (child, to, mut from) = spawn(&all)?;

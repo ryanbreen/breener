@@ -365,13 +365,16 @@ impl Drop for Parts {
     }
 }
 
+/// The number of a tab, and that of the jar with what it knows.
+pub type Seen = (u32, u32);
 impl Pool {
-    pub fn new(dir: Option<&Path>, limits: Limits) -> Self {
-        Self { ways: Mutex::default(), making: Mutex::default(), change: Condvar::new(), limits, loose: Arc::default(), known: Arc::new(Known::new(dir)) }
+    /// What servers said about themselves lies in DIR, which this program only reads if it is not OURS.
+    pub fn new(dir: Option<&Path>, ours: bool, limits: Limits) -> Self {
+        Self { ways: Mutex::default(), making: Mutex::default(), change: Condvar::new(), limits, loose: Arc::default(), known: Arc::new(Known::new(dir, ours)) }
     }
 
-    /// Ask for an address, or send something there, for a tab and as WHO, until STOP.
-    pub fn ask(self: &Arc<Self>, url: &Url, extra: &[(&str, Vec<u8>)], post: Option<&Post>, tab: u32, who: &Who, stop: &Stop) -> Result<Answer, Broken> {
+    /// Ask for an address, or send something there, for a TAB and what it knows, and as WHO, until STOP.
+    pub fn ask(self: &Arc<Self>, url: &Url, extra: &[(&str, Vec<u8>)], post: Option<&Post>, tab: Seen, who: &Who, stop: &Stop) -> Result<Answer, Broken> {
         let bad = |_| Broken::new("This address makes no sense", "It has signs in it that no server could read.");
         let mut r = Request::new(if post.is_some() { b"POST" } else { b"GET" }, url.authority().as_bytes(), url.target().as_bytes()).map_err(bad)?;
         let usual: [(&[u8], &[u8]); 3] = [(b"User-Agent", AGENT), (b"Accept", ACCEPT), (b"Accept-Encoding", b"gzip, deflate, br, zstd")];
@@ -488,7 +491,7 @@ impl Pool {
 
     /// A way to the server of an address, which is a new one only if there is none. After one that turned out to be dead,
     /// none that waited is used: AFRESH.
-    fn way(self: &Arc<Self>, url: &Url, tab: u32, who: &Who, stop: &Stop, afresh: bool) -> Result<Carrier, Broken> {
+    fn way(self: &Arc<Self>, url: &Url, (tab, jar): Seen, who: &Who, stop: &Stop, afresh: bool) -> Result<Carrier, Broken> {
         let key: Key = (url.scheme == "https", url.host.clone(), url.port(), tab);
         let waited = Instant::now();
         let mut old = Vec::new();
@@ -548,7 +551,7 @@ impl Pool {
                     let making = Seat::take(&making);
                     let work = move || {
                         let _making = making;
-                        pool.make(key, &url, &who, seat, thirds < THIRDS, &tell);
+                        pool.make(key, jar, &url, &who, seat, thirds < THIRDS, &tell);
                     };
                     if std::thread::Builder::new().stack_size(1 << 20).spawn(work).is_err() {
                         // No thread is left. What the closure had, such as the seat, is gone with it.
@@ -563,9 +566,9 @@ impl Pool {
         }
     }
     /// Connect, and tell whoever waits. SEAT is the place of one more connection to a server that has some already.
-    fn make(self: &Arc<Self>, key: Key, url: &Url, who: &Who, seat: Option<Seat>, third: bool, tell: &Sender<Result<Carrier, Broken>>) {
+    fn make(self: &Arc<Self>, key: Key, jar: u32, url: &Url, who: &Who, seat: Option<Seat>, third: bool, tell: &Sender<Result<Carrier, Broken>>) {
         let first = seat.is_none();
-        let made = self.connect(url, who, third);
+        let made = self.connect(url, jar, who, third);
         let now = Instant::now();
         let mut ways = lock(&self.ways);
         let out = match made {
@@ -625,7 +628,7 @@ impl Pool {
         self.change.notify_all();
     }
 
-    fn connect(&self, url: &Url, who: &Who, over_udp: bool) -> Result<Made, Broken> {
+    fn connect(&self, url: &Url, jar: u32, who: &Who, over_udp: bool) -> Result<Made, Broken> {
         let host = url.host.trim_matches(['[', ']']);
         let shown = url.shown_host();
         let start = Instant::now();
@@ -641,11 +644,11 @@ impl Pool {
         }
         let addresses = Family::Any.order(&addresses);
         if url.scheme == "https" && over_udp {
-            if let Some(port) = self.known.third(url) {
+            if let Some(port) = self.known.third(url, jar) {
                 match third(&addresses, port, host, &self.loose) {
                     Ok(hub) => return Ok(Made::Many(hub)),
                     Err(e) if matches!(Fault::of(&e), Some(Fault::Untrusted(_))) => return Err(untrusted(&shown, &e)),
-                    Err(_) => self.known.forget_third(url),
+                    Err(_) => self.known.forget_third(url, jar),
                 }
             }
         }

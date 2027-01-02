@@ -14,7 +14,7 @@ pub use act::{click, details_of, found, label_of, label_target, neighbor, order,
 pub use check::{email, is_barred, message, range, wrong, Range, Wrong};
 pub use edit::{around, next, prev, word_end, word_start, Past};
 pub use pattern::fits;
-pub use send::{boundary, entries, form_encoded, multipart, plain, submission, Encode, Entry, Given, Method, Part, Sent};
+pub use send::{boundary, destination, entries, form_encoded, multipart, plain, submission, Encode, Entry, Given, Method, Part, Sent};
 
 use breener_dom::{a, Atom, Document, Element, Kind as NodeKind, NodeId, Ns};
 use std::collections::HashMap;

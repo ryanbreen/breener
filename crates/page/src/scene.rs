@@ -188,8 +188,9 @@ wire! {
         Enter { back: bool } = 22,
         Files { what: u32, files: Vec<File> } = 23,
         Do { what: Edit } = 24,
-        /// A name and a password that somebody wants to have in this form.
-        Fill { name: String, password: String } = 25,
+        /// A name and a password that somebody wants to have in the form of this field. TO is where they were told that the
+        /// form goes, and it gets nothing if it goes elsewhere by now.
+        Fill { what: u32, to: String, name: String, password: String } = 25,
         /// What the page said with `Kept` when somebody was here before.
         Back { fields: Bytes } = 26,
     }
@@ -223,10 +224,12 @@ wire! {
         /// The Tab key went out of the page at its end, or at its start.
         Leave { back: bool } = 21,
         /// A form goes out. Its type and its parts are there if it is sent with `POST`. QUIET says that the next page
-        /// does not learn where it came from. KEEP is a name with a password that somebody wrote.
-        Submit { url: String, post: Option<(String, Vec<Piece>)>, target: String, quiet: bool, keep: Option<(String, String)> } = 22,
-        /// The page asks for a password, so that the window can offer one.
-        Asks { name: bool } = 23,
+        /// does not learn where it came from. KEEP is a name with a password that somebody wrote, and SECRET says that there
+        /// was a field for one.
+        Submit { url: String, post: Option<(String, Vec<Piece>)>, target: String, quiet: bool, keep: Option<(String, String)>, secret: bool } = 22,
+        /// The keyboard came to the field AT, which is the one for a password, WHAT, or the one for the name with it. The
+        /// form goes to the address TO, and SEEN says that the field for the password is drawn so that a person sees it.
+        Asks { at: u32, what: u32, to: String, seen: bool } = 23,
         /// How much the page wants others to learn of its address.
         Policy { text: String } = 24,
         /// The page asks for a password. It comes before the page is complete.

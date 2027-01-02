@@ -2,24 +2,36 @@
 //! and everything around it is dark. What was meant for the page a moment before does not answer it.
 
 use breener_net::Question;
+use breener_url::shown_origin;
 use breengel::{InputState, Rect, Surface, Theme};
 use libbui::widget::button::Kind;
 use libbui::widget::dialog::{draw_backdrop, Dialog, DialogEvent};
-use libbui::widget::form::{Form, Row, Section};
+use libbui::widget::form::{Form as Fields, Row, Section};
 use libbui::KeyInput;
 use std::time::{Duration, Instant};
 
 /// What an answer is for. TAB is the number of a tab.
 pub enum What {
     /// Send a form again, going this far in the history, or loading the page anew.
-    Again { tab: u64, by: Option<isize> },
-    /// The network waits for it.
-    Net { tab: u64, id: u32, login: bool },
+    Again { load: u64, by: Option<isize> },
+    /// The network waits for it. STAYS says that the page on its way is given up after a no.
+    Net { tab: u64, id: u32, login: bool, stays: bool },
     Keep { origin: String, name: String, password: String },
-    Fill { tab: u64, origin: String, names: Vec<String> },
+    Fill { tab: u64, form: Form, names: Vec<String> },
     Clear,
     /// Whether that is all.
     More,
+}
+/// A field for a password as a person sees it, and where it goes. It gets a password only if it is the same one after the
+/// question as before.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Form {
+    /// The load of the page, and its origin.
+    pub load: u64,
+    pub origin: String,
+    pub what: u32,
+    pub to: String,
+    pub at: libgfx::surface::Rect,
 }
 /// What was answered.
 pub enum Said {
@@ -56,15 +68,17 @@ impl Ask {
         let high = (self.dialog.panel().h + 2 * TOP).min(window.h);
         self.dialog.layout(Rect::new(window.x, window.y, window.w, high));
     }
-    pub fn again(tab: u64, by: Option<isize>, window: Rect, theme: &Theme) -> Self {
+    pub fn again(load: u64, by: Option<isize>, window: Rect, theme: &Theme) -> Self {
         let d = Dialog::new("Send the form again?", "This page is the answer to a form. To show it, what you wrote goes out once more, and what it did can happen twice, like an order.")
             .button(NO, "Cancel", Kind::Cancel).button(YES, "Send Again", Kind::Default);
-        Self::new(What::Again { tab, by }, d, window, theme)
+        Self::new(What::Again { load, by }, d, window, theme)
     }
     pub fn net(tab: u64, id: u32, q: &Question, window: Rect, theme: &Theme) -> Self {
         let (d, login) = match q {
-            Question::Plain { host } => (Dialog::new("Send it where others can read it?", &format!("The page came over a private connection, and its form goes to {} over one that is not. Anybody on the way can read what you wrote, and change it.", short(host)))
+            Question::Plain { origin } => (Dialog::new("Send it where others can read it?", &format!("The page came over a private connection, and its form goes to {} over one that is not. Anybody on the way can read what you wrote, and change it.", shown_origin(origin)))
                 .button(NO, "Do Not Send", Kind::Default).button(YES, "Send Anyway", Kind::Plain), false),
+            Question::Open { origin } => (Dialog::new("Send a password where others can read it?", &format!("{} wants a name and a password over a connection that is not private. Anybody on the way can read them.", shown_origin(origin)))
+                .button(NO, "Do Not Send", Kind::Default).button(YES, "Go On", Kind::Plain), false),
             Question::Login { origin, realm, plain, again } => {
                 let mut text = if *again { "That name and password were not right. ".to_owned() } else { String::new() };
                 text += "This server wants to know who you are.";
@@ -75,28 +89,32 @@ impl Ask {
                 if *plain {
                     text += " The connection is not private: anybody on the way can read the password.";
                 }
-                let form = Form::new(window).plain();
-                let mut form = form;
+                let mut form = Fields::new(window).plain();
                 form.set_sections(vec![Section::new("").row(Row::field("name", "Name", 300)).row(Row::secret("password", "Password"))]);
-                (Dialog::new(&format!("Log in at {}", short(origin)), &text).with_form(form).button(NO, "Cancel", Kind::Cancel).button(YES, "Log In", Kind::Default), true)
+                (Dialog::new(&format!("Log in at {}", shown_origin(origin)), &text).with_form(form).button(NO, "Cancel", Kind::Cancel).button(YES, "Log In", Kind::Default), true)
             }
         };
-        Self::new(What::Net { tab, id, login }, d, window, theme)
+        Self::new(What::Net { tab, id, login, stays: matches!(q, Question::Plain { .. }) }, d, window, theme)
     }
     pub fn keep(origin: String, name: String, password: String, window: Rect, theme: &Theme) -> Self {
         let whose = if name.is_empty() { "the password".to_owned() } else { format!("the password of \u{201c}{}\u{201d}", short(&name)) };
-        let d = Dialog::new("Keep this password?", &format!("The keychain of this computer can keep {whose} for {}. Breener offers it there and nowhere else.", short(&origin)))
+        let d = Dialog::new("Keep this password?", &format!("The keychain of this computer can keep {whose} for {}. Breener offers it there and nowhere else.", shown_origin(&origin)))
             .button(NEVER, "Never Here", Kind::Plain).button(NO, "Not Now", Kind::Cancel).button(YES, "Keep", Kind::Default);
         Self::new(What::Keep { origin, name, password }, d, window, theme)
     }
     /// Offer what is kept for an origin. The page sees none of it before somebody says yes.
-    pub fn fill(tab: u64, origin: String, names: Vec<String>, window: Rect, theme: &Theme) -> Self {
-        let mut form = Form::new(window).plain();
+    pub fn fill(tab: u64, form: Form, names: Vec<String>, window: Rect, theme: &Theme) -> Self {
+        let mut fields = Fields::new(window).plain();
         let shown = names.iter().map(|n| if n.is_empty() { "(no name)".to_owned() } else { short(n) });
-        form.set_sections(vec![Section::new("").row(Row::choice("name", "Name", shown, 0))]);
-        let d = Dialog::new("Fill in your password?", &format!("The keychain of this computer has one for {}.", short(&origin)))
-            .with_form(form).button(NO, "Cancel", Kind::Cancel).button(YES, "Fill In", Kind::Default);
-        Self::new(What::Fill { tab, origin, names }, d, window, theme)
+        fields.set_sections(vec![Section::new("").row(Row::choice("name", "Name", shown, 0))]);
+        let to = breener_url::Url::parse(&form.to).map(|u| shown_origin(&breener_net::origin(&u))).unwrap_or_default();
+        let mut text = format!("The keychain of this computer has one for {}. The form sends it to {to}.", shown_origin(&form.origin));
+        if !to.starts_with("https:") {
+            text += " That connection is not private: anybody on the way can read the password.";
+        }
+        let d = Dialog::new("Fill in your password?", &text)
+            .with_form(fields).button(NO, "Cancel", Kind::Cancel).button(YES, "Fill In", Kind::Default);
+        Self::new(What::Fill { tab, form, names }, d, window, theme)
     }
     pub fn more(chosen: &[std::path::PathBuf], window: Rect, theme: &Theme) -> Self {
         let last = chosen.last().and_then(|p| p.file_name()).map(|n| short(&n.to_string_lossy())).unwrap_or_default();
@@ -105,13 +123,13 @@ impl Ask {
         Self::new(What::More, d, window, theme)
     }
     pub fn clear(window: Rect, theme: &Theme) -> Self {
-        let mut form = Form::new(window).plain();
+        let mut form = Fields::new(window).plain();
         form.set_sections(vec![Section::new("")
             .row(Row::choice("since", "From", SINCE.iter().map(|s| s.0), 0))
             .row(Row::check("history", "History and the list of downloads", true))
             .row(Row::check("cookies", "Cookies and what sites store", true))
             .row(Row::check("files", "Files from the network", true))]);
-        let d = Dialog::new("Clear browsing data", "Bookmarks, open tabs, and saved files stay. You are logged out where you were logged in.")
+        let d = Dialog::new("Clear browsing data", "Bookmarks, the pages that are open, and saved files stay. You are logged out where you were logged in.")
             .with_form(form).button(NO, "Cancel", Kind::Cancel).button(YES, "Clear", Kind::Destructive);
         Self::new(What::Clear, d, window, theme)
     }
