@@ -297,6 +297,14 @@ impl Cx<'_> {
                     self.start_scripts(&[n]);
                 }
             }
+            a::SRC | a::SRCSET if new.is_some() && self.doc().is(n, a::IMG) => {
+                let all = self.w.images.borrow().iter().any(|i| i.0 == n);
+                if !all {
+                    let v = self.wrap(n);
+                    let h = self.vm.keep(v);
+                    self.w.images.borrow_mut().push((n, h));
+                }
+            }
             a::HREF if self.doc().is(n, a::BASE) => self.find_base(),
             _ if matches!(name.as_str(), "src" | "srcdoc") && self.doc().is(n, a::IFRAME) && self.doc().is_connected(n) => self.frame(n, "goes"),
             _ => {}

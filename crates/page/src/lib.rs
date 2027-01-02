@@ -795,12 +795,52 @@ impl Page {
         });
     }
     fn tell_picture(&mut self, key: &str) {
+        // Those to which a script gave it hear of it in `see_images`.
+        let others: HashSet<NodeId> = self.w.images.borrow().iter().map(|i| i.0).collect();
         let good = self.sight.look.borrow().pictures.is_here(key);
         let window = { let look = self.sight.look.borrow(); (look.view.w, look.view.scale) };
         self.tell(good, |w, doc, n| {
             let e = doc.el(n)?;
-            (e.is(a::IMG) && w.base.borrow().join(&breener_layout::choose(doc, n, window)?)?.to_string() == key).then_some(())
+            (e.is(a::IMG) && !others.contains(&n) && w.base.borrow().join(&breener_layout::choose(doc, n, window)?)?.to_string() == key).then_some(())
         });
+    }
+    /// Images with an address from a script: ask for what they want, wherever they are, and tell those whose picture is there.
+    fn see_images(&mut self) {
+        if self.w.images.borrow().is_empty() || self.running().is_none() {
+            return;
+        }
+        let all = self.w.images.take();
+        let (mut wait, mut told) = (vec![], vec![]);
+        {
+            let mut look = self.sight.look.borrow_mut();
+            let window = (look.view.w, look.view.scale);
+            let doc = self.w.doc.borrow();
+            for (n, h) in all {
+                let url = breener_layout::choose(&doc, n, window).and_then(|u| self.w.base.borrow().join(&u)).map(|u| Rc::<str>::from(u.to_string()));
+                let lazy = doc.is_connected(n) && doc.el(n).is_some_and(|e| e.attr(breener_dom::Atom::new("loading")).is_some_and(|l| l.eq_ignore_ascii_case("lazy")));
+                match url {
+                    None => told.push((n, h, None)),
+                    Some(u) if look.pictures.is_here(&u) => told.push((n, h, Some("load"))),
+                    Some(u) if look.pictures.has_failed(&u) => told.push((n, h, Some("error"))),
+                    // Its box asks for it when somebody comes near.
+                    Some(_) if lazy => told.push((n, h, None)),
+                    Some(u) => {
+                        look.pictures.want(&u);
+                        wait.push((n, h));
+                    }
+                }
+            }
+        }
+        *self.w.images.borrow_mut() = wait;
+        let Some(e) = self.running() else { return };
+        for (n, h, what) in told {
+            e.task(|cx| {
+                if let Some(what) = what {
+                    cx.fire_plain(breener_script::events::Target::Node(n), what);
+                }
+                cx.vm.release(h);
+            });
+        }
     }
     fn tell(&mut self, good: bool, fits: impl Fn(&World, &Document, NodeId) -> Option<()>) {
         let w = self.w.clone();
@@ -837,6 +877,7 @@ impl Page {
 
     /// Ask for what the look of the page needs.
     fn wanted(&mut self) {
+        self.see_images();
         let all = std::mem::take(&mut self.sight.look.borrow_mut().wants);
         for (url, what) in all {
             self.fetch(url, what);

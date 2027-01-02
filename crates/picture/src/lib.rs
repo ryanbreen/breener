@@ -7,6 +7,7 @@
 
 pub use breener_css::Rgba;
 
+pub mod board;
 mod gif;
 #[allow(clippy::all)]
 mod jpeg;

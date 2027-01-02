@@ -210,6 +210,8 @@ impl Tab {
 /// A page cannot have more requests open than this, and no address is longer.
 const REQUESTS: usize = 4096;
 const ADDRESS: usize = 1 << 16;
+/// But one that has all its data in itself.
+const DATA: usize = 16 << 20;
 /// How many bytes may come for one page.
 const FOR_ONE: usize = 4 * LONGEST;
 /// The largest font of the system that a page gets as a whole, and how many bytes of them the window keeps at hand.
@@ -1054,7 +1056,7 @@ impl Browser {
     fn fetch(&mut self, at: usize, next: bool, id: u32, text: &str, what: &Want, how: Option<How>) {
         let Some(load) = self.tabs[at].load(next) else { return };
         let refuse = |why: &str| load.say(ToPage::End { id, error: Some(why.to_owned()) });
-        if text.len() > ADDRESS || load.asked.len() >= REQUESTS {
+        if text.len() > if text.starts_with("data:") { DATA } else { ADDRESS } || load.asked.len() >= REQUESTS {
             return refuse("This page asks for too much\nBreener does not go on with it.");
         }
         let (Some(url), Some(top)) = (Url::parse(text), load.url.clone()) else { return refuse("This is not an address\nBreener cannot read it.") };

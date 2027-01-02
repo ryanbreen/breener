@@ -223,6 +223,8 @@ pub struct World {
     pub reopened: Cell<bool>,
     /// Somebody waits for something to come into sight, or for its size.
     pub looks: Cell<bool>,
+    /// Images to which a script gave an address. Each is kept until its picture is there, whether it stands in the page or not.
+    pub images: RefCell<Vec<(NodeId, bu_js::Handle)>>,
     /// How often a name was asked for that stands in an ID or a name somewhere: for the variables that elements are.
     names: RefCell<(u64, HashSet<Box<str>>)>,
     /// Whether a NodeIterator wants to hear of nodes that go.
@@ -308,6 +310,7 @@ impl World {
             away: Cell::default(),
             reopened: Cell::default(),
             looks: Cell::default(),
+            images: RefCell::default(),
             names: RefCell::new((u64::MAX, HashSet::new())),
             iterators: Cell::default(),
         }

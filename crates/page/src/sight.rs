@@ -11,7 +11,8 @@ use breener_css::restyle::{self, Asker, Marks, Restyled, Rules};
 use breener_css::{Cascade, Env, FontFace, Media, Seen, Sheet, Style, Styles, Tree as SheetTree};
 use breener_dom::{a, Atom, Change, Document, Kind, NodeId, Quirks};
 use breener_layout::{rebuild, Frag, Layout, Memory, Source, Tree};
-use breener_script::show::{Box4, Show, Sizes};
+use breener_picture::board;
+use breener_script::show::{Box4, Order, Show, Sizes};
 use breener_script::World;
 use breener_text::Fonts;
 use breener_url::Url;
@@ -195,6 +196,7 @@ fn is_sheet(doc: &Document, n: NodeId) -> bool {
 impl Look {
     fn take_changes(&mut self, w: &World, doc: &mut Document) {
         let mut all = std::mem::take(&mut *w.changes.borrow_mut());
+        self.pictures.boards.values_mut().for_each(|b| b.changed = false);
         all.extend(doc.changes());
         doc.watch();
         for c in &all {
@@ -502,7 +504,8 @@ impl Look {
             return self.easel.clear();
         };
         let svg = Atom::new("svg");
-        let drawing = |n: NodeId| std::iter::once(n).chain(doc.ancestors(n)).filter(|n| doc.el(*n).is_some_and(|e| e.ns == breener_dom::Ns::Svg && e.name == svg)).last();
+        let inside = |n: NodeId| std::iter::once(n).chain(doc.ancestors(n)).filter(|n| doc.el(*n).is_some_and(|e| e.ns == breener_dom::Ns::Svg && e.name == svg)).last();
+        let drawing = |n: NodeId| if doc.is(n, a::CANVAS) { Some(n) } else { inside(n) };
         let mut drawings: HashSet<NodeId> = HashSet::new();
         let mut removed: HashSet<NodeId> = HashSet::new();
         for c in changes {
@@ -757,6 +760,52 @@ impl Show for Sight {
         if let Ok(mut look) = self.look.try_borrow_mut() {
             look.scrolled.insert(n, (x, y));
         }
+    }
+    fn canvas(&self, n: NodeId, o: &Order) -> Option<Vec<u8>> {
+        let mut look = self.look.try_borrow_mut().ok()?;
+        let Look { pictures, fonts, .. } = &mut *look;
+        let doc = self.w.doc.borrow();
+        let at = |k: usize| o.numbers.get(k).copied().unwrap_or(0.0);
+        let numbers = |list: Vec<f64>| Some(list.iter().flat_map(|n| n.to_le_bytes()).collect());
+        match o.name {
+            "text" => return numbers(board::line(fonts, o.text, at(0) > 0.0)),
+            "size" => {
+                let fits = pictures.make_board(&doc, n, at(0) as usize, at(1) as usize);
+                self.w.changes.borrow_mut().push(Change::State(n));
+                return fits.then(Vec::new);
+            }
+            _ => {}
+        }
+        // What a picture from elsewhere shows is not for scripts, and where one came from in the end is not known here. So only
+        // pictures that stand in the page's own text can be read again.
+        let mut taints = false;
+        let picture = if let Some(from) = o.from {
+            let other = pictures.boards.get(&from)?;
+            taints = other.tainted;
+            Some(Rc::new(other.image()))
+        } else if o.text.is_empty() {
+            None
+        } else {
+            taints = !(o.text.starts_with("data:") || o.text.starts_with("blob:"));
+            Some(pictures.lend(o.text, &doc, fonts)?)
+        };
+        let b = pictures.boards.get_mut(&n)?;
+        let changed = match o.name {
+            "read" if b.tainted => return None,
+            "read" => return Some(b.read((at(0) as i64, at(1) as i64, (at(2) as usize).min(1 << 14), (at(3) as usize).min(1 << 14)))),
+            "png" if b.tainted => return None,
+            "png" => return Some(board::png(&b.image())),
+            "write" => {
+                b.write(o.bytes, at(0) as usize, (at(1) as i64, at(2) as i64), [at(3), at(4), at(5), at(6)].map(|n| n as i64));
+                true
+            }
+            name => b.order(name, o.numbers, picture),
+        };
+        b.tainted |= taints;
+        if changed && !std::mem::replace(&mut b.changed, true) {
+            self.w.changes.borrow_mut().push(Change::State(n));
+        }
+        Some(vec![])
     }
     fn picture(&self, url: &str) -> (Option<(f32, f32)>, bool) {
         let Ok(look) = self.look.try_borrow() else { return (None, false) };

@@ -585,6 +585,7 @@ const PRELUDE: &[(&str, &str)] = &[
     ("breener:fetch.js", include_str!("prelude/fetch.js")),
     ("breener:css.js", include_str!("prelude/css.js")),
     ("breener:dom.js", include_str!("prelude/dom.js")),
+    ("breener:canvas.js", include_str!("prelude/canvas.js")),
     ("breener:intl.js", include_str!("prelude/intl.js")),
     ("breener:frames.js", include_str!("prelude/frames.js")),
     ("breener:worker.js", include_str!("prelude/worker.js")),

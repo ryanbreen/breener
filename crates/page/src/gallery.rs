@@ -6,6 +6,7 @@ use breener_css::style::{Filter, Gradient};
 use breener_css::{Color, Len, Rgba, Style};
 use breener_dom::{Document, NodeId};
 use breener_layout::{svg_size, Natural};
+use breener_picture::board::Board;
 use breener_picture::paint::{pick, ramp, Stop};
 use breener_picture::{decode, signs, size, svg, Image};
 use breener_text::Fonts;
@@ -27,7 +28,7 @@ enum File {
 #[derive(PartialEq, Eq, Hash, Clone)]
 enum Key {
     Url(Rc<str>),
-    /// A drawing in the page, and how often it changed.
+    /// A drawing in the page, or a canvas, and how often it changed.
     Svg(NodeId, u32),
     Sign(char, u32, [u8; 4]),
     Letter(char),
@@ -92,7 +93,13 @@ pub struct Pictures {
     pub tight: bool,
     /// How much less room than others this page has.
     pub less: usize,
+    /// What scripts draw on.
+    pub boards: HashMap<NodeId, Board>,
+    /// Pictures that scripts put on them, in their own size.
+    lent: HashMap<Rc<str>, Rc<Image>>,
 }
+/// How many pixels all canvases of a page have together, each of which takes 16 bytes.
+const BOARDS: usize = 1 << 24;
 
 impl Pictures {
     pub fn arrived(&mut self, url: &str, bytes: Vec<u8>) {
@@ -126,11 +133,38 @@ impl Pictures {
     pub fn redraw_all(&mut self) {
         self.epoch += 1;
     }
+    /// Give a canvas this size, and nothing on it.
+    pub fn make_board(&mut self, doc: &Document, n: NodeId, w: usize, h: usize) -> bool {
+        self.boards.retain(|k, _| *k != n && doc.alive(*k).is_some());
+        let others: usize = self.boards.values().map(|b| b.size().0 * b.size().1).sum();
+        let fits = w.checked_mul(h).is_some_and(|own| own > 0 && own <= BOARDS - others.min(BOARDS));
+        if fits {
+            self.boards.insert(n, Board::new(w, h));
+        }
+        fits
+    }
+    /// A picture of the page in its own size, for a canvas.
+    pub fn lend(&mut self, url: &str, doc: &Document, fonts: &Fonts) -> Option<Rc<Image>> {
+        if let Some(i) = self.lent.get(url) {
+            return Some(i.clone());
+        }
+        let n = self.natural(url)?;
+        let size = (n.width.unwrap_or(300.0).ceil() as u32, n.height.unwrap_or(150.0).ceil() as u32);
+        if size.0 as usize * size.1 as usize > BOARDS {
+            return None;
+        }
+        let image = Rc::new(make((&self.files, &self.styles, &self.boards), &Art::Url(url.into()), size, doc, fonts)?);
+        if self.lent.values().map(|i| i.pixels.len()).sum::<usize>() + image.pixels.len() > BOARDS {
+            self.lent.clear();
+        }
+        self.lent.insert(url.into(), image.clone());
+        Some(image)
+    }
     /// The drawing of this element is another one now.
     pub fn redraw(&mut self, svg: NodeId) {
         *self.versions.entry(svg).or_default() += 1;
     }
-    fn want(&mut self, url: &Rc<str>) {
+    pub fn want(&mut self, url: &Rc<str>) {
         if !self.files.contains_key(url) {
             self.files.insert(url.clone(), File::Waiting);
             self.wanted.borrow_mut().push(url.clone());
@@ -153,7 +187,7 @@ impl Pictures {
     pub fn settle(&mut self, doc: &Document, fonts: &Fonts, mut send: impl FnMut(u32, Option<Image>)) {
         let ((top, bottom), seen) = (self.near, self.seen);
         let high = bottom - top;
-        let files = (&self.files, &self.styles);
+        let files = (&self.files, &self.styles, &self.boards);
         let mut all: Vec<(f32, &mut Slot)> = Vec::new();
         for s in self.slots.values_mut() {
             let tall = s.size.1 as f32;
@@ -202,7 +236,7 @@ impl Pictures {
 }
 
 /// The files, and the styles of all elements of drawings in the page.
-type Known<'a> = (&'a HashMap<Rc<str>, File>, &'a HashMap<NodeId, Rc<Style>>);
+type Known<'a> = (&'a HashMap<Rc<str>, File>, &'a HashMap<NodeId, Rc<Style>>, &'a HashMap<NodeId, Board>);
 
 fn make(files: Known, art: &Art, size: (u32, u32), doc: &Document, fonts: &Fonts) -> Option<Image> {
     match art {
@@ -212,6 +246,11 @@ fn make(files: Known, art: &Art, size: (u32, u32), doc: &Document, fonts: &Fonts
             _ => None,
         },
         Art::Svg(n, style) => Some(svg::draw(doc, *n, size, style, Some(fonts), Some(&files.1))),
+        Art::Canvas(n) => {
+            let own = files.2.get(n)?.image();
+            let m = [size.0 as f32 / own.w as f32, 0.0, 0.0, size.1 as f32 / own.h as f32, 0.0, 0.0];
+            Some(if (own.w, own.h) == size { own } else { turned(&own, &m, &[0.0, 0.0, own.w as f32, own.h as f32], (own.w, own.h), size) })
+        }
         Art::Sign(c, thick, color) => Some(signs::draw(*c, size, *thick, *color)),
         Art::Letter(c) => decode(&fonts.picture(*c)?, MOST, size).ok(),
         Art::Gradient(g, text) => Some(gradient(g, *text, size)),
@@ -258,6 +297,9 @@ fn make(files: Known, art: &Art, size: (u32, u32), doc: &Document, fonts: &Fonts
 }
 
 impl Gallery for Pictures {
+    fn has_canvas(&self, n: NodeId) -> bool {
+        self.boards.contains_key(&n)
+    }
     fn natural(&self, url: &str) -> Option<Natural> {
         match self.files.get(url)? {
             File::Pixels(_, n) | File::Drawing(_, n) => Some(*n),
@@ -315,7 +357,7 @@ impl Pictures {
                 }
                 Key::Url(u.clone())
             }
-            Art::Svg(n, _) => Key::Svg(*n, self.versions.get(n).copied().unwrap_or(0) + self.epoch),
+            Art::Svg(n, _) | Art::Canvas(n) => Key::Svg(*n, self.versions.get(n).copied().unwrap_or(0) + self.epoch),
             Art::Sign(c, thick, color) => Key::Sign(*c, thick.to_bits(), color.0),
             Art::Letter(c) => Key::Letter(*c),
             Art::Gradient(g, c) => Key::Gradient(format!("{g:?}{c:?}")),

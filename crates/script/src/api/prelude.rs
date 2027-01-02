@@ -16,7 +16,7 @@ pub const FUNCTIONS: &[(&str, NativeFn)] = &[
     ("refuses", refuses), ("sheet", sheet), ("sheetMark", sheet_mark), ("hold", hold), ("looks", looks), ("zone", zone), ("useSheets", use_sheets), ("styleOf", style_of), ("setStyleText", set_style_text), ("entries", entries),
     ("isBusy", is_busy), ("setState", set_state), ("wrong", wrong), ("startOf", start_of), ("isNode", is_node), ("copyNode", copy_node),
     ("handler", handler), ("setHandler", set_handler), ("decodeBody", decode_body), ("bytes", bytes), ("pageSize", page_size),
-    ("go", go), ("readDocument", read_document), ("write", write), ("box", box_of), ("upgrade", upgrade), ("supports", supports),
+    ("canvas", canvas), ("color", color), ("go", go), ("readDocument", read_document), ("write", write), ("box", box_of), ("upgrade", upgrade), ("supports", supports),
     ("iterators", iterators), ("latin", latin), ("internalsOf", internals_of), ("userAgent", user_agent), ("fixBase", fix_base), ("isPage", is_page), ("isDark", is_dark),
     ("workerName", worker_name), ("workerUrl", worker_url), ("workerModule", worker_module), ("startWorker", start_worker), ("send", send), ("endWorker", end_worker), ("forget", forget), ("runText", run_text),
 ];
@@ -499,6 +499,27 @@ host!(is_page, cx, c, {
     Ok((n == cx.doc().root()).into())
 });
 host!(is_dark, cx, _c, Ok(cx.w.show().is_some_and(|s| s.is_dark()).into()));
+// `$.color(text)`: four bytes, or null for what is no color.
+host!(color, cx, c, {
+    let t = breener_css::syntax::tokens(&text(cx, c, 0)?);
+    let found = breener_css::values::color(breener_css::syntax::trim(&t), &breener_css::values::Context::default());
+    Ok(match found {
+        Some(breener_css::Color::Is(own)) => own.0.iter().fold(vec![], |mut v: Vec<Value>, n| { v.push(number(f64::from(*n))); v }),
+        Some(breener_css::Color::Current) => [0, 0, 0, 255].map(|n| number(f64::from(n))).to_vec(),
+        None => return Ok(Value::Null),
+    }).map(|v| cx.vm.new_array(v).into())
+});
+// `$.canvas(element, order, numbers, text, bytes, another canvas)`: null, or a buffer with what was asked for.
+host!(canvas, cx, c, {
+    let n = node(cx, c, 0)?;
+    let (name, said) = (text(cx, c, 1)?, maybe(cx, c, 3)?.unwrap_or_default());
+    let (numbers, bytes, from) = (c.arg(cx.vm, 2), c.arg(cx.vm, 4), c.arg(cx.vm, 5));
+    let numbers: Vec<f64> = cx.vm.bytes_of(numbers).unwrap_or_default().chunks_exact(8).map(|b| f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])).collect();
+    let bytes = cx.vm.bytes_of(bytes).unwrap_or_default();
+    let from = cx.node_of(from);
+    let out = cx.w.show().and_then(|s| s.canvas(n, &crate::show::Order { name: &name, numbers: &numbers, text: &said, bytes: &bytes, from }));
+    Ok(out.map_or(Value::Null, |b| cx.vm.new_array_buffer(b).into()))
+});
 host!(page_size, cx, _c, {
     let (w, h) = cx.w.show().map_or((0.0, 0.0), |s| { let w = s.window(); (w.0, w.1) });
     let _ = Target::Window;

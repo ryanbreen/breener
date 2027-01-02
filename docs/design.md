@@ -168,7 +168,11 @@ children stand in their slots. Dialogs and popovers are in a layer above the pag
 Errors in a script of another origin tell the page only that there was one. `localStorage`, `sessionStorage`, and cookies last for one page, in memory: a
 later round gives them a place.
 
-**What scripts do not get yet:** a page in a frame is shown without its scripts being run, a canvas has no drawing, and there is no sound, video, WebGL,
+A canvas is drawn in the page's process, with the code that fills the paths of SVG, and the window gets its pixels as it gets those of a picture. All canvases
+of a page have 16 million pixels together. A canvas on which a picture from an address was drawn cannot be read again, even if the picture is the page's own:
+where it came from in the end is not known there. There are no shadows and no filters on it yet.
+
+**What scripts do not get yet:** a page in a frame is shown without its scripts being run, and there is no sound, video, WebGL,
 WebAssembly, or service worker. Each is absent, so that pages can ask.
 
 ## Where the next parts go

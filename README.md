@@ -6,8 +6,8 @@ A web browser written in Rust, for macOS and [Breenix](https://github.com/ryanbr
 crate of anybody else is used.
 
 Articles, documentation, standards, blogs, and old pages can be read, with tabs, history, search on the page, zoom, and dark pages.
-Scripts run, with Wonderland's own engine, so pages that are programs work too: lists of tasks, searches, menus, and maps that are made of
-pictures. There are no forms that are sent, no cookies that stay, no canvas, and no video yet.
+Scripts run, with Wonderland's own engine, so pages that are programs work too: lists of tasks, searches, menus, and charts. There are no
+forms that are sent, no cookies that stay, and no video yet.
 
 - [How it is built](docs/design.md), and what is only planned
 - [The tests, and how many pass](docs/tests.md)

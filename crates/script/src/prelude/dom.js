@@ -1448,13 +1448,9 @@
     get [name]() { const n = +/^[ \t\n\f\r]*\+?(\d+)|$/.exec(this.getAttribute(name) ?? '')[1]; return n <= 0x7FFFFFFF ? n : usual; },
     set [name](v) { v >>>= 0; this.setAttribute(name, v > 0x7FFFFFFF ? usual : v); },
   });
+  // `canvas.js` has the rest, and hears of a new size.
   add('HTMLCanvasElement', side('width', 300));
   add('HTMLCanvasElement', side('height', 150));
-  add('HTMLCanvasElement', {
-    getContext() { need(arguments, 1, 'getContext'); return null; },
-    toDataURL() { return 'data:,'; },
-    toBlob(f) { need(arguments, 1, 'toBlob'); $.task(() => f(null)); },
-  });
   add('HTMLImageElement', {
     decode() {
       return new Promise((done, bad) => {

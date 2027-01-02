@@ -32,6 +32,8 @@ pub enum Ink {
     /// BACK goes from the pixels to the units of the gradient. SPREAD: 0 stays, 1 starts again, 2 goes back.
     Straight { back: Matrix, from: Point, to: Point, stops: Vec<Stop>, spread: u8 },
     Round { back: Matrix, center: Point, focus: Point, r: f32, stops: Vec<Stop>, spread: u8 },
+    /// A part of a picture, which can come again along X and along Y. BACK goes to its pixels.
+    Picture { back: Matrix, cut: [f32; 4], again: [bool; 2], smooth: bool, part: f32, image: Rc<Image> },
 }
 pub struct Stroke {
     pub width: f32,
@@ -99,6 +101,20 @@ impl Path {
         }).collect())
     }
 
+    /// As numbers: what each part is, and then its points.
+    pub fn spell(&self, out: &mut Vec<f64>) {
+        for s in &self.0 {
+            let (kind, points): (f64, &[Point]) = match s {
+                Seg::Go(p) => (0.0, &[*p]),
+                Seg::To(p) => (1.0, &[*p]),
+                Seg::Quad(p, q) => (2.0, &[*p, *q]),
+                Seg::Cubic(p, q, r) => (3.0, &[*p, *q, *r]),
+                Seg::Close => (4.0, &[]),
+            };
+            out.push(kind);
+            out.extend(points.iter().flat_map(|p| [f64::from(p.0), f64::from(p.1)]));
+        }
+    }
     /// The corners of a box around all its points.
     pub fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
         let mut out: Option<(f32, f32, f32, f32)> = None;
@@ -352,9 +368,17 @@ impl Canvas {
         self.clip = clip;
     }
 
+    /// What is open now.
+    pub fn open(&self) -> Option<Rc<Vec<f32>>> {
+        self.clip.clone()
+    }
     pub fn fill(&mut self, path: &Path, rule: Rule, ink: &Ink) {
+        self.fill_as(path, rule, ink, 0);
+    }
+    /// Fill a path in one of the ways of `over`.
+    pub fn fill_as(&mut self, path: &Path, rule: Rule, ink: &Ink, mode: u8) {
         let table = match ink {
-            Ink::Flat(_) => Vec::new(),
+            Ink::Flat(_) | Ink::Picture { .. } => Vec::new(),
             Ink::Straight { stops, .. } | Ink::Round { stops, .. } => ramp(stops),
         };
         let (w, h) = (self.w, self.h);
@@ -376,26 +400,87 @@ impl Canvas {
                         let p = apply(back, x, y);
                         pick(&table, round_place(p, *center, *focus, *r), *spread)
                     }
+                    Ink::Picture { back, cut, again, smooth, part, image } => look_up(image, apply(back, x, y), *cut, *again, *smooth).map(|n| n * part),
                 };
-                let keep = 1.0 - c[3] * part;
                 let own = &mut pixels[at];
-                for k in 0..4 {
-                    own[k] = own[k] * keep + c[k] * part;
+                if mode == 0 {
+                    let keep = 1.0 - c[3] * part;
+                    for k in 0..4 {
+                        own[k] = own[k] * keep + c[k] * part;
+                    }
+                } else {
+                    *own = over(mode, *own, c, part);
                 }
             }
         });
     }
 
     pub fn image(self) -> Image {
-        let mut opaque = true;
-        let pixels = self.pixels.iter().map(|p| {
-            let a = p[3].clamp(0.0, 1.0);
-            opaque &= a > 0.998;
-            let c = |n: usize| if a > 0.0 { (p[n] / a * 255.0 + 0.5).clamp(0.0, 255.0) as u8 } else { 0 };
-            [c(0), c(1), c(2), (a * 255.0 + 0.5) as u8]
-        }).collect();
+        self.copy()
+    }
+    pub fn copy(&self) -> Image {
+        let pixels: Vec<[u8; 4]> = (0..self.pixels.len()).map(|n| self.point(n)).collect();
+        let opaque = pixels.iter().all(|p| p[3] == 255);
         Image { w: self.w as u32, h: self.h as u32, pixels, opaque }
     }
+    pub fn point(&self, at: usize) -> [u8; 4] {
+        let p = &self.pixels[at];
+        let a = p[3].clamp(0.0, 1.0);
+        let c = |n: usize| if a > 0.0 { (p[n] / a * 255.0 + 0.5).clamp(0.0, 255.0) as u8 } else { 0 };
+        [c(0), c(1), c(2), (a * 255.0 + 0.5) as u8]
+    }
+    pub fn set_point(&mut self, at: usize, p: [u8; 4]) {
+        self.pixels[at] = premultiplied(Rgba(p));
+    }
+}
+
+/// What comes of a pixel OWN and a color C of which PART is inside (Compositing and Blending, section 9.1). Outside of the path everything stays.
+fn over(mode: u8, own: [f32; 4], c: [f32; 4], part: f32) -> [f32; 4] {
+    let (new, old) = (c[3], own[3]);
+    // How much of the new color counts, and of the old one.
+    let (a, b) = match mode {
+        1 => (0.0, 1.0 - new),
+        2 => (1.0 - old, 1.0),
+        3 => (old, 1.0 - new),
+        4 => (1.0, 1.0),
+        5 => (1.0, 0.0),
+        6 => (old, 0.0),
+        7 => (1.0 - old, 0.0),
+        8 => (0.0, new),
+        9 => (1.0 - old, new),
+        10 => (1.0 - old, 1.0 - new),
+        _ => (1.0, 1.0 - new),
+    };
+    [0, 1, 2, 3].map(|k| {
+        let whole = match mode {
+            // Multiply, and screen.
+            11 => c[k] * own[k] + c[k] * (1.0 - old) + own[k] * (1.0 - new),
+            12 => c[k] + own[k] - c[k] * own[k],
+            _ => c[k] * a + own[k] * b,
+        };
+        (own[k] + (whole - own[k]) * part).min(1.0)
+    })
+}
+
+/// The color of a picture at a place in its own pixels.
+fn look_up(image: &Image, p: Point, [x, y, w, h]: [f32; 4], again: [bool; 2], smooth: bool) -> [f32; 4] {
+    let near = |n: f32, from: f32, long: f32, again: bool| -> Option<f32> {
+        let n = n - from;
+        if again { Some(from + n.rem_euclid(long.max(1e-3))) } else { (n >= -0.01 && n <= long + 0.01).then_some(from + n) }
+    };
+    let (Some(px), Some(py)) = (near(p.0, x, w, again[0]), near(p.1, y, h, again[1])) else { return [0.0; 4] };
+    let at = |x0: f32, y0: f32| {
+        let side = |n: f32, from: f32, long: f32, most: u32| n.clamp(from.floor(), (from + long - 0.01).floor().max(from.floor())).clamp(0.0, (most.max(1) - 1) as f32) as usize;
+        image.pixels.get(side(y0, y, h, image.h) * image.w as usize + side(x0, x, w, image.w)).map_or([0.0; 4], |c| premultiplied(Rgba(*c)))
+    };
+    if !smooth {
+        return at(px.floor(), py.floor());
+    }
+    let (fx, fy) = (px - 0.5, py - 0.5);
+    let (x0, y0) = (fx.floor(), fy.floor());
+    let (kx, ky) = (fx - x0, fy - y0);
+    let (a, b, c, d) = (at(x0, y0), at(x0 + 1.0, y0), at(x0, y0 + 1.0), at(x0 + 1.0, y0 + 1.0));
+    [0, 1, 2, 3].map(|k| (a[k] * (1.0 - kx) + b[k] * kx) * (1.0 - ky) + (c[k] * (1.0 - kx) + d[k] * kx) * ky)
 }
 
 fn apply(m: &Matrix, x: usize, y: usize) -> Point {

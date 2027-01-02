@@ -24,6 +24,8 @@ const LONG: usize = 512;
 pub enum Art {
     Url(Rc<str>),
     Svg(NodeId, Rc<Style>),
+    /// What a script drew on a canvas.
+    Canvas(NodeId),
     /// A sign of a formula, with lines so thick in pixels.
     Sign(char, f32, Rgba),
     Gradient(Rc<Gradient>, Rgba),
@@ -54,6 +56,8 @@ pub enum Change {
 /// Who has the pictures. Sizes are in pixels of the screen, and places in those of CSS.
 pub trait Gallery {
     fn natural(&self, url: &str) -> Option<Natural>;
+    /// Whether a script draws on this canvas.
+    fn has_canvas(&self, n: NodeId) -> bool;
     /// The number of a picture in this size, which is so far down the page or always to be seen. None if it is not
     /// there yet or never will be.
     fn number(&mut self, art: &Art, size: (u32, u32), y: Option<f32>) -> Option<u32>;
@@ -1241,14 +1245,10 @@ impl<'a> Painter<'a> {
             What::Image(u) => Art::Url(u.clone()),
             What::Svg(n) => Art::Svg(*n, tree[f.id].style.clone()),
             What::Frame { .. } => {
-                // One that would show something says that it does not.
-                self.easel.loose += 1;
-                let doc: &'a Document = self.doc;
-                let has = |n: &str| tree[f.id].node.and_then(|k| doc.el(k)).is_some_and(|e| e.attr(breener_dom::Atom::new(n)).is_some_and(|v| !v.is_empty()));
-                if has("src") || has("srcdoc") || has("data") {
-                    self.rect(room, Rgba([128, 128, 128, 40]), env.fade);
+                match tree[f.id].node.filter(|n| self.art.has_canvas(*n)) {
+                    Some(n) => Art::Canvas(n),
+                    None => return self.frame(f.id, room, env),
                 }
-                return;
             }
             What::Check { round, on } => {
                 let side = room[2].min(room[3]);
@@ -1300,6 +1300,18 @@ impl<'a> Painter<'a> {
             });
         }
         self.link(f.id, [x, y, f.w, f.h]);
+    }
+}
+
+impl<'a> Painter<'a> {
+    /// A frame whose page is not shown. One that would show something says that it does not.
+    fn frame(&mut self, id: BoxId, room: Rect, env: &Env) {
+        self.easel.loose += 1;
+        let doc: &'a Document = self.doc;
+        let has = |n: &str| self.tree[id].node.and_then(|k| doc.el(k)).is_some_and(|e| e.attr(breener_dom::Atom::new(n)).is_some_and(|v| !v.is_empty()));
+        if has("src") || has("srcdoc") || has("data") {
+            self.rect(room, Rgba([128, 128, 128, 40]), env.fade);
+        }
     }
 }
 

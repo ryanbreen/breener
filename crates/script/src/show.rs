@@ -23,6 +23,17 @@ pub struct Sizes {
     pub fixed: bool,
 }
 
+/// What a script wants of a canvas.
+pub struct Order<'a> {
+    pub name: &'a str,
+    pub numbers: &'a [f64],
+    pub text: &'a str,
+    /// Pixels to put there.
+    pub bytes: &'a [u8],
+    /// Another canvas, whose pixels are used.
+    pub from: Option<NodeId>,
+}
+
 pub trait Show {
     /// The boxes of a node, one for each line that it is on.
     fn boxes(&self, n: NodeId) -> Vec<Box4>;
@@ -47,4 +58,6 @@ pub trait Show {
     fn scroll_part(&self, n: NodeId, x: f32, y: f32);
     /// How large a picture is by itself, and whether it is there, or failed.
     fn picture(&self, url: &str) -> (Option<(f32, f32)>, bool);
+    /// Something for the canvas that N is, or what it has. None if there is no such thing to do.
+    fn canvas(&self, n: NodeId, order: &Order) -> Option<Vec<u8>>;
 }
