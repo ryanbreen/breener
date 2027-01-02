@@ -86,6 +86,8 @@ words! {
         ZoomIn "zoom-in" ZoomOut "zoom-out"
     }
     PointerEvents { Auto "auto" None "none" }
+    /// Whether a control looks like one of the browser, like a plain box, or like a field without the small arrows.
+    Appearance { Auto "auto" None "none" Textfield "textfield" }
     Variant { Normal "normal" SmallCaps "small-caps" AllSmallCaps "all-small-caps" }
     Isolation { Auto "auto" Isolate "isolate" }
 }
@@ -339,6 +341,8 @@ properties! {
     Visibility "visibility" yes [visibility]
     Cursor "cursor" yes [cursor]
     PointerEvents "pointer-events" yes [pointer_events]
+    AccentColor "accent-color" yes [accent]
+    CaretColor "caret-color" yes [caret]
     ListStyleType "list-style-type" yes [list_style]
     ListStylePosition "list-style-position" yes [list_position]
     ListStyleImage "list-style-image" yes [list_image]
@@ -459,6 +463,7 @@ properties! {
     GridRowEnd "grid-row-end" no [grid_lines[2]]
     GridColumnEnd "grid-column-end" no [grid_lines[3]]
     ObjectFit "object-fit" no [object_fit]
+    Appearance "appearance" no [appearance]
     ObjectPosition "object-position" no [object_position]
     ColumnCount "column-count" no [column_count]
     ColumnWidth "column-width" no [column_width]
@@ -540,6 +545,9 @@ pub struct Style {
     pub visibility: Visibility,
     pub cursor: Cursor,
     pub pointer_events: PointerEvents,
+    /// The colors of what is ticked, and of the line where somebody writes. None for the usual ones.
+    pub accent: Option<Color>,
+    pub caret: Option<Color>,
     pub list_style: ListStyle,
     pub list_position: ListPosition,
     pub list_image: Image,
@@ -650,6 +658,7 @@ pub struct Style {
     /// The start of the row, the start of the column, and their ends.
     pub grid_lines: [GridLine; 4],
     pub object_fit: ObjectFit,
+    pub appearance: Appearance,
     pub object_position: (Len, Len),
     pub column_count: Option<u32>,
     pub column_width: Option<f32>,
@@ -738,6 +747,8 @@ impl Style {
             dark_scheme: (false, false),
             underline_offset: None,
             fill: Color::Is(Rgba::BLACK),
+            accent: None,
+            caret: None,
             in_line: false,
             old_box: false,
             display: Display::Inline,
@@ -825,6 +836,7 @@ impl Style {
             grid_flow: GridFlow::default(),
             grid_lines: [GridLine::Auto, GridLine::Auto, GridLine::Auto, GridLine::Auto],
             object_fit: ObjectFit::Fill,
+            appearance: Appearance::Auto,
             object_position: (Len::Part(0.5), Len::Part(0.5)),
             column_count: None,
             column_width: None,

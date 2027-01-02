@@ -20,7 +20,7 @@ pub mod paint;
 pub mod scene;
 
 use breener_css::style::{Family, Overflow};
-use breener_css::{Cascade, Env, FontFace, Media, Sheet, Style, Styles, Tree as SheetTree};
+use breener_css::{Cascade, Env, FontFace, Media, Seen, Sheet, Style, Styles, Tree as SheetTree};
 use breener_dom::{a, Document, Kind, NodeId, Quirks};
 use breener_html::encoding::{Decoder, Encoding};
 use breener_html::Parser;
@@ -626,7 +626,7 @@ impl Page {
         }
         let Some((_, _, _, cascade)) = &self.cascade else { return };
         self.faces = cascade.fonts.clone();
-        let styles: Styles = cascade.styles(doc, None, &|s: &Style| self.fonts.units(s), &resolve);
+        let styles: Styles = cascade.styles(doc, &Seen::default(), &|s: &Style| self.fonts.units(s), &resolve);
         let styled = start.elapsed();
         let seen: RefCell<Vec<Rc<str>>> = RefCell::default();
         let natural = |u: &str| {

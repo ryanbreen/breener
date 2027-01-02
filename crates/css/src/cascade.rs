@@ -3,7 +3,7 @@
 use crate::hints;
 use crate::media::Env;
 use crate::properties::{expand, set};
-use crate::selector::{Comb, Matcher, Part, Pseudo, Selector};
+use crate::selector::{Comb, Matcher, Part, Pseudo, Seen, Selector, Uses};
 use crate::sheet::{parse, parse_inline, Block, Decl, FontFace, Resolve, Sheet, Value, What};
 use crate::style::*;
 use crate::syntax::{past_block, trim, Token};
@@ -149,6 +149,7 @@ pub struct Cascade {
     entries: Vec<Entry>,
     buckets: Buckets,
     pub fonts: Vec<FontFace>,
+    pub uses: Uses,
     env: Env,
 }
 
@@ -239,7 +240,7 @@ impl Cascade {
             flat.add(&tree.sheet, &tree.imports, Origin::Page, &[], &env, 0);
         }
         let ranks = flat.ranks();
-        let mut own = Self { entries: Vec::new(), buckets: Buckets::default(), fonts: flat.fonts, env };
+        let mut own = Self { entries: Vec::new(), buckets: Buckets::default(), fonts: flat.fonts, uses: Uses::default(), env };
         for (order, (sheet, n, origin, layer)) in flat.rules.iter().enumerate() {
             let rule = &sheet.rules[*n];
             let important = rule.block.iter().any(|d| d.important);
@@ -247,6 +248,7 @@ impl Cascade {
                 if selector.pseudo == Some(Pseudo::Other) {
                     continue;
                 }
+                own.uses.add(selector);
                 let at = own.entries.len() as u32;
                 own.entries.push(Entry {
                     selectors: rule.selectors.clone(),
@@ -284,8 +286,8 @@ impl Cascade {
     }
 
     /// The styles of all elements of a document.
-    pub fn styles(&self, doc: &Document, target: Option<NodeId>, measure: Measure, resolve: Resolve) -> Styles {
-        let matcher = Matcher::new(doc, target);
+    pub fn styles(&self, doc: &Document, seen: &Seen, measure: Measure, resolve: Resolve) -> Styles {
+        let matcher = Matcher::with(doc, seen);
         let page = hints::Page::new(doc);
         let mut out = Styles { all: Vec::new() };
         out.all.resize_with(doc.places(), || None);
@@ -367,7 +369,7 @@ impl Cascade {
                     let style = Rc::new(style);
                     let mut pseudos: Vec<(Pseudo, Rc<Style>)> = Vec::new();
                     if has_attr {
-                        for which in [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::FirstLine, Pseudo::FirstLetter, Pseudo::Placeholder] {
+                        for which in [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::FirstLine, Pseudo::FirstLetter, Pseudo::Placeholder, Pseudo::FileButton] {
                             let list: Vec<u32> = matched.iter().copied().filter(|&n| self.entries[n as usize].selector().pseudo == Some(which)).collect();
                             if !list.is_empty() {
                                 let mut own = self.compute(&style, &list, &Block::new(), None, Some(rem), measure);
@@ -818,7 +820,7 @@ mod tests {
         let text = doc.create(Kind::Text("t".into()));
         doc.append(at, text);
         let sheet = Rc::new(Tree::new(parse(css, &|u| u.into())));
-        let styles = Cascade::new(&[sheet], Env::default(), Quirks::No).styles(&doc, None, &|_| (0.5, 0.5), &|u| u.into());
+        let styles = Cascade::new(&[sheet], Env::default(), Quirks::No).styles(&doc, &Seen::default(), &|_| (0.5, 0.5), &|u| u.into());
         (*styles.of(at).expect("a style").style).clone()
     }
     fn color(css: &str) -> [u8; 4] {

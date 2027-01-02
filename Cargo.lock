@@ -34,11 +34,22 @@ name = "breener-css"
 version = "0.1.0"
 dependencies = [
  "breener-dom",
+ "breener-form",
 ]
 
 [[package]]
 name = "breener-dom"
 version = "0.1.0"
+
+[[package]]
+name = "breener-form"
+version = "0.1.0"
+dependencies = [
+ "breener-dom",
+ "breener-html",
+ "breener-url",
+ "bu-js",
+]
 
 [[package]]
 name = "breener-html"
@@ -240,6 +251,10 @@ dependencies = [
  "bu-sys",
  "libbreenix",
 ]
+
+[[package]]
+name = "bu-js"
+version = "0.1.0"
 
 [[package]]
 name = "bu-json"

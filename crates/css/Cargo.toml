@@ -11,3 +11,4 @@ workspace = true
 
 [dependencies]
 breener-dom = { path = "../dom" }
+breener-form = { path = "../form" }

@@ -10,7 +10,7 @@ use breener_dom::{a, is_space, Atom, Document, Element, NodeId, Ns};
 /// The attributes that are read here. Together with their values they say which elements look the same.
 const READ: &[&str] = &[
     "width", "height", "bgcolor", "text", "link", "background", "marginwidth", "marginheight", "topmargin", "leftmargin", "rightmargin", "bottommargin",
-    "border", "bordercolor", "cellspacing", "cellpadding", "hspace", "vspace", "size", "color", "face", "align", "start", "value", "noshade", "rows", "cols",
+    "border", "bordercolor", "cellspacing", "cellpadding", "hspace", "vspace", "size", "color", "face", "align", "start", "value", "noshade", "rows", "cols", "multiple",
 ];
 const SVG: &[&str] = &["fill", "color", "display", "visibility", "opacity", "font-size", "font-family", "font-weight", "width", "height"];
 
@@ -245,6 +245,13 @@ pub(crate) fn hints(doc: &Document, id: NodeId, e: &Element, page: &Page, resolv
             let count = |name, other| get(name).and_then(whole).filter(|n| *n > 0).unwrap_or(other).min(1000) as f32;
             put(Prop::FieldWidth, vec![Token::Dim(count(a::COLS, 20) * 0.61 + 0.4, "em".into())]);
             put(Prop::Height, vec![Token::Dim(count(a::ROWS, 2) * 1.2 + 0.4, "em".into())]);
+        }
+        a::SELECT => {
+            // A list shows so many of its rows, and one of a single row opens when it is used.
+            let rows = breener_form::rows(doc, id);
+            if rows > 1 || breener_form::is_multiple(doc, id) {
+                put(Prop::Height, tokens(&format!("calc({} * (1.25em + 2px))", rows.min(1000))));
+            }
         }
         a::HR => {
             if let Some(l) = length(a::WIDTH) {

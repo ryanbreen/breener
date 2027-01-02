@@ -824,6 +824,15 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
         P::GridRowEnd => s.grid_lines[2] = grid_line(t, c)?,
         P::GridColumnEnd => s.grid_lines[3] = grid_line(t, c)?,
         P::ObjectFit => s.object_fit = read!(ObjectFit),
+        P::Appearance => s.appearance = match w? {
+            "none" => Appearance::None,
+            "textfield" => Appearance::Textfield,
+            "auto" | "base-select" | "button" | "checkbox" | "listbox" | "menulist" | "menulist-button" | "meter" | "progress-bar" | "push-button" | "radio"
+            | "searchfield" | "slider-horizontal" | "square-button" | "textarea" => Appearance::Auto,
+            _ => return None,
+        },
+        P::AccentColor => s.accent = if w == Some("auto") { None } else { Some(color(t, c)?) },
+        P::CaretColor => s.caret = if w == Some("auto") { None } else { Some(color(t, c)?) },
         P::ObjectPosition => {
             let (x, y) = sides(t)?;
             s.object_position = (side(&x, c, ["left", "right"])?, side(&y, c, ["top", "bottom"])?);
@@ -1332,6 +1341,7 @@ pub fn modern(name: &str) -> &str {
         "-webkit-hyphens" | "-moz-hyphens" => "hyphens",
         "-webkit-column-break-inside" | "page-break-inside" => "break-inside",
         "text-wrap-style" => "text-wrap",
+        "-webkit-appearance" | "-moz-appearance" => "appearance",
         own => own.strip_prefix("-webkit-").filter(|rest| {
             matches!(*rest, "box-sizing" | "transform" | "border-radius" | "box-shadow" | "flex" | "flex-direction" | "flex-wrap" | "flex-flow"
                 | "flex-grow" | "flex-shrink" | "flex-basis" | "order" | "justify-content" | "align-items" | "align-self" | "align-content"
