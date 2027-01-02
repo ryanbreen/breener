@@ -9,6 +9,7 @@
 //! | `scroll Y`, in pixels of CSS | `scroll`, with the place it came to |
 //! | `picture FILE` | `picture`, after what is seen of the page was written there as PNG |
 //! | `roll STEP` | `roll`, with the time of each frame, while the page went so far with each of them |
+//! | `frames` | `frames`, with the milliseconds that the window itself took for each frame of the last `roll` |
 //! | `quit` | |
 //!
 //! The end of its input is the end of the window, unless nothing was ever said there. Times are in milliseconds since 1970, as the clock of the system has them.
@@ -32,6 +33,8 @@ pub struct Remote {
     rest: bool,
     /// How far each frame goes, and when they were.
     roll: Option<(f32, Vec<f64>)>,
+    /// How long the window took for each of them, until the graphics device had it.
+    frames: Vec<f64>,
 }
 
 /// The timer for `rest`, and how long nothing may come, in milliseconds.
@@ -47,6 +50,12 @@ fn say(text: &str) {
 impl Remote {
     pub fn rolls(&self) -> bool {
         self.roll.is_some()
+    }
+    /// A frame is drawn.
+    pub fn made(&mut self) {
+        if let Some(began) = self.roll.as_ref().and_then(|r| r.1.last()) {
+            self.frames.push(now() - began);
+        }
     }
 }
 
@@ -76,7 +85,14 @@ impl Window {
                     Ok(()) => "picture".to_owned(),
                     Err(e) => format!("bad picture: {e}"),
                 }),
-                "roll" => self.remote.get_or_insert_default().roll = Some((rest.parse().unwrap_or(60.0), Vec::new())),
+                "roll" => {
+                    let r = self.remote.get_or_insert_default();
+                    (r.roll, r.frames) = (Some((rest.parse().unwrap_or(60.0), Vec::new())), Vec::new());
+                }
+                "frames" => {
+                    let all: Vec<String> = self.remote.iter().flat_map(|r| &r.frames).map(|t| format!("{t:.2}")).collect();
+                    say(&format!("frames {}", all.join(" ")));
+                }
                 "quit" => ui.quit(),
                 _ => say("bad word"),
             }

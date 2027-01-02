@@ -1433,6 +1433,9 @@ impl App for Window {
             menu.draw(fb, theme);
         }
         self.tooltip.draw(fb, theme);
+        if let Some(r) = &mut self.remote {
+            r.made();
+        }
     }
 
     fn tree(&self) -> Tree {
