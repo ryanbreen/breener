@@ -183,7 +183,7 @@ pub fn size(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
 }
 
 /// The place of a fragment inside one at X and Y, with all that moves it.
-fn corner(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
+pub fn corner(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
     let (mut x, mut y) = (x + f.x + f.shift.0, y + f.y + f.shift.1);
     if matches!(f.piece, Piece::Box) {
         let s = &tree[f.id].style;

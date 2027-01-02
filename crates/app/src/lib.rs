@@ -6,6 +6,7 @@ pub mod child;
 pub mod draw;
 mod icons;
 pub mod picture;
+pub mod remote;
 pub mod script;
 pub mod window;
 mod words;

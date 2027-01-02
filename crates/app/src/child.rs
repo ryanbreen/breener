@@ -19,6 +19,8 @@ pub enum News {
     /// From the page with this number.
     Page(u64, FromPage),
     PageGone(u64),
+    /// A line from the program that started this one.
+    Told(String),
     /// A file of this computer, for a request of a page: its bytes, or why there are none.
     File(u64, u32, io::Result<Vec<u8>>),
 }

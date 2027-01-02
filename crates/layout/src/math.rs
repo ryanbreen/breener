@@ -357,7 +357,7 @@ impl Layout<'_> {
                     *own += w;
                 }
                 _ => {
-                    let mut f = Frag::new(id, Piece::Text(Text { shown: String::from(c).into(), says: None, face, size, spacing: 0.0, pinned: Vec::new(), blank: false }));
+                    let mut f = Frag::new(id, Piece::Text(Text { shown: String::from(c).into(), says: None, face, size, spacing: 0.0, pinned: Vec::new(), blank: false, sign: false }));
                     // From the line that the letters stand on, for now.
                     (f.x, f.y, f.w, f.h, f.base) = (x, -m.ascent, w, m.ascent + m.descent, Some(m.ascent));
                     out.push(f);

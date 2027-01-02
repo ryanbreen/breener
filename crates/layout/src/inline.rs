@@ -1338,6 +1338,6 @@ impl Drawn<'_, '_> {
         let says = changed.then(|| chars.iter().filter(|c| !breener_text::is_invisible(**c)).collect::<String>().into());
         let spacing = self.layout.style(b.id).letter_spacing;
         let pinned = self.layout.fonts.pinned(b.face, b.size, spacing, &shown);
-        Text { shown: shown.into(), says, face: b.face, size: b.size, spacing, pinned, blank: l.blank }
+        Text { shown: shown.into(), says, face: b.face, size: b.size, spacing, pinned, blank: l.blank, sign: false }
     }
 }

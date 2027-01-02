@@ -41,6 +41,17 @@ pub struct Times {
     pub parts: [u32; 4],
 }
 
+/// What of a page was on the screen already, for the one that asked to know it.
+#[derive(Clone, Copy, Default)]
+pub struct Drawn {
+    /// How many scenes there were before its own.
+    pub from: u64,
+    pub first: bool,
+    /// The area of the largest thing that was seen.
+    pub most: f32,
+    pub whole: bool,
+}
+
 pub struct Tab {
     pub number: u64,
     /// This load of a page. Each has a process of its own.
@@ -62,6 +73,7 @@ pub struct Tab {
     pub brush: Brush,
     pub zoom: f32,
     pub times: Times,
+    pub drawn: Drawn,
     told: f32,
     /// The requests of this page that are not answered yet: the network's number, and the page's.
     asked: HashMap<u32, u32>,
@@ -97,6 +109,9 @@ pub struct Browser {
     /// A process that waits for the next page, so that it need not start then.
     spare: Option<(u64, Process<ToPage>)>,
     pub closed: Vec<Entry>,
+    /// What another program said, and where the elements of the page stand, if it asked for that.
+    pub told: Vec<String>,
+    pub places: Option<String>,
 }
 
 impl Browser {
@@ -118,6 +133,8 @@ impl Browser {
             fonts: HashMap::new(),
             spare: None,
             closed: Vec::new(),
+            told: Vec::new(),
+            places: None,
         };
         new.prepare();
         Ok(new)
@@ -125,6 +142,21 @@ impl Browser {
     /// What has a byte waiting when there is news.
     pub fn bell(&self) -> &PipeReader {
         &self.hear
+    }
+    /// Take lines from the standard input from now on, and what its end means.
+    pub fn obey(&self) {
+        let inbox = self.inbox.clone();
+        std::thread::spawn(move || {
+            let lines = std::io::stdin().lines().map_while(Result::ok).map(|line| inbox.put(News::Told(line))).count();
+            if lines > 0 {
+                inbox.put(News::Told("quit".into()));
+            }
+        });
+    }
+    pub fn ask_places(&self) {
+        if let Some(p) = self.tab().and_then(|t| t.page.as_ref()) {
+            p.say(ToPage::Places);
+        }
     }
     pub fn net_pid(&self) -> Option<u32> {
         self.net.as_ref().map(Process::pid)
@@ -175,6 +207,7 @@ impl Browser {
             brush: Brush::default(),
             zoom: self.tab().map_or(1.0, |t| t.zoom),
             times: Times::default(),
+            drawn: Drawn::default(),
             told: 0.0,
             asked: HashMap::new(),
             mode: Mode::Usual,
@@ -297,6 +330,7 @@ impl Browser {
         (tab.mode, tab.wanted) = (mode, scroll.filter(|s| *s > 0.0));
         tab.title = String::new();
         tab.times = Times { began: Some(Instant::now()), ..Times::default() };
+        tab.drawn = Drawn { from: tab.turn, ..Drawn::default() };
         tab.told = 0.0;
         self.prepare();
     }
@@ -411,6 +445,10 @@ impl Browser {
                     self.asked.remove(&id);
                 }
                 changed
+            }
+            News::Told(line) => {
+                self.told.push(line);
+                false
             }
             News::NetGone => {
                 self.net = None;
@@ -534,6 +572,10 @@ impl Browser {
                     self.scroll_to(at, y);
                 }
                 shown
+            }
+            FromPage::Places { text } => {
+                self.places = Some(text);
+                false
             }
             FromPage::Times { parts } => {
                 self.tabs[at].times.parts = parts;

@@ -419,7 +419,7 @@ impl Layout<'_> {
         let whole: f32 = widths.iter().sum();
         let mut x = if s.is_rtl() { frag.w - frag.border[1] - frag.padding[1] } else { frag.border[3] + frag.padding[3] - whole };
         for ((face, text), w) in parts.into_iter().zip(widths) {
-            let text = Text { shown: text.into(), says: None, face, size, spacing: 0.0, pinned: Vec::new(), blank: true };
+            let text = Text { shown: text.into(), says: None, face, size, spacing: 0.0, pinned: Vec::new(), blank: true, sign: true };
             let mut f = Frag::new(frag.id, Piece::Text(text));
             (f.x, f.y, f.w, f.h, f.base) = (x, base - rise.up, w, rise.up + rise.down, Some(rise.up));
             x += w;

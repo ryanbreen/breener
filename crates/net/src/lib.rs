@@ -8,7 +8,9 @@ mod known;
 
 use breener_url::Url;
 use breener_wire::{send, wire, Bytes, Wire};
-use cache::{Cache, Kept};
+use cache::Cache;
+/// A file as it came from the network, which `--save` wrote down.
+pub use cache::Kept;
 use connect::{Answer, Pool};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};

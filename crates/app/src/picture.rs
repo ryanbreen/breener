@@ -4,7 +4,7 @@ use crate::browser::{Browser, Options};
 use crate::draw::{self, Tools};
 use libgfx::surface::{Format, Rect as Area, Surface};
 use libimg::png::Image;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub struct Job {
@@ -40,7 +40,7 @@ fn settle(b: &mut Browser, whole: bool, most: Duration, quiet: Duration) {
     }
 }
 
-fn write(b: &mut Browser, tools: &mut Tools, surface: &mut Surface, path: &PathBuf) -> Result<(), Failed> {
+pub fn write(b: &mut Browser, tools: &mut Tools, surface: &mut Surface, path: &Path) -> Result<(), Failed> {
     let (w, h) = (surface.width(), surface.height());
     let scale = b.scale * b.tab().map_or(1.0, |t| t.zoom);
     if let Some(t) = b.tab_mut() {

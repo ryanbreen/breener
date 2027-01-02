@@ -1,0 +1,122 @@
+//! Where each element of a page stands, as a text that can be laid beside the same from another browser.
+//!
+//! A line for each element, in the order of the document: how deep it is, its name, and its rectangle, as
+//! `getBoundingClientRect` says it while the page is at its top. Behind that stands a rectangle for each piece of the
+//! text that is directly in it, where a line can have several. An element without a box has its name alone. What is
+//! inside of a drawing, of a list to choose from, or of the head is left out.
+
+use breener_dom::{a, Document, NodeId, Ns};
+use breener_layout::{BoxId, Frag, Piece, Tree};
+use std::collections::HashMap;
+use std::fmt::Write;
+
+type Rect = [f32; 4];
+
+fn with(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+    [x, y, (a[0] + a[2]).max(b[0] + b[2]) - x, (a[1] + a[3]).max(b[1] + b[3]) - y]
+}
+
+#[derive(Default)]
+struct Found {
+    whole: Option<Rect>,
+    lines: Vec<Rect>,
+}
+impl Found {
+    fn add(&mut self, r: Rect) {
+        // One without an area says nothing while there are others.
+        let empty = |r: Rect| r[2] == 0.0 && r[3] == 0.0;
+        self.whole = Some(match self.whole {
+            Some(w) if empty(r) => w,
+            Some(w) if !empty(w) => with(w, r),
+            _ => r,
+        });
+    }
+}
+
+/// The element whose own text is in a box. None for text that the sheets made.
+fn owner(tree: &Tree, mut id: BoxId) -> Option<NodeId> {
+    loop {
+        let b = &tree[id];
+        if b.made {
+            return None;
+        }
+        if b.node.is_some() || b.parent == id {
+            return b.node;
+        }
+        id = b.parent;
+    }
+}
+
+fn gather(tree: &Tree, f: &Frag, x: f32, y: f32, all: &mut HashMap<NodeId, Found>) {
+    let (x, y) = crate::paint::corner(tree, f, x, y);
+    let own = [x, y, f.w, f.h];
+    match f.piece {
+        Piece::Box | Piece::Shape { .. } => {
+            if let Some(n) = tree[f.id].node {
+                all.entry(n).or_default().add(own);
+            }
+        }
+        Piece::Text(ref t) => {
+            if let Some(n) = owner(tree, f.id).filter(|_| f.w > 0.0 && !t.sign) {
+                all.entry(n).or_default().lines.push(own);
+            }
+        }
+        Piece::Line => {}
+    }
+    for c in &f.children {
+        gather(tree, c, x, y, all);
+    }
+}
+
+
+pub fn list(doc: &Document, tree: &Tree, root: &Frag) -> String {
+    let mut all = HashMap::new();
+    gather(tree, root, 0.0, 0.0, &mut all);
+    let mut out = String::new();
+    let Some(html) = doc.html() else { return out };
+    let put = |out: &mut String, r: &Rect| {
+        for v in r {
+            // Without a negative zero, and with no more than the others say.
+            let _ = write!(out, " {}", (v * 100.0).round() / 100.0 + 0.0);
+        }
+    };
+    let (mut here, mut depth) = (Some(html), 0);
+    while let Some(n) = here {
+        let Some(e) = doc.el(n) else { break };
+        let _ = write!(out, "{depth} {}", e.name.as_str());
+        if let Some(f) = all.remove(&n) {
+            // The element of a text that stands in no box of its own has none either.
+            if let Some(r) = f.whole {
+                put(&mut out, &r);
+                // The text in a field is not text of the page.
+                if !e.is(a::INPUT) && !e.is(a::TEXTAREA) && !e.is(a::SELECT) {
+                    f.lines.iter().for_each(|r| put(&mut out, r));
+                }
+            }
+        }
+        out.push('\n');
+        let closed = e.ns == Ns::Svg || e.is(a::SELECT) || e.is(a::HEAD);
+        let element = |mut k: Option<NodeId>| {
+            while k.is_some_and(|n| doc.el(n).is_none()) {
+                k = k.and_then(|n| doc.next(n));
+            }
+            k
+        };
+        here = element(if closed { None } else { doc.first(n) });
+        if here.is_some() {
+            depth += 1;
+            continue;
+        }
+        let mut at = n;
+        while at != html && here.is_none() {
+            here = element(doc.next(at));
+            if here.is_none() {
+                let Some(up) = doc.parent(at) else { break };
+                at = up;
+                depth -= 1;
+            }
+        }
+    }
+    out
+}

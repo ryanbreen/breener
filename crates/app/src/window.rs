@@ -3,6 +3,8 @@
 use crate::browser::{Browser, Options};
 use crate::draw::{self, Mark, Place, Tools};
 use crate::icons;
+use crate::picture;
+use crate::remote::{self, Remote};
 use crate::words::Words;
 use breener_page::scene::{Item, Layer, Scene};
 use breener_url::Url;
@@ -22,9 +24,10 @@ use libbui::widget::text_field::{TextEvent, TextField};
 use libbui::widget::tooltip::{Hint, Tooltip};
 use libbui::widget::Widget;
 use libbui::{drawing, Key, KeyInput, WidgetEvent};
-use libgfx::surface::Rect as Area;
+use libgfx::surface::{Format, Rect as Area};
 use std::ops::Range;
 use std::os::fd::AsRawFd;
+use std::path::Path;
 use std::rc::Rc;
 
 /// The window's size at first, in logical units.
@@ -142,6 +145,9 @@ pub struct Window {
     title: String,
     dark: bool,
     focused: bool,
+    /// Another program uses this window, and the size that it wants a page to have.
+    pub remote: Option<Remote>,
+    pub fixed: Option<(u32, u32)>,
 }
 
 /// An address as people read it: what is in it that the standard writes with percent signs is shown as it is.
@@ -231,6 +237,8 @@ impl Window {
             title: String::new(),
             dark,
             focused: true,
+            remote: None,
+            fixed: None,
         })
     }
 
@@ -285,7 +293,8 @@ impl Window {
             f.down.set_rect(Rect::new(inner.right() - 2 * high, inner.y, high, high));
             f.up.set_rect(Rect::new(inner.right() - 3 * high, inner.y, high, high));
         }
-        self.b.resize((page.w as f32, page.h as f32), self.scale as f32, self.dark);
+        let size = self.fixed.map_or((page.w as f32, page.h as f32), |(w, h)| (w as f32, h as f32));
+        self.b.resize(size, self.scale as f32, self.dark);
     }
 
     /// Make everything around the page agree with the tab that is seen.
@@ -363,7 +372,7 @@ impl Window {
         self.animate(ui);
     }
     fn animate(&self, ui: &mut Ui) {
-        ui.set_animating(self.goal.is_some() || self.press.as_ref().is_some_and(|p| p.moved) && !self.page().contains(self.at.0, self.at.1));
+        ui.set_animating(self.goal.is_some() || self.remote.as_ref().is_some_and(Remote::rolls) || self.press.as_ref().is_some_and(|p| p.moved) && !self.page().contains(self.at.0, self.at.1));
     }
 
     fn set_focus(&mut self, focus: Focus) {
@@ -1165,7 +1174,7 @@ impl Window {
     }
 
     fn frame(&mut self, elapsed: u64) -> bool {
-        let mut changed = false;
+        let mut changed = self.roll();
         if let Some(goal) = self.goal {
             let now = self.b.tab().map_or(0.0, |t| t.scroll.1);
             let goal = goal.clamp(0.0, self.b.tab().map_or(0.0, |t| (t.scene.h - self.b.room(self.b.shown).1).max(0.0)));
@@ -1199,7 +1208,13 @@ impl Window {
                 ui.poll_on(vec![breengel::system::io::PollFd::new(bell, breengel::system::io::poll_events::POLLIN)]);
                 true
             }
-            UiEvent::Poll => self.b.listen(),
+            UiEvent::Poll => {
+                let changed = self.b.listen();
+                if self.remote.is_some() {
+                    self.told(ui);
+                }
+                changed
+            }
             UiEvent::Pointer(i) => self.pointer(&i, ui),
             UiEvent::SecondaryPress { x, y } => self.open_menu(x, y),
             UiEvent::OtherButton { button, pressed: false, x, y } if button == breengel::buttons::MIDDLE => {
@@ -1235,6 +1250,10 @@ impl Window {
             UiEvent::Timer { id: TOOLTIP, .. } => self.tooltip.tick(ui.now_ms()),
             UiEvent::Timer { id: TOAST, .. } => self.toast.take().is_some(),
             UiEvent::Timer { id: PROGRESS, .. } => self.b.tab().is_some_and(|t| t.loading),
+            UiEvent::Timer { id: remote::REST, .. } => {
+                self.rested(ui);
+                false
+            }
             UiEvent::Open(path) => {
                 if let Some(url) = Url::parse(&format!("file://{}", path.to_string_lossy().replace('%', "%25").replace('#', "%23").replace('?', "%3F"))) {
                     if self.b.tab().is_some_and(|t| t.url().is_none()) {
@@ -1252,6 +1271,14 @@ impl Window {
     }
 
     // ---- Drawing ----
+
+    /// What is seen of the page, without anything over it, as a PNG file.
+    pub fn write(&mut self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let (room, scale) = (self.b.room(self.b.shown), self.page_scale());
+        let device = |v: f32| (v * scale).round() as usize;
+        let mut surface = Surface::new(device(room.0), device(room.1), Format::BGRX).map_err(|e| format!("{e:?}"))?;
+        picture::write(&mut self.b, &mut self.tools, &mut surface, path)
+    }
 
     fn draw_bar(&self, fb: &mut Surface, theme: &Theme) {
         drawing::fill_rect(fb, 0, 0, self.size.0, self.top(), theme.panel_bg);
@@ -1348,6 +1375,12 @@ impl App for Window {
             }
             fb.pop_clip();
         }
+        if self.remote.is_some() {
+            let size = self.b.room(self.b.shown);
+            if let Some(t) = self.b.tab_mut() {
+                remote::drawn(t, size);
+            }
+        }
         self.draw_over(fb, theme);
         self.draw_bar(fb, theme);
         if let Some((menu, _)) = &self.menu {
@@ -1387,4 +1420,12 @@ impl App for Window {
 
 pub fn run(options: Options, addresses: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(app::run("Breener", SIZE, &mut Window::new(options, addresses)?)?)
+}
+
+/// A window that another program uses, with a page of this size in it.
+pub fn run_remote(options: Options, addresses: &[String], (w, h): (u32, u32)) -> Result<(), Box<dyn std::error::Error>> {
+    let mut window = Window::new(options, addresses)?;
+    (window.remote, window.fixed) = (Some(Remote::default()), Some((w, h)));
+    window.b.obey();
+    Ok(app::run("Breener", (w as i32, h as i32 + BAR), &mut window)?)
 }

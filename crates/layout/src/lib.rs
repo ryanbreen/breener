@@ -41,6 +41,8 @@ pub struct Text {
     pub pinned: Vec<breener_text::Pinned>,
     /// Whether a blank follows in the text.
     pub blank: bool,
+    /// Whether it is the sign of a list's item, and not of the document.
+    pub sign: bool,
 }
 #[derive(Clone, Debug)]
 pub enum Piece {

@@ -43,6 +43,9 @@ impl Brush {
             self.pictures.insert(id, (t, (w as i32, h as i32)));
         }
     }
+    pub fn has(&self, id: u32) -> bool {
+        self.pictures.contains_key(&id)
+    }
     pub fn forget(&mut self, id: u32) {
         self.pictures.remove(&id);
     }

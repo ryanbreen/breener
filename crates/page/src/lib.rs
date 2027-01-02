@@ -8,6 +8,7 @@ mod after;
 mod gallery;
 mod press;
 pub mod paint;
+mod places;
 pub mod scene;
 
 use breener_css::style::{Family, Overflow};
@@ -284,6 +285,10 @@ impl Page {
                 if let Body::Done(doc) = &mut self.body {
                     self.dirty |= doc.with_index(what).is_some_and(|n| press::press(doc, n));
                 }
+            }
+            ToPage::Places => {
+                let text = self.laid.as_ref().zip(self.doc()).map_or_else(String::new, |((tree, root), doc)| places::list(doc, tree, root));
+                self.say(FromPage::Places { text });
             }
             ToPage::Anchor { name } => {
                 self.anchor = Some(name);

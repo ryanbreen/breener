@@ -117,6 +117,8 @@ wire! {
         Again = 8,
         /// There was a click on a `Press`.
         Press { what: u32 } = 9,
+        /// Say where each element stands.
+        Places = 10,
     }
 }
 wire! {
@@ -133,5 +135,7 @@ wire! {
         ScrollTo { y: f32 } = 7,
         /// How long the parts of the work took, in microseconds: HTML, styles, boxes with their places, and the list.
         Times { parts: [u32; 4] } = 8,
+        /// Where each element stands, a line for each.
+        Places { text: String } = 9,
     }
 }

@@ -80,6 +80,8 @@ pub struct LBox {
     pub parent: BoxId,
     /// How many columns and rows a cell spans, or a column.
     pub span: (u32, u32),
+    /// Whether the sheets made it, and the document knows nothing of it.
+    pub made: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Marker {
@@ -172,7 +174,7 @@ fn blank(c: char) -> bool {
 
 impl<'a> Builder<'a> {
     fn add(&mut self, node: Option<NodeId>, style: Rc<Style>, kind: Kind, parent: BoxId) -> BoxId {
-        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, parent, span: (1, 1) });
+        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, parent, span: (1, 1), made: false });
         (self.boxes.len() - 1) as BoxId
     }
     fn style(&self, id: BoxId) -> &Rc<Style> {
@@ -877,6 +879,7 @@ impl<'a> Builder<'a> {
             let mut own = (*style).clone();
             own.collapse = Collapse::Preserve;
             let p = self.add(None, Rc::new(own), Kind::Inline, f.id);
+            self.boxes[p as usize].made = true;
             f.run.items.push(Item::Open(p, true));
             if let Some(u) = image {
                 self.picture(f, u, p);
@@ -972,6 +975,7 @@ impl<'a> Builder<'a> {
         };
         if matches!(s.display, Display::Inline | Display::Contents | Display::Ruby | Display::RubyText) {
             let own = self.add(None, s.clone(), Kind::Inline, parent);
+            self.boxes[own as usize].made = true;
             f.run.items.push(Item::Open(own, true));
             f.open.push(own);
             put(self, f, own);
@@ -979,6 +983,7 @@ impl<'a> Builder<'a> {
             f.run.items.push(Item::Close(own, true));
         } else {
             let own = self.add(None, s.clone(), Kind::Box, parent);
+            self.boxes[own as usize].made = true;
             let mut inside = Filling::new(own);
             put(self, &mut inside, own);
             let children = self.finish(inside);
