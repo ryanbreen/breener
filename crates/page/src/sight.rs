@@ -497,7 +497,10 @@ impl Look {
 
     /// What changed that the boxes do not say, and that looks different all the same: links, and drawings.
     fn see_changes(&mut self, doc: &Document, tree: &Tree, changes: Option<&[Change]>, different: &[Restyled]) {
-        let Some(changes) = changes else { return self.easel.clear() };
+        let Some(changes) = changes else {
+            self.pictures.redraw_all();
+            return self.easel.clear();
+        };
         let svg = Atom::new("svg");
         let drawing = |n: NodeId| std::iter::once(n).chain(doc.ancestors(n)).filter(|n| doc.el(*n).is_some_and(|e| e.ns == breener_dom::Ns::Svg && e.name == svg)).last();
         let mut drawings: HashSet<NodeId> = HashSet::new();

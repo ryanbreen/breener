@@ -7,8 +7,10 @@ use crate::sight::{Loaded, Look, Sight};
 use breener_css::style::Style;
 use breener_dom::{Change, Document, NodeId};
 use breener_layout::{Frag, Tree};
+use breener_picture::Image;
 use breener_script::World;
 use breener_text::Fonts;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,6 +21,8 @@ pub struct Twin {
     pub w: Rc<World>,
     old: Sight,
     new: Sight,
+    /// The pictures that the window would have, by their numbers.
+    shown: [RefCell<HashMap<u32, Image>>; 2],
 }
 
 fn fonts(load: Load) -> Fonts {
@@ -35,7 +39,7 @@ impl Twin {
         let w = World::new();
         *w.doc.borrow_mut() = doc;
         let w = Rc::new(w);
-        let twin = Self { old: Sight::new(w.clone(), a), new: Sight::new(w.clone(), b), w };
+        let twin = Self { old: Sight::new(w.clone(), a), new: Sight::new(w.clone(), b), w, shown: Default::default() };
         twin.view(View { w: 800.0, h: 600.0, scale: 1.0, dark: false });
         twin
     }
@@ -114,6 +118,21 @@ impl Twin {
         if x.canvas != y.canvas {
             return Err(format!("the color behind all: {:?}, {:?}", x.canvas, y.canvas));
         }
+        for (l, shown) in [(&mut *a, &self.shown[0]), (&mut *b, &self.shown[1])] {
+            l.pictures.near = (0.0, 1200.0);
+            // Large ones are slow, and show nothing more than small ones.
+            l.pictures.less = 184 << 20;
+            l.pictures.settle(&doc, &l.fonts, |id, image| {
+                let mut all = shown.borrow_mut();
+                match image {
+                    Some(i) => drop(all.insert(id, i)),
+                    None => drop(all.remove(&id)),
+                }
+            });
+        }
+        // Which pictures have no room can depend on their numbers.
+        let tight = a.pictures.tight || b.pictures.tight;
+        let (x, y) = (&a.easel, &b.easel);
         let mut numbers = HashMap::new();
         for n in 0..x.items.len().max(y.items.len()) {
             let (Some(p), Some(q)) = (x.items.get(n), y.items.get(n)) else {
@@ -122,6 +141,13 @@ impl Twin {
             let links = (&*x.links, &*y.links);
             if !same_item(p, q, links, &mut numbers) {
                 return Err(format!("number {n} of the things to draw: {p:?}\nanew: {q:?}"));
+            }
+        }
+        let all = self.shown.each_ref().map(|s| s.borrow());
+        for (p, q) in numbers {
+            let pair = (all[0].get(&p), all[1].get(&q));
+            if pair.0 != pair.1 && (!tight || pair.0.is_some() && pair.1.is_some()) {
+                return Err(format!("what the picture {p} shows, which is {q} anew: {:?}", x.items.iter().find(|i| matches!(i, Item::Picture { id, .. } if *id == p))));
             }
         }
         Ok(())

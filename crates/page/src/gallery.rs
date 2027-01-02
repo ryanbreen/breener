@@ -80,6 +80,8 @@ pub struct Pictures {
     pub styles: HashMap<NodeId, Rc<Style>>,
     /// How often a drawing in the page changed.
     versions: HashMap<NodeId, u32>,
+    /// How often all of them did.
+    epoch: u32,
     /// The names of the pictures that have a number.
     names: HashMap<u32, (Key, (u32, u32))>,
     /// The part of the page that is seen, and a bit around it.
@@ -88,6 +90,8 @@ pub struct Pictures {
     pub seen: (f32, f32),
     /// Some that are near had no room, so others have to go as soon as the page is scrolled.
     pub tight: bool,
+    /// How much less room than others this page has.
+    pub less: usize,
 }
 
 impl Pictures {
@@ -117,6 +121,10 @@ impl Pictures {
     }
     pub fn is_waiting(&self) -> bool {
         self.files.values().any(|f| matches!(f, File::Waiting))
+    }
+    /// All drawings in the page can be others now.
+    pub fn redraw_all(&mut self) {
+        self.epoch += 1;
     }
     /// The drawing of this element is another one now.
     pub fn redraw(&mut self, svg: NodeId) {
@@ -160,7 +168,7 @@ impl Pictures {
             }
         }
         all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
-        let mut room = TOGETHER;
+        let mut room = TOGETHER.saturating_sub(self.less);
         self.tight = false;
         let mut new = Vec::new();
         for (_, s) in all {
@@ -307,7 +315,7 @@ impl Pictures {
                 }
                 Key::Url(u.clone())
             }
-            Art::Svg(n, _) => Key::Svg(*n, self.versions.get(n).copied().unwrap_or(0)),
+            Art::Svg(n, _) => Key::Svg(*n, self.versions.get(n).copied().unwrap_or(0) + self.epoch),
             Art::Sign(c, thick, color) => Key::Sign(*c, thick.to_bits(), color.0),
             Art::Letter(c) => Key::Letter(*c),
             Art::Gradient(g, c) => Key::Gradient(format!("{g:?}{c:?}")),
