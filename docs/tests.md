@@ -57,39 +57,63 @@ in each other, and broken sheets, pictures, and addresses in them.
 - Twenty-two kinds of page with something nested or repeated 100,000 times, from plain tags to grids, tables, selectors, `calc()`, and formulas: all of them
   end, within four seconds and with at most 1.3 GB.
 
+## Pages, servers, and processes that want to end the window
+
+`breener-suite hostile` tries them in a window without a screen. The window is a process of its own, and the suite watches it from outside: it goes on to
+the end, keeps within its memory (2,000 MB for everything), answers each key, click, and turn of the wheel within half a second, draws each frame within
+half a second, and closes the tab at the end.
+
+- **By name**, 21 cases: boxes, shadows, and letters of any size and number, elements that stick inside each other, large pictures, gradients, one picture in many
+  sizes, a font whose kerning never ends, a process that sends pictures, lists, or questions without end, an answer without end, packed
+  or not, a server that drips beside a tab that loads normally all the time, a page that names itself after another, a process that cannot be started, a
+  link from the network to a file, a file without an end, and a question from elsewhere to this computer. All pass. The first version
+  failed 18 of the first 20, which were written from two reviews. The last one was found by the runs below.
+- **By chance, pages.** `breener-suite hostile-pages COUNT [FIRST]` makes pages with sizes up to the largest and much of everything, and does with each what
+  somebody could do. In 34,000 pages no window ended, none used more than 1,217 MB, and each tab was closed.
+- **By chance, messages.** `breener-suite hostile-messages COUNT [FIRST]` has a page's process that says anything that fits the form of a message, about 30
+  times in each conversation. In 21,000 conversations, about 600,000 messages, no window ended, none used more than 1,613 MB, and each tab was closed.
+- The tests of `breener-net` have servers that stall, drip, lie about lengths, and pack much into little, each beside a request that has to be answered
+  meanwhile, and a page from elsewhere that leads to this computer by seven forms of its address, or into the house, and a redirect to a file.
+
+What is slow beside other windows is tried again alone, up to three times. Seven of the pages and 38 of the conversations stayed
+slow even then, while the Mac was very busy. Most had letters of 500 to 1,000 pixels, which the graphics device took a second for; letters above 300 pixels are
+shapes since then, and all but four of the 45 were quick in the first run after that. Those four were quick in one of the next
+runs. The slowest of them has hundreds of covers as large as the window on each other, which take their time on the graphics device that other programs
+used too: the window's own part was less than 20 ms.
+
 ## Twenty pages
 
 Each was saved with what it loads in one visit, and is read from there, so these are times without a network. The width is 1,280 pixels. *First* is the first
 text on the screen and *whole* the end of the last change, both from the moment when the address was asked for. *Memory* is that of the page's process.
-*Frames* are the middle one and that for 99 of 100, while the page scrolls from top to bottom. Each figure is the middle one of three.
+*Frames* are the middle one and that for 99 of 100, while the page scrolls from top to bottom, with what the window hears of the page before each. Each figure is the middle one of three.
 
-macOS ran in a virtual machine on a Mac (Apple silicon) that was busy with other work: the load was between 45 and 104 while these times were taken. The
-same page took up to thirteen times as long in one of the three as in another, so these say what a very busy machine gives, and little about a quiet one. Breenix ran
-in its own virtual machine on the same Mac in turn with it, with a load between 44 and 58, and its three were close to each other. The two columns are
+macOS ran in a virtual machine on a Mac (Apple silicon) that was busy with other work: the load was between 35 and 46 while these times were taken. The
+slowest of the three took 1.3 times as long as the fastest for the page in the middle, and 4.5 times for the smallest page, so a quiet machine gives less. Breenix ran
+in its own virtual machine on the same Mac afterward, with a load between 48 and 71, and its slowest took 1.1 times as long in the middle, and 1.5 times at most. The two columns are
 therefore no comparison of the systems.
 
 | Page | Nodes | First / whole, macOS, ms | First / whole, Breenix, ms | Memory, macOS, MB | Memory, Breenix, MB | Frames, macOS, ms | Frames, Breenix, ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Wikipedia, Roman Empire | 44,470 | 1513 / 3246 | 351 / 1208 | 164 | 106 | 7.5 / 230.2 | 10.0 / 17.7 |
-| Wikipedia, countries by GDP | 10,018 | 1280 / 2450 | 92 / 395 | 112 | 41 | 6.7 / 135.1 | 9.1 / 22.6 |
-| Wikipedia, Fourier transform | 43,164 | 1401 / 2458 | 186 / 651 | 146 | 89 | 4.2 / 126.0 | 10.8 / 22.1 |
-| Wikipedia, Cairo, in Arabic | 25,240 | 1743 / 3712 | 236 / 906 | 157 | 94 | 9.2 / 281.5 | 10.7 / 32.3 |
-| Wikipedia, Tokyo, in Japanese | 6,879 | 942 / 1932 | 79 / 336 | 82 | 34 | 3.9 / 38.4 | 5.5 / 14.6 |
-| Wikipedia, Mosaic | 9,207 | 301 / 786 | 96 / 410 | 92 | 42 | 3.6 / 34.5 | 8.9 / 15.8 |
-| Wikipedia, Aurochs | 11,705 | 247 / 627 | 96 / 363 | 94 | 42 | 3.7 / 57.4 | 12.3 / 22.6 |
-| Wikipedia, periodic table, in German | 26,447 | 462 / 1258 | 145 / 559 | 127 | 69 | 5.5 / 162.9 | 9.8 / 16.5 |
-| Wikipedia, Jerusalem, in Hebrew | 23,344 | 3112 / 5103 | 202 / 777 | 155 | 89 | 7.0 / 87.8 | 9.4 / 26.0 |
-| Wikipedia, periodic table | 36,700 | 1229 / 2877 | 207 / 742 | 152 | 93 | 6.6 / 138.3 | 10.5 / 21.7 |
-| MDN, flex | 9,134 | 361 / 701 | 62 / 309 | 27 | 25 | 2.1 / 58.8 | 6.3 / 15.2 |
-| HTML standard, parsing | 35,015 | 1575 / 3026 | 175 / 623 | 122 | 106 | 2.9 / 46.5 | 9.8 / 18.8 |
-| An article of NPR | 1,980 | 355 / 653 | 65 / 306 | 40 | 34 | 1.7 / 44.8 | 7.3 / 29.5 |
-| A blog post | 850 | 241 / 587 | 36 / 103 | 23 | 16 | 2.2 / 25.5 | 9.2 / 17.4 |
-| The first page of the web | 122 | 133 / 133 | 9 / 9 | 12 | 6 | does not scroll | does not scroll |
-| A page without any style | 108 | 238 / 238 | 11 / 11 | 14 | 7 | 6.1 / 224.0 | 11.6 / 275.8 |
-| RFC 9110 | 38,353 | 1081 / 2522 | 178 / 633 | 114 | 93 | 3.3 / 78.8 | 10.6 / 16.1 |
-| Pride and Prejudice | 12,121 | 433 / 3894 | 225 / 1117 | 236 | 196 | 8.2 / 155.1 | 9.4 / 20.0 |
-| Hacker News | 1,189 | 225 / 492 | 29 / 162 | 19 | 13 | 4.9 / 267.1 | 12.4 / 99.6 |
-| Debian, about | 705 | 238 / 498 | 41 / 70 | 63 | 13 | 3.2 / 109.1 | 8.8 / 125.9 |
+| Wikipedia, Roman Empire | 44,470 | 562 / 1553 | 240 / 870 | 164 | 107 | 2.8 / 89.6 | 8.9 / 22.1 |
+| Wikipedia, countries by GDP | 10,018 | 340 / 770 | 79 / 307 | 113 | 40 | 2.5 / 33.5 | 7.8 / 22.4 |
+| Wikipedia, Fourier transform | 43,164 | 381 / 1028 | 167 / 562 | 147 | 89 | 2.6 / 30.7 | 9.6 / 20.6 |
+| Wikipedia, Cairo, in Arabic | 25,240 | 429 / 1355 | 246 / 898 | 160 | 94 | 2.9 / 31.5 | 10.8 / 32.8 |
+| Wikipedia, Tokyo, in Japanese | 6,879 | 157 / 387 | 74 / 293 | 82 | 34 | 2.6 / 21.3 | 5.4 / 28.7 |
+| Wikipedia, Mosaic | 9,207 | 172 / 474 | 90 / 339 | 91 | 42 | 1.6 / 23.0 | 8.6 / 21.7 |
+| Wikipedia, Aurochs | 11,705 | 175 / 571 | 85 / 289 | 94 | 43 | 2.5 / 49.9 | 10.9 / 22.7 |
+| Wikipedia, periodic table, in German | 26,447 | 327 / 911 | 138 / 509 | 128 | 69 | 2.5 / 42.1 | 9.4 / 30.8 |
+| Wikipedia, Jerusalem, in Hebrew | 23,344 | 354 / 1168 | 192 / 704 | 154 | 89 | 2.6 / 30.2 | 8.6 / 28.7 |
+| Wikipedia, periodic table | 36,700 | 346 / 1068 | 204 / 711 | 155 | 94 | 2.5 / 43.6 | 10.1 / 29.2 |
+| MDN, flex | 9,134 | 136 / 190 | 48 / 263 | 27 | 25 | 1.9 / 52.5 | 5.5 / 12.8 |
+| HTML standard, parsing | 35,015 | 276 / 913 | 156 / 560 | 123 | 105 | 1.9 / 36.2 | 8.8 / 15.7 |
+| An article of NPR | 1,980 | 167 / 254 | 61 / 281 | 40 | 35 | 1.3 / 42.6 | 6.9 / 38.8 |
+| A blog post | 850 | 73 / 245 | 37 / 105 | 24 | 16 | 3.0 / 57.4 | 8.7 / 53.4 |
+| The first page of the web | 122 | 82 / 82 | 9 / 9 | 12 | 6 | does not scroll | does not scroll |
+| A page without any style | 108 | 51 / 51 | 11 / 11 | 14 | 7 | 6.3 / 82.6 | 10.4 / 150.6 |
+| RFC 9110 | 38,353 | 280 / 887 | 164 / 582 | 114 | 93 | 2.5 / 115.5 | 9.9 / 15.7 |
+| Pride and Prejudice | 12,121 | 277 / 1141 | 205 / 895 | 236 | 197 | 4.1 / 98.5 | 9.2 / 40.9 |
+| Hacker News | 1,189 | 87 / 156 | 27 / 163 | 19 | 13 | 5.4 / 37.7 | 10.0 / 41.3 |
+| Debian, about | 705 | 223 / 418 | 41 / 89 | 64 | 13 | 3.1 / 368.4 | 7.8 / 101.4 |
 
 An idle window takes no time of the processor on either system (0 ticks over ten seconds on Breenix, and 0.0 percent on macOS).
 
