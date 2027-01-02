@@ -117,6 +117,11 @@ impl Cx<'_> {
                 self.came_in(n);
             }
             self.start_scripts(&nodes);
+            for n in self.frames_below(&nodes) {
+                if self.doc().is_connected(n) && self.doc().owner(n) == self.doc().root() {
+                    self.frame(n, "in");
+                }
+            }
         }
         self.slots_changed(parent, &nodes);
     }
@@ -147,6 +152,9 @@ impl Cx<'_> {
         w.loose.borrow_mut().insert(node);
         if was_in {
             self.went_out(node);
+            for n in self.frames_below(&[node]) {
+                self.frame(n, "out");
+            }
             let doc = w.doc.borrow();
             let gone = |n: &NodeId| !doc.is_connected(*n);
             for cell in [&w.focus, &w.hover, &w.active] {
@@ -279,6 +287,7 @@ impl Cx<'_> {
                 }
             }
             a::HREF if self.doc().is(n, a::BASE) => self.find_base(),
+            _ if matches!(name.as_str(), "src" | "srcdoc") && self.doc().is(n, a::IFRAME) && self.doc().is_connected(n) => self.frame(n, "goes"),
             _ => {}
         }
         crate::forms::attr_changed(self, n, name, new);

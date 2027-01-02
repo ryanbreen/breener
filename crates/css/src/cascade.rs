@@ -207,9 +207,10 @@ pub struct Cascade {
     pub(crate) inherits: HashSet<Prop>,
 }
 
-thread_local!(static BROWSER: [Rc<Sheet>; 3] = {
+thread_local!(static BROWSER: [Rc<Sheet>; 4] = {
     let none = |u: &str| u.to_owned();
-    [Rc::new(parse(include_str!("ua.css"), &none)), Rc::new(parse(include_str!("quirks.css"), &none)), Rc::new(parse(include_str!("hints.css"), &none))]
+    [Rc::new(parse(include_str!("ua.css"), &none)), Rc::new(parse(include_str!("quirks.css"), &none)), Rc::new(parse(include_str!("hints.css"), &none)),
+        Rc::new(parse("noscript { display: none !important }", &none))]
 });
 
 struct Flat {
@@ -284,10 +285,13 @@ impl Cascade {
     /// The sheets of a page in their order, for a document in this mode.
     pub fn new(sheets: &[Rc<Tree>], env: Env, quirks: Quirks) -> Self {
         let mut flat = Flat { rules: Vec::new(), layers: Vec::new(), fonts: Vec::new(), sheets: 0 };
-        let [ua, old, hints] = BROWSER.with(Clone::clone);
+        let [ua, old, hints, scripts] = BROWSER.with(Clone::clone);
         flat.add(&ua, &[], Origin::Browser, &[], &env, 0);
         if quirks == Quirks::Yes {
             flat.add(&old, &[], Origin::Browser, &[], &env, 0);
+        }
+        if env.scripts {
+            flat.add(&scripts, &[], Origin::Browser, &[], &env, 0);
         }
         flat.add(&hints, &[], Origin::Hint, &[], &env, 0);
         for tree in sheets {
@@ -579,24 +583,21 @@ impl Cascade {
         if own.is_empty() {
             return parent.custom.clone();
         }
-        let mut out: Custom = (*parent.custom).clone();
-        for name in own.keys() {
-            out.remove(name);
-        }
         // Each name is done when those that it speaks of are. One that comes back to itself has no value.
         struct Solver<'a> {
             own: &'a BTreeMap<Rc<str>, Option<Rc<[Token]>>>,
-            out: RefCell<Custom>,
+            up: &'a Custom,
+            out: RefCell<BTreeMap<Rc<str>, Option<Rc<[Token]>>>>,
             open: RefCell<Vec<Rc<str>>>,
             looped: RefCell<Vec<Rc<str>>>,
             bad: RefCell<Vec<Rc<str>>>,
         }
         impl Solver<'_> {
             fn get(&self, name: &str) -> Option<Rc<[Token]>> {
-                if let Some(t) = self.out.borrow().get(name) {
+                if let Some(Some(t)) = self.out.borrow().get(name) {
                     return Some(t.clone());
                 }
-                let (name, value) = self.own.get_key_value(name)?;
+                let Some((name, value)) = self.own.get_key_value(name) else { return self.up.get(name).cloned() };
                 let at = self.open.borrow().iter().position(|n| n == name);
                 if let Some(at) = at {
                     let open = self.open.borrow();
@@ -613,18 +614,20 @@ impl Cascade {
                 let done = done.filter(|_| !self.looped.borrow().contains(name));
                 match &done {
                     Some(t) => {
-                        self.out.borrow_mut().insert(name.clone(), t.clone());
+                        self.out.borrow_mut().insert(name.clone(), Some(t.clone()));
                     }
                     None => self.bad.borrow_mut().push(name.clone()),
                 }
                 done
             }
         }
-        let solver = Solver { own: &own, out: RefCell::new(out), open: RefCell::default(), looped: RefCell::default(), bad: RefCell::default() };
+        // Without a value of its own, a name has none, whatever it is above.
+        let out = own.keys().map(|n| (n.clone(), None)).collect();
+        let solver = Solver { own: &own, up: &parent.custom, out: RefCell::new(out), open: RefCell::default(), looped: RefCell::default(), bad: RefCell::default() };
         for name in own.keys() {
             solver.get(name);
         }
-        Rc::new(solver.out.into_inner())
+        Rc::new(Custom::new(solver.out.into_inner(), &parent.custom))
     }
 }
 

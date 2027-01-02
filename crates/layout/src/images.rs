@@ -26,7 +26,7 @@ impl Natural {
 /// WINDOW is the width and how many pixels of the screen are in one of CSS.
 pub fn choose(doc: &Document, img: NodeId, window: (f32, f32)) -> Option<String> {
     let e = doc.el(img)?;
-    let env = Env { viewport: (window.0, window.0), dark: false, scale: window.1 };
+    let env = Env { viewport: (window.0, window.0), dark: false, scale: window.1, scripts: false };
     if let Some(parent) = doc.parent(img).filter(|&p| doc.is(p, a::PICTURE)) {
         for s in doc.children(parent).take_while(|&n| n != img).filter(|&n| doc.is(n, a::SOURCE)) {
             let Some(s) = doc.el(s) else { continue };

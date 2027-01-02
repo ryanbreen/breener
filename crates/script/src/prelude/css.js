@@ -324,7 +324,7 @@
     };
     sheets.set(s, own);
     defineProperty(own, 'rules', {
-      get() { if (!own.all) { own.all = []; for (const r of split(own.text)) { const made = build(r, s, null); if (made) own.all.push(made); } } return own.all; },
+      get() { if (!own.all) { own.all = []; own.text ??= $.sheet(own.node) ?? ''; for (const r of split(own.text)) { const made = build(r, s, null); if (made) own.all.push(made); } } return own.all; },
       set(v) { own.all = v; },
     });
     return own;
@@ -409,15 +409,15 @@
   const sheetOf = n => {
     const isLink = n.localName === 'link';
     if (!n.isConnected || isLink && (!n.relList.contains('stylesheet') || n.hasAttribute('disabled')) || !isLink && !/^(text\/css)?$/i.test(n.getAttribute('type') ?? '')) return null;
-    const text = $.sheet(n);
-    if (text === null) return null;
+    const mark = $.sheetMark(n);
+    if (mark === null) return null;
     let own = known.get(n);
-    if (own && sheets.get(own).shown === text) return own;
+    if (own && sheets.get(own).shown === mark) return own;
     const s = new CSSStyleSheet(KEY);
     const inside = fresh(s, {
-      node: n, href: isLink ? n.href : null, text, shown: text,
+      node: n, href: isLink ? n.href : null, text: null, shown: mark,
       closed: isLink && !n.hasAttribute('crossorigin') && $.url(n.href)?.[10] !== global.origin && !n.href.startsWith('data:'),
-      show() { inside.shown = inside.off ? '' : inside.text; $.sheet(n, inside.shown); },
+      show() { $.sheet(n, inside.off ? '' : inside.text); inside.shown = $.sheetMark(n); },
     });
     known.set(n, s);
     return s;

@@ -56,6 +56,8 @@ impl<T> Slab<T> {
 #[derive(Clone, PartialEq, Debug)]
 pub enum List {
     Fixed(Vec<NodeId>),
+    /// Elements that one name of the window or the document stands for.
+    Same(Vec<NodeId>),
     ChildNodes(NodeId),
     Children(NodeId),
     /// The elements below a node that have a name; as it is written, and as elements of HTML in a page have it.
@@ -86,7 +88,7 @@ impl List {
     /// The node that it is a list of.
     pub fn of(&self) -> Option<NodeId> {
         match self {
-            List::Fixed(_) => None,
+            List::Fixed(_) | List::Same(_) => None,
             List::ChildNodes(n) | List::Children(n) | List::Tags(n, ..) | List::TagsNs(n, ..) | List::Classes(n, _) | List::Named(n, _)
             | List::Kinds(n, _) | List::Fields(n) | List::Options(n) | List::Radio(n, _) => Some(*n),
         }
@@ -386,7 +388,7 @@ impl World {
     pub fn evaluate(&self, doc: &Document, list: &List) -> Vec<NodeId> {
         let below = |top: NodeId| doc.all(top).skip(1).filter_map(|n| Some((n, doc.el(n)?)));
         match list {
-            List::Fixed(own) => own.clone(),
+            List::Fixed(own) | List::Same(own) => own.clone(),
             List::ChildNodes(n) => doc.children(*n).collect(),
             List::Children(n) => doc.children(*n).filter(|&c| doc.el(c).is_some()).collect(),
             List::Tags(top, name, low) => {

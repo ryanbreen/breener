@@ -68,6 +68,8 @@ WORDS = {
     'popoverTargetAction': (['toggle', 'show', 'hide'], 'toggle', 'toggle'),
     'closedBy': (['any', 'closerequest', 'none'], 'none', 'none'),
 }
+# What the text says of some attributes, and the description does not.
+OTHERS = {'HTMLInputElement.size': {'ReflectPositive': None, 'ReflectDefault': '20'}}
 FIELDS = {f'HTML{n}Element' for n in 'Button FieldSet Input Object Output Select TextArea Progress Meter Label Legend Option'.split()}
 # Attributes whose names in the markup are others, where the description does not say so.
 WHOLE = {'long': 'i32', 'unsigned long': 'u32', 'short': 'i32', 'unsigned short': 'u16', 'octet': 'u8', 'byte': 'i32',
@@ -132,7 +134,8 @@ class Reader:
                 return out
 
     def type(self):
-        self.extras()
+        """A type. What stands in brackets before it is in `own` after that."""
+        own = self.extras()
         if self.has('('):
             parts = [self.type()]
             while self.has('or'):
@@ -153,6 +156,7 @@ class Reader:
                 name += '<' + ', '.join(inner) + '>'
         if self.has('?'):
             name += '?'
+        self.own = own
         return name
 
     def literal(self):
@@ -169,6 +173,7 @@ class Reader:
             words = self.extras()
             optional = self.has('optional')
             type_ = self.type()
+            words = {**words, **self.own}
             many = self.has('...')
             name = self.take()
             default = self.literal() if self.has('=') else None
@@ -274,6 +279,7 @@ class Idl:
                     r.take()
             elif r.has('attribute'):
                 type_ = r.type()
+                words = {**words, **r.own}
                 out.append(Member('attribute', r.take().lstrip('_'), type_, [], words, flags))
             else:
                 type_ = r.type()
@@ -392,7 +398,7 @@ class Writer:
                 return f
         # What fields of forms have in common.
         f = ('set_' if setter else '') + 'field_' + last
-        return f if name in FIELDS and f in self.have else None
+        return f if name in FIELDS and f in self.have and not (f == 'field_type' and name in ('HTMLButtonElement', 'HTMLObjectElement')) else None
 
     def this(self, name, static=False):
         if static:
@@ -537,6 +543,7 @@ class Writer:
         return f'Field {{ name: {quoted(name)}, kind: FieldKind::{kind}, null: {str(null).lower()}, usual: Usual::{usual} }}'
 
     def attribute(self, name, m, defs, statics, fields):
+        m.words.update(OTHERS.get(f'{name}.{m.name}', {}))
         low = snake(name)
         t = self.idl.plain(m.type)
         words = m.words
@@ -560,7 +567,7 @@ class Writer:
             get = f'cx.event_member(me, {quoted(m.name)})'
         known = WORDS.get(f'{name}.{m.name}', WORDS.get(m.name))
         if known and not mark and not f and m.name != 'dir':
-            mark, words = m.name.lower(), {**words, 'Reflect': None}
+            mark, words = {'encoding': 'enctype'}.get(m.name, m.name.lower()), {**words, 'Reflect': None}
         if mark and not handler:
             a = f'Atom::new({quoted(mark)})'
             kind = t.rstrip('?')
@@ -589,7 +596,7 @@ class Writer:
                 rule = {None: 'Any', 'ReflectNonNegative': 'NotNegative', 'ReflectPositive': 'Positive', 'ReflectPositiveWithFallback': 'PositiveOr'}[least]
                 usual = default or ('-1' if least == 'ReflectNonNegative' else '1' if least in ('ReflectPositive', 'ReflectPositiveWithFallback') else '0')
                 if kind == 'double':
-                    read, write = f'cx.mark_double(me, {a}, {float(usual)})', f'cx.set_mark_double(me, {a}, v)'
+                    read, write = f'cx.mark_double(me, {a}, {float(usual)}, {str(least == 'ReflectPositive').lower()})', f'cx.set_mark_double(me, {a}, v)'
                 else:
                     cut = f'Some(({limits[0]}, {limits[1]}))' if limits else 'None'
                     rule = f'Number {{ rule: Rule::{rule}, usual: {usual}, cut: {cut}, signed: {str(not kind.startswith("unsigned")).lower()} }}'

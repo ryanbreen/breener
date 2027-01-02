@@ -682,7 +682,51 @@ pub struct Style {
     /// The custom properties, which all are inherited.
     pub custom: Rc<Custom>,
 }
-pub type Custom = std::collections::BTreeMap<Rc<str>, Rc<[Token]>>;
+type Words = Rc<[Token]>;
+/// The custom properties of an element: those that are its own, and all that it has from above. A page can have a
+/// thousand of them at its root, so nobody copies them.
+#[derive(PartialEq, Default, Debug)]
+pub struct Custom {
+    /// None for one that has no value here, whatever it is above.
+    own: std::collections::BTreeMap<Rc<str>, Option<Words>>,
+    up: Option<Rc<Custom>>,
+    depth: u32,
+}
+/// No number in a sheet is unlike itself. With this, one that is shared is compared by its place alone.
+impl Eq for Custom {}
+impl Custom {
+    pub fn new(mut own: std::collections::BTreeMap<Rc<str>, Option<Words>>, up: &Rc<Custom>) -> Self {
+        if up.depth < 12 {
+            let (up, depth) = (if up.own.is_empty() { up.up.clone() } else { Some(up.clone()) }, up.depth + 1);
+            return Self { own, up, depth };
+        }
+        let mut at = Some(up);
+        while let Some(c) = at {
+            // What is set at the root of a page stays where it is.
+            if c.own.len() > 64 && c.depth < 64 {
+                return Self { own, up: Some(c.clone()), depth: c.depth + 1 };
+            }
+            for (name, v) in &c.own {
+                if !own.contains_key(name) {
+                    own.insert(name.clone(), v.clone());
+                }
+            }
+            at = c.up.as_ref();
+        }
+        own.retain(|_, v| v.is_some());
+        Self { own, up: None, depth: 0 }
+    }
+    pub fn get(&self, name: &str) -> Option<&Words> {
+        let mut at = Some(self);
+        while let Some(c) = at {
+            if let Some(v) = c.own.get(name) {
+                return v.as_ref();
+            }
+            at = c.up.as_deref();
+        }
+        None
+    }
+}
 
 impl Default for Style {
     fn default() -> Self {

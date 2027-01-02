@@ -28,6 +28,8 @@ pub enum Loaded<T> {
 
 pub struct Look {
     pub view: View,
+    /// Whether the page's scripts run.
+    pub scripts: bool,
     pub scroll: (f32, f32),
     pub fonts: Fonts,
     pub sheets: HashMap<Rc<str>, Loaded<Rc<Sheet>>>,
@@ -109,6 +111,7 @@ impl Look {
             cascades: Vec::new(),
             styles: Styles::default(),
             changes: Vec::new(),
+            scripts: false,
             lines: Default::default(),
             sayers: Vec::new(),
             memory: Memory::default(),
@@ -141,7 +144,7 @@ impl Look {
         let mut pictures = std::mem::take(&mut self.pictures);
         pictures.styles.clear();
         Self {
-            view: self.view.clone(), scroll: self.scroll, pictures, target: self.target,
+            view: self.view.clone(), scripts: self.scripts, scroll: self.scroll, pictures, target: self.target,
             sheets: std::mem::take(&mut self.sheets), texts: std::mem::take(&mut self.texts), own_fonts: std::mem::take(&mut self.own_fonts),
             scrolled: std::mem::take(&mut self.scrolled),
             ..Self::new(std::mem::replace(&mut self.fonts, empty))
@@ -211,7 +214,7 @@ impl Look {
         }
     }
     pub fn env(&self) -> Env {
-        Env { viewport: (self.view.w, self.view.h), dark: self.view.dark, scale: self.view.scale }
+        Env { viewport: (self.view.w, self.view.h), dark: self.view.dark, scale: self.view.scale, scripts: self.scripts }
     }
 
     /// Look for what the page needs: its title, its base, and its sheets, which come back in their order.
@@ -707,6 +710,23 @@ impl Show for Sight {
         }
         let url = self.w.base.borrow().join(e.attr(a::HREF)?)?.bare().to_string();
         look.texts.get(&*url).map(|t| t.to_string())
+    }
+    fn sheet_mark(&self, n: NodeId) -> Option<f64> {
+        self.scan();
+        let look = self.look.try_borrow().ok()?;
+        let doc = self.w.doc.borrow();
+        let e = doc.el(n)?;
+        if e.name == a::STYLE {
+            let mut h = std::hash::DefaultHasher::new();
+            for t in doc.all(n) {
+                if let Kind::Text(t) = doc.kind(t) {
+                    std::hash::Hash::hash(&**t, &mut h);
+                }
+            }
+            return Some((std::hash::Hasher::finish(&h) >> 12) as f64);
+        }
+        let url = self.w.base.borrow().join(e.attr(a::HREF)?)?.bare().to_string();
+        look.texts.get(&*url).map(|t| std::rc::Rc::as_ptr(t).cast::<u8>() as usize as f64)
     }
     fn scroll_page(&self, x: f32, y: f32) {
         self.settle();

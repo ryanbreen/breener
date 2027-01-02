@@ -261,6 +261,13 @@ impl Sieve {
         }
         self.all = true;
     }
+    fn join(&mut self, other: Sieve) {
+        self.all |= other.all;
+        self.any |= other.any;
+        self.ids.extend(other.ids);
+        self.classes.extend(other.classes);
+        self.tags.extend(other.tags);
+    }
     fn takes(&self, doc: &Document, n: NodeId) -> bool {
         let Some(e) = doc.el(n) else { return false };
         self.all || self.tags.contains(&e.name)
@@ -275,6 +282,12 @@ struct Finder<'a> {
     marks: Marks,
     /// The names that elements had before, in the changes that are looked at.
     were: HashMap<NodeId, Vec<&'a str>>,
+    /// What is asked for below a node, and behind a child of a node. Many changes ask the same, so all are looked for
+    /// together at the end.
+    below: HashMap<NodeId, Sieve>,
+    beside: HashMap<NodeId, HashMap<NodeId, Sieve>>,
+    /// From where the way up was gone already, for which hit with `:has`.
+    climbed: HashSet<(NodeId, *const Hit)>,
 }
 impl<'a> Finder<'a> {
     fn scope(&self, n: NodeId) -> &'a Cascade {
@@ -317,42 +330,54 @@ impl<'a> Finder<'a> {
                 }
             }
         }
-        self.walk(n, &below, &beside);
-        if up.is_empty() {
-            return;
+        if below.any {
+            self.below.entry(n).or_default().join(below);
+        }
+        if let Some(p) = self.doc.parent(n).filter(|_| beside.any) {
+            self.beside.entry(p).or_default().entry(n).or_default().join(beside);
         }
         let doc = self.doc;
-        let beside = up.iter().any(|h| h.has == Some(true));
         for top in std::iter::once(n).chain(doc.ancestors(n)) {
-            let before = std::iter::successors(doc.prev(top).filter(|_| beside), |n| doc.prev(*n));
+            up.retain(|h| self.climbed.insert((top, std::ptr::from_ref(*h))));
+            if up.is_empty() {
+                return;
+            }
+            let more = up.iter().any(|h| h.has == Some(true));
+            let before = std::iter::successors(doc.prev(top).filter(|_| more), |n| doc.prev(*n));
             for at in std::iter::once(top).chain(before) {
-                let hits: Vec<Hit> = up.iter().filter(|h| self.fits(h, at)).map(|h| Hit { has: None, ..(*h).clone() }).collect();
+                let hits: Vec<Hit> = up.iter().filter(|h| at == top || h.has == Some(true)).filter(|h| self.fits(h, at)).map(|h| Hit { has: None, ..(*h).clone() }).collect();
                 if !hits.is_empty() {
                     self.hit(at, hits.iter());
                 }
             }
         }
     }
-    fn walk(&mut self, n: NodeId, below: &Sieve, beside: &Sieve) {
+    /// Mark what was asked for below some nodes and beside them.
+    fn finish(mut self) -> Marks {
         let doc = self.doc;
-        if below.any {
+        for (n, sieve) in std::mem::take(&mut self.below) {
             for d in doc.all(n).skip(1) {
-                if below.takes(doc, d) {
+                if sieve.takes(doc, d) {
                     self.mark(d, OWN);
                 }
             }
         }
-        if beside.any {
-            let mut at = doc.next(n);
-            while let Some(s) = at {
-                for d in doc.all(s) {
-                    if beside.takes(doc, d) {
-                        self.mark(d, OWN);
+        for (p, mut all) in std::mem::take(&mut self.beside) {
+            let mut now = Sieve::default();
+            for c in doc.children(p) {
+                if now.any {
+                    for d in doc.all(c) {
+                        if now.takes(doc, d) {
+                            self.mark(d, OWN);
+                        }
                     }
                 }
-                at = doc.next(s);
+                if let Some(s) = all.remove(&c) {
+                    now.join(s);
+                }
             }
         }
+        self.marks
     }
 
     fn attr(&mut self, n: NodeId, name: Atom, old: Option<&str>) {
@@ -517,7 +542,7 @@ pub fn lines(doc: &Document, seen: &Seen) -> Lines {
 
 /// What has to be asked again after these changes, and because the page looks at other elements than before.
 pub fn find(doc: &Document, rules: &Rules, changes: &[Change], was: &Lines, is: &Lines) -> Marks {
-    let mut f = Finder { doc, rules, marks: Marks::default(), were: HashMap::new() };
+    let mut f = Finder { doc, rules, marks: Marks::default(), were: HashMap::new(), below: HashMap::new(), beside: HashMap::new(), climbed: HashSet::new() };
     for c in changes {
         if let Change::Attr { node, name, old: Some(old) } = c {
             if *name == a::CLASS || *name == a::ID {
@@ -604,7 +629,7 @@ pub fn find(doc: &Document, rules: &Rules, changes: &[Change], was: &Lines, is: 
             }
         }
     }
-    f.marks
+    f.finish()
 }
 
 /// An element with another style than before, or with its first one.
@@ -770,6 +795,10 @@ impl Rules {
                         }
                         if root {
                             styles.rem = style.font_size;
+                        }
+                        // The same names with the same values as before are kept, so that all below can tell at once.
+                        if let Some(old) = styles.all[id.index()].as_ref().filter(|o| o.style.custom == style.custom) {
+                            style.custom = old.style.custom.clone();
                         }
                         let style = Rc::new(style);
                         let mut pseudos: Vec<(Pseudo, Rc<Style>)> = Vec::new();

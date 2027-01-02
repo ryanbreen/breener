@@ -11,10 +11,12 @@ pub struct Env {
     pub dark: bool,
     /// Pixels of the screen in one of CSS.
     pub scale: f32,
+    /// Whether the page's scripts run.
+    pub scripts: bool,
 }
 impl Default for Env {
     fn default() -> Self {
-        Self { viewport: (1000.0, 800.0), dark: false, scale: 1.0 }
+        Self { viewport: (1000.0, 800.0), dark: false, scale: 1.0, scripts: false }
     }
 }
 
@@ -173,6 +175,7 @@ fn value_of(name: &str, env: &Env) -> Option<Value> {
         "color-index" | "monochrome" | "grid" => Value::Number(0.0),
         "orientation" => Value::Word(if h >= w { "portrait" } else { "landscape" }),
         "prefers-color-scheme" => Value::Word(if env.dark { "dark" } else { "light" }),
+        "scripting" => Value::Word(if env.scripts { "enabled" } else { "none" }),
         "hover" | "any-hover" => Value::Word("hover"),
         "pointer" | "any-pointer" => Value::Word("fine"),
         "prefers-reduced-motion" => Value::Word("reduce"),
@@ -279,7 +282,7 @@ mod tests {
 
     #[test]
     fn queries() {
-        let env = Env { viewport: (800.0, 600.0), dark: true, scale: 2.0 };
+        let env = Env { viewport: (800.0, 600.0), dark: true, scale: 2.0, scripts: false };
         for (text, holds) in [
             ("", true), ("screen", true), ("print", false), ("not print", true), ("only screen and (min-width: 800px)", true),
             ("(max-width: 50em)", true), ("(max-width: 49em)", false), ("(400px <= width < 800px)", false), ("(width > 30em) and (height <= 600px)", true),

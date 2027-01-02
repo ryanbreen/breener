@@ -87,10 +87,10 @@ fn run_one(net: &Net, path: &str, patience: Duration) -> Outcome {
     let end = Instant::now() + patience;
     let mut asked: HashMap<u32, u32> = HashMap::new();
     let mut top = url;
-    loop {
+    while Instant::now() < end {
         let m = match hear.recv_timeout(end.saturating_duration_since(Instant::now()).min(Duration::from_millis(500))) {
             Ok(m) => m,
-            Err(RecvTimeoutError::Timeout) if Instant::now() < end => {
+            Err(RecvTimeoutError::Timeout) => {
                 if page.is_finished() {
                     outcome.word = "ends by itself".into();
                     break;

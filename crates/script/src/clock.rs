@@ -53,8 +53,7 @@ fn here() -> &'static Zone {
     static ZONE: OnceLock<Zone> = OnceLock::new();
     ZONE.get_or_init(|| std::fs::read("/etc/localtime").ok().and_then(|b| read(&b)).unwrap_or_default())
 }
-fn at(utc: f64) -> Option<&'static (i32, String)> {
-    let z = here();
+fn at(z: &Zone, utc: f64) -> Option<&(i32, String)> {
     let mut s = (utc / 1000.0).floor() as i64;
     // A file that ends before this year says how it goes on in a rule. The same day of an earlier year is as good: the
     // calendar comes again every 400 years, and the days of the week every 28 within a century.
@@ -70,10 +69,26 @@ fn at(utc: f64) -> Option<&'static (i32, String)> {
 }
 /// Milliseconds that are added to UTC.
 pub fn offset(utc: f64) -> f64 {
-    at(utc).map_or(0.0, |k| f64::from(k.0) * 1000.0)
+    at(here(), utc).map_or(0.0, |k| f64::from(k.0) * 1000.0)
 }
 pub fn zone(utc: f64) -> String {
-    at(utc).map_or_else(|| "UTC".to_owned(), |k| k.1.clone())
+    at(here(), utc).map_or_else(|| "UTC".to_owned(), |k| k.1.clone())
+}
+/// The offset and the short name of a zone that is named, if the system knows it.
+pub fn named(name: &str, utc: f64) -> Option<(f64, String)> {
+    thread_local!(static KNOWN: std::cell::RefCell<std::collections::HashMap<String, Option<Zone>>> = std::cell::RefCell::default());
+    // The name comes from a page and becomes the name of a file, so nothing else may be in it.
+    let plain = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+'));
+    if name.len() > 60 || name.split('/').count() > 3 || !name.split('/').all(plain) {
+        return None;
+    }
+    KNOWN.with_borrow_mut(|known| {
+        if known.len() > 1000 {
+            known.clear();
+        }
+        let z = known.entry(name.to_owned()).or_insert_with(|| std::fs::read(format!("/usr/share/zoneinfo/{name}")).ok().and_then(|b| read(&b)));
+        at(z.as_ref()?, utc).map(|k| (f64::from(k.0) * 1000.0, k.1.clone()))
+    })
 }
 /// The name of the zone as `Intl` gives it.
 pub fn name() -> String {

@@ -118,6 +118,8 @@ pub struct Scripts {
     frames: Vec<(u32, Handle)>,
     soon: HashSet<&'static str>,
     pub parsing: bool,
+    /// How much of a frame is still under way.
+    pub holding: u32,
     /// The parser puts something in right now.
     pub in_parser: bool,
     /// The field that has the focus, and what it said when it got it.
@@ -390,6 +392,11 @@ impl Engine {
             self.w.scripts.borrow_mut().opened = true;
             self.task(|cx| {
                 let doc = cx.doc().root();
+                let has = !cx.frames_below(&[doc]).is_empty();
+                if has {
+                    let f = cx.w.stored(cx.vm, "frames");
+                    cx.call_out(f, &[]);
+                }
                 cx.fire(Target::Node(doc), i::EVENT, "DOMContentLoaded", Mark { bubbles: true, ..Mark::default() }, &[]);
             });
         }
@@ -404,7 +411,17 @@ impl Engine {
     }
     pub fn is_busy(&self) -> bool {
         let s = self.w.scripts.borrow();
-        s.is_busy() || !s.graphs.is_empty() || !s.opened
+        s.is_busy() || !s.graphs.is_empty() || !s.opened || s.holding > 0
+    }
+    /// For the log: what the page is not complete for.
+    pub fn waits_for(&self) -> String {
+        let s = self.w.scripts.borrow();
+        let doc = self.w.doc.borrow();
+        let of = |n: &NodeId| doc.el(*n).and_then(|e| e.attr(a::SRC)).unwrap_or("a script").to_owned();
+        let texts: Vec<String> = s.texts.iter().filter(|t| !matches!(t.1, Text::Failed)).map(|t| of(t.0)).collect();
+        let graphs: Vec<&str> = s.graphs.iter().map(|g| &*g.top).collect();
+        let modules: Vec<&str> = s.modules.iter().filter(|m| !matches!(m.1, Module::Here { .. } | Module::Failed(_))).map(|m| &**m.0).collect();
+        format!("the parser {:?}, in order {}, deferred {}, texts {texts:?}, graphs {graphs:?}, modules {modules:?}, frames {}, opened {}", s.blocking.as_ref().map(of), s.ordered.len(), s.deferred.len(), s.holding, s.opened)
     }
     pub fn has_tasks(&self) -> bool {
         !self.w.scripts.borrow().tasks.is_empty()
@@ -541,10 +558,16 @@ const PRELUDE: &[(&str, &str)] = &[
     ("breener:fetch.js", include_str!("prelude/fetch.js")),
     ("breener:css.js", include_str!("prelude/css.js")),
     ("breener:dom.js", include_str!("prelude/dom.js")),
+    ("breener:intl.js", include_str!("prelude/intl.js")),
+    ("breener:frames.js", include_str!("prelude/frames.js")),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sort { Classic, Module, Map }
+
+fn is_frame(doc: &breener_dom::Document, n: NodeId) -> bool {
+    doc.el(n).is_some_and(|e| matches!(e.name, a::IFRAME | a::FRAME | a::OBJECT) && e.ns == Ns::Html)
+}
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Waiting {
     /// A part of the page scrolled, or the page itself.
@@ -565,6 +588,19 @@ impl Scripts {
 
 impl Cx<'_> {
     /// Scripts among these nodes, and in them, which came into the page.
+    /// A frame came into the page or left it, or has another address.
+    pub fn frame(&mut self, n: NodeId, what: &'static str) {
+        if self.w.quiet.get() || self.w.scripts.borrow().parsing && what != "in" {
+            return;
+        }
+        let f = self.w.stored(self.vm, "frame");
+        let (own, what) = (self.wrap(n), self.vm.name(what));
+        self.call_out(f, &[own, what]);
+    }
+    pub fn frames_below(&self, nodes: &[NodeId]) -> Vec<NodeId> {
+        let doc = self.doc();
+        nodes.iter().flat_map(|&n| doc.all(n)).filter(|&n| is_frame(&doc, n)).collect()
+    }
     pub fn start_scripts(&mut self, nodes: &[NodeId]) {
         let w = self.w.clone();
         if w.quiet.get() {
@@ -736,8 +772,9 @@ impl Cx<'_> {
                 if let Err(e) = done {
                     self.report(e);
                 }
-                w.scripts.borrow_mut().current = was;
+                // What waits for the end of the script still sees that it is the current one.
                 self.after_callback();
+                w.scripts.borrow_mut().current = was;
                 if has_src {
                     self.fire_plain(Target::Node(n), "load");
                 }
@@ -955,17 +992,39 @@ impl Cx<'_> {
                 break;
             }
         }
-        let all = self.vm.unhandled_rejections();
-        for e in all {
-            let own = [("reason", e)];
-            let good = self.fire(Target::Window, i::PROMISE_REJECTION_EVENT, "unhandledrejection", Mark { cancelable: true, ..Mark::default() }, &own);
-            if good {
-                let text = self.vm.describe(e);
-                self.w.scripts.borrow_mut().errors += 1;
-                self.w.say(format!("error: a promise failed, and nobody took care of it: {text}"));
-            }
-        }
+        let all = self.vm.unhandled_promises();
+        self.tell_of_promises(all, false);
+        let all = self.vm.handled_late();
+        self.tell_of_promises(all, true);
         self.sweep();
+    }
+    /// A task for the promises that failed without anybody who takes care, or for those where somebody did later
+    /// (HTML, section 8.1.7.3).
+    fn tell_of_promises(&mut self, all: Vec<ObjId>, late: bool) {
+        if all.is_empty() {
+            return;
+        }
+        let kept: Vec<_> = all.iter().map(|&p| self.vm.keep(p.into())).collect();
+        let f = self.vm.host_function("", 0, move |vm, _| {
+            let cx = &mut Cx::new(vm);
+            for h in &kept {
+                let Some(p) = cx.vm.kept(h).obj() else { continue };
+                let Some(Err(e)) = cx.vm.promise_result(p) else { continue };
+                if late {
+                    cx.fire(Target::Window, i::PROMISE_REJECTION_EVENT, "rejectionhandled", Mark::default(), &[("promise", p.into()), ("reason", e)]);
+                } else if !cx.vm.is_handled(p) {
+                    let own = [("promise", p.into()), ("reason", e)];
+                    if cx.fire(Target::Window, i::PROMISE_REJECTION_EVENT, "unhandledrejection", Mark { cancelable: true, ..Mark::default() }, &own) {
+                        let text = cx.vm.describe(e);
+                        cx.w.scripts.borrow_mut().errors += 1;
+                        cx.w.say(format!("error: a promise failed, and nobody took care of it: {text}"));
+                    }
+                    cx.vm.told_of(p);
+                }
+            }
+            Ok(Value::Undefined)
+        });
+        self.add_task(f.into());
     }
     pub fn call_out(&mut self, f: Value, args: &[Value]) {
         let this = self.vm.global();

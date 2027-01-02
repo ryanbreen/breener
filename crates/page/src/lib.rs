@@ -111,6 +111,8 @@ pub struct Page {
     took: Duration,
     /// The `load` of the page happened.
     complete: bool,
+    /// Whether the log says already what it waits for.
+    explained: bool,
     hand: input::Hand,
     told: Option<(bool, bool, bool)>,
     /// How often a script went on for too long.
@@ -157,6 +159,7 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>, options: Option
         framed: None,
         took: Duration::ZERO,
         complete: false,
+        explained: false,
         hand: input::Hand::default(),
         told: None,
         overran: 0,
@@ -491,6 +494,7 @@ impl Page {
                 return self.take(doc);
             }
         }
+        self.sight.look.borrow_mut().scripts = !self.options.quiet;
         let mut parser = Parser::new(!self.options.quiet);
         if !is_page {
             parser.add("<!doctype html><meta name=color-scheme content='light dark'><style>pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><plaintext>");
@@ -765,6 +769,11 @@ impl Page {
     }
 
     /// Whether everything that the `load` of the page waits for is over.
+    /// For the log: why the page is not complete yet.
+    fn waits_for(&self) -> String {
+        let all: Vec<String> = self.requests.values().filter(|r| !matches!(r.what, Want::Data)).map(|r| r.url.to_string()).collect();
+        format!("waits: done {}, shown {}, stale {}, requests {all:?}, {}", self.is_done(), self.shown.is_some(), self.sight.is_stale(), self.engine.as_ref().map(Engine::waits_for).unwrap_or_default())
+    }
     fn can_complete(&self) -> bool {
         !self.complete && self.is_done() && self.shown.is_some() && !self.sight.is_stale() && self.requests.values().all(|r| matches!(r.what, Want::Data))
             && self.engine.as_ref().is_none_or(|e| !self.hand.scripts || !e.is_busy())
@@ -811,6 +820,10 @@ impl Page {
             self.draw();
         }
         self.wanted();
+        if self.options.missing && !self.complete && !self.explained && self.first.is_some_and(|f| f.elapsed() > Duration::from_secs(3)) {
+            self.explained = true;
+            self.say(FromPage::Say { text: self.waits_for() });
+        }
         if self.can_complete() {
             self.complete = true;
             self.w.ready.set(2);

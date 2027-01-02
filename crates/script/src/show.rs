@@ -36,6 +36,8 @@ pub trait Show {
     fn media(&self, query: &str) -> bool;
     /// The text of the sheet that an element brings, if it is there.
     fn sheet(&self, n: NodeId) -> Option<String>;
+    /// A number that is another one once that text is.
+    fn sheet_mark(&self, n: NodeId) -> Option<f64>;
     fn scroll_page(&self, x: f32, y: f32);
     fn scroll(&self) -> (f32, f32);
     /// The size of the whole page.

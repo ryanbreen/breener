@@ -12,7 +12,7 @@ pub const FUNCTIONS: &[(&str, NativeFn)] = &[
     ("store", store), ("trace", trace), ("target", new_target), ("say", say), ("load", load), ("stop", stop), ("random", random), ("now", now), ("define", define),
     ("encode", encode), ("decode", decode), ("encoding", encoding), ("base64", base64), ("unbase64", unbase64), ("url", url), ("setUrl", set_url),
     ("media", media), ("fire", fire), ("isHeard", is_heard), ("task", task), ("describe", describe), ("timeZone", time_zone), ("digest", digest),
-    ("refuses", refuses), ("sheet", sheet), ("useSheets", use_sheets), ("styleOf", style_of), ("setStyleText", set_style_text), ("entries", entries),
+    ("refuses", refuses), ("sheet", sheet), ("sheetMark", sheet_mark), ("hold", hold), ("zone", zone), ("useSheets", use_sheets), ("styleOf", style_of), ("setStyleText", set_style_text), ("entries", entries),
     ("isBusy", is_busy), ("setState", set_state), ("wrong", wrong), ("startOf", start_of), ("isNode", is_node), ("copyNode", copy_node),
     ("handler", handler), ("setHandler", set_handler), ("decodeBody", decode_body), ("bytes", bytes), ("pageSize", page_size),
     ("go", go), ("readDocument", read_document), ("write", write), ("box", box_of), ("upgrade", upgrade), ("supports", supports),
@@ -226,6 +226,29 @@ host!(refuses, cx, c, {
     let Some(u) = breener_url::Url::parse(&t) else { return Ok(true.into()) };
     Ok((!cx.w.scripts.borrow().policy.allows_connection(&u)).into())
 });
+// The offset of a named zone at a time, in milliseconds, and its short name. Null for a zone that nobody knows.
+host!(zone, cx, c, {
+    let name = text(cx, c, 0)?;
+    let v = c.arg(cx.vm, 1);
+    let at = cx.number(v)?;
+    let Some((by, name)) = crate::clock::named(&name, at) else { return Ok(Value::Null) };
+    let name = cx.vm.text(name);
+    Ok(cx.vm.new_array(vec![number(by), name]).into())
+});
+// The page is not complete while something is held.
+host!(hold, cx, c, {
+    let v = c.arg(cx.vm, 0);
+    let by = cx.whole::<i32>(v)?;
+    let mut s = cx.w.scripts.borrow_mut();
+    s.holding = s.holding.saturating_add_signed(by);
+    Ok(Value::Undefined)
+});
+// A number that says whether the text of such a sheet is still the one that it was.
+host!(sheet_mark, cx, c, {
+    let n = node(cx, c, 0)?;
+    let own = cx.w.sheets.borrow().get(&n).map(|t| std::rc::Rc::as_ptr(t).cast::<u8>() as usize as f64);
+    own.or_else(|| cx.w.show().and_then(|s| s.sheet_mark(n))).give(cx)
+});
 // The text of a sheet that an element brings, as scripts left it.
 host!(sheet, cx, c, {
     let n = node(cx, c, 0)?;
@@ -344,6 +367,11 @@ host!(go, cx, c, {
 host!(read_document, cx, c, {
     let (t, kind) = (text(cx, c, 0)?, text(cx, c, 1)?);
     let n = cx.read_document(&t, &kind);
+    if let Some(u) = maybe(cx, c, 2)?.and_then(|u| breener_url::Url::parse(&u)) {
+        if let Some(i) = cx.w.infos.borrow_mut().get_mut(&n) {
+            i.url = u;
+        }
+    }
     Ok(cx.wrap(n))
 });
 // A node as XML.

@@ -533,8 +533,8 @@ impl<'a> Cx<'a> {
         };
         Ok(number(v as f64))
     }
-    pub fn mark_double(&mut self, n: NodeId, name: Atom, usual: f64) -> Res {
-        Ok(number(self.attr(n, name).and_then(|t| real_number(&t)).unwrap_or(usual)))
+    pub fn mark_double(&mut self, n: NodeId, name: Atom, usual: f64, positive: bool) -> Res {
+        Ok(number(self.attr(n, name).and_then(|t| real_number(&t)).filter(|v| !positive || *v > 0.0).unwrap_or(usual)))
     }
     pub fn mark_element(&mut self, n: NodeId, name: Atom) -> Res {
         let Some(id) = self.attr(n, name).filter(|i| !i.is_empty()) else { return Ok(Value::Null) };

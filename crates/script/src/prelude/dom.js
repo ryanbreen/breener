@@ -1442,9 +1442,10 @@
     pause() {},
     play() { return Promise.reject(new DOMException('this cannot be played yet', 'NotSupportedError')); },
   });
+  Object.defineProperty(globalThis, 'HTMLDocument', { value: Document, writable: true, configurable: true });
   add('HTMLVideoElement', { get videoWidth() { return 0; }, get videoHeight() { return 0; } });
   const side = (name, usual) => ({
-    get [name]() { const n = parseInt(this.getAttribute(name), 10); return n >= 0 ? n : usual; },
+    get [name]() { const n = +/^[ \t\n\f\r]*\+?(\d+)|$/.exec(this.getAttribute(name) ?? '')[1]; return n <= 0x7FFFFFFF ? n : usual; },
     set [name](v) { v >>>= 0; this.setAttribute(name, v > 0x7FFFFFFF ? usual : v); },
   });
   add('HTMLCanvasElement', side('width', 300));
@@ -1464,7 +1465,6 @@
       });
     },
   });
-  for (const name of ['HTMLFrameElement', 'HTMLIFrameElement', 'HTMLObjectElement']) add(name, { get contentDocument() { return null; }, get contentWindow() { return null; } });
   const level = (name, usual) => ({
     get [name]() { const n = parseFloat(this.getAttribute(name)), min = this.min, max = this.max; return Math.min(max, Math.max(min, isNaN(n) ? usual(this) : n)); },
     set [name](v) { this.setAttribute(name, +v); },

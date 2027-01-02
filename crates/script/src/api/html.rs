@@ -184,9 +184,59 @@ pub fn html_element_inner_text(cx: &mut Cx, me: NodeId) -> String {
     if show.computed(me, "", "display").is_none_or(|d| d == "none") {
         return cx.doc().text(me);
     }
-    // Each part is a text, or a number of lines that there must be between two of them.
-    enum Part { Text(String), Lines(usize) }
-    fn walk(cx: &Cx, show: &dyn crate::show::Show, n: NodeId, out: &mut Vec<Part>, depth: usize) {
+    let (all, own) = { let doc = cx.doc(); (doc.children(me).collect::<Vec<_>>(), doc.el(me).is_some_and(|e| is_closed(e.name))) };
+    let mut shown = Shown::default();
+    if cx.doc().el(me).is_some_and(|e| e.is(a::SELECT)) {
+        shown.choices(cx, me);
+    } else if !own {
+        all.into_iter().for_each(|c| shown.walk(cx, &*show, c, 0));
+    }
+    shown.out
+}
+/// Elements that show something else than what stands in them.
+fn is_closed(name: Atom) -> bool {
+    matches!(name, a::TEXTAREA | a::IFRAME | a::VIDEO | a::AUDIO | a::CANVAS | a::IMG | a::INPUT | a::OBJECT | a::EMBED | a::NOSCRIPT)
+}
+/// The text of an element as it is put together: a blank is written once something comes after it on its line, and
+/// lines once something comes after them at all.
+#[derive(Default)]
+struct Shown { out: String, blank: bool, lines: usize, inside: bool }
+impl Shown {
+    fn put(&mut self, text: &str) {
+        if self.lines > 0 && !self.out.is_empty() {
+            (0..self.lines).for_each(|_| self.out.push('\n'));
+        }
+        if std::mem::take(&mut self.blank) {
+            self.out.push(' ');
+        }
+        self.out += text;
+        (self.lines, self.inside) = (0, true);
+    }
+    fn end_line(&mut self, lines: usize) {
+        (self.blank, self.inside, self.lines) = (false, false, self.lines.max(lines));
+    }
+    fn hard_break(&mut self) {
+        self.blank = false;
+        self.put("\n");
+        self.inside = false;
+    }
+    fn choices(&mut self, cx: &Cx, n: NodeId) {
+        let doc = cx.doc();
+        for o in doc.children(n).filter(|&o| doc.el(o).is_some_and(|e| matches!(e.name, a::OPTION | a::OPTGROUP))) {
+            self.end_line(1);
+            if doc.el(o).is_some_and(|e| e.is(a::OPTGROUP)) {
+                self.choices(cx, o);
+            } else {
+                let text = doc.text(o);
+                let words: Vec<&str> = text.split_ascii_whitespace().collect();
+                if !words.is_empty() {
+                    self.put(&words.join(" "));
+                }
+            }
+            self.end_line(1);
+        }
+    }
+    fn walk(&mut self, cx: &Cx, show: &dyn crate::show::Show, n: NodeId, depth: usize) {
         let doc = cx.doc();
         if depth > 1000 {
             return;
@@ -198,96 +248,87 @@ pub fn html_element_inner_text(cx: &mut Cx, me: NodeId) -> String {
                 if of("visibility") != "visible" || of("display") == "none" {
                     return;
                 }
-                let space = of("white-space");
-                let mut text = String::new();
-                if matches!(&*space, "pre" | "pre-wrap" | "break-spaces") {
-                    text.push_str(t);
-                } else {
-                    let keeps = space == "pre-line";
-                    for c in t.chars() {
-                        if c == '\n' && keeps {
-                            text.truncate(text.trim_end_matches(' ').len());
-                            text.push('\n');
-                        } else if breener_dom::is_space(c) {
-                            if !text.ends_with([' ', '\n']) { text.push(' ') }
-                        } else {
-                            text.push(c);
-                        }
-                    }
-                }
                 let text = match &*of("text-transform") {
-                    "uppercase" => text.to_uppercase(),
-                    "lowercase" => text.to_lowercase(),
-                    _ => text,
+                    "uppercase" => t.to_uppercase(),
+                    "lowercase" => t.to_lowercase(),
+                    _ => t.to_string(),
                 };
-                // A blank at the start of a line, or after another blank, is not shown.
-                let starts = match out.last() {
-                    None | Some(Part::Lines(_)) => true,
-                    Some(Part::Text(t)) => t.ends_with([' ', '\n', '\t']),
-                };
-                let text = if starts && !space.starts_with("pre") && space != "break-spaces" { text.trim_start_matches(' ').to_owned() } else { text };
-                if !text.is_empty() {
-                    out.push(Part::Text(text));
+                let space = of("white-space");
+                if matches!(&*space, "pre" | "pre-wrap" | "break-spaces") {
+                    if !text.is_empty() {
+                        self.put(&text);
+                    }
+                    return;
+                }
+                let keeps = space == "pre-line";
+                let mut rest = &*text;
+                while let Some(c) = rest.chars().next() {
+                    if c == '\n' && keeps {
+                        self.hard_break();
+                        rest = &rest[1..];
+                    } else if breener_dom::is_space(c) {
+                        self.blank |= self.inside;
+                        rest = &rest[1..];
+                    } else {
+                        let end = rest.find(breener_dom::is_space).unwrap_or(rest.len());
+                        self.put(&rest[..end]);
+                        rest = &rest[end..];
+                    }
                 }
             }
             Kind::Element(e) => {
                 let display = show.computed(n, "", "display").unwrap_or_default();
-                if display == "none" || matches!(e.name, a::SCRIPT | a::STYLE | a::TEXTAREA | a::SELECT | a::IFRAME | a::VIDEO | a::NOSCRIPT) {
+                if display == "none" {
                     return;
                 }
                 if e.name == a::BR {
-                    return out.push(Part::Text("\n".into()));
+                    return self.hard_break();
                 }
                 let lines = if e.name == a::P { 2 } else if matches!(&*display, "block" | "flex" | "grid" | "list-item" | "flow-root" | "table" | "table-caption") { 1 } else { 0 };
+                // Something in the line that is no text: blanks before and after it stay.
+                let single = lines == 0 && (is_closed(e.name) || display.starts_with("inline-"));
                 if lines > 0 {
-                    out.push(Part::Lines(lines));
+                    self.end_line(lines);
                 }
-                for c in doc.shown_children(n) {
-                    walk(cx, show, c, out, depth + 1);
+                if single {
+                    if self.blank {
+                        self.put("");
+                    }
+                    self.inside = false;
+                }
+                if e.name == a::SELECT {
+                    self.choices(cx, n);
+                } else if !is_closed(e.name) {
+                    let closed = e.name == a::DETAILS && e.attr(Atom::new("open")).is_none();
+                    let mut first = true;
+                    for c in doc.shown_children(n) {
+                        let is_summary = doc.el(c).is_some_and(|e| e.is(a::SUMMARY));
+                        if !closed || is_summary && std::mem::take(&mut first) {
+                            self.walk(cx, show, c, depth + 1);
+                        }
+                    }
+                }
+                if single {
+                    (self.blank, self.inside) = (false, true);
                 }
                 let more = |want: &str| std::iter::successors(doc.next(n), |&s| doc.next(s)).any(|s| show.computed(s, "", "display").is_some_and(|d| d == want));
-                if display == "table-cell" && more("table-cell") {
-                    out.push(Part::Text("\t".into()));
+                if display == "table-cell" {
+                    self.blank = false;
+                    if more("table-cell") {
+                        self.put("\t");
+                    }
+                    self.inside = false;
                 }
                 if display == "table-row" {
-                    out.push(Part::Lines(1));
+                    self.end_line(1);
                 }
                 if lines > 0 {
-                    out.push(Part::Lines(lines));
+                    self.end_line(lines);
                 }
             }
             _ => {}
         }
     }
-    let mut parts = vec![];
-    let all: Vec<NodeId> = cx.doc().children(me).collect();
-    for c in all {
-        walk(cx, &*show, c, &mut parts, 0);
-    }
-    let mut out = String::new();
-    let mut wait = 0;
-    for p in parts {
-        match p {
-            Part::Lines(n) => wait = wait.max(n),
-            Part::Text(t) => {
-                if wait > 0 {
-                    let end = out.trim_end_matches(' ').len();
-                    out.truncate(end);
-                    if !out.is_empty() {
-                        (0..wait).for_each(|_| out.push('\n'));
-                    }
-                    wait = 0;
-                    out += t.trim_start_matches(' ');
-                } else {
-                    out += &t;
-                }
-            }
-        }
-    }
-    if wait > 0 {
-        out.truncate(out.trim_end_matches(' ').len());
-    }
-    out
 }
 fn lines(cx: &mut Cx, me: NodeId, text: &str) -> NodeId {
     let top = cx.new_node(Kind::Fragment, me);
@@ -1117,10 +1158,25 @@ pub fn html_image_element_height(cx: &mut Cx, me: NodeId) -> u32 {
     }
 }
 pub fn set_html_image_element_width(cx: &mut Cx, me: NodeId, v: u32) {
-    cx.put_attr(me, a::WIDTH, &v.to_string());
+    side(cx, me, a::WIDTH, v);
 }
 pub fn set_html_image_element_height(cx: &mut Cx, me: NodeId, v: u32) {
-    cx.put_attr(me, a::HEIGHT, &v.to_string());
+    side(cx, me, a::HEIGHT, v);
+}
+fn side(cx: &mut Cx, me: NodeId, name: Atom, v: u32) {
+    cx.put_attr(me, name, &if v > i32::MAX as u32 { 0 } else { v }.to_string());
+}
+pub fn html_input_element_width(cx: &mut Cx, me: NodeId) -> u32 {
+    if cx.attr(me, a::TYPE).is_some_and(|t| t.eq_ignore_ascii_case("image")) { html_image_element_width(cx, me) } else { 0 }
+}
+pub fn html_input_element_height(cx: &mut Cx, me: NodeId) -> u32 {
+    if cx.attr(me, a::TYPE).is_some_and(|t| t.eq_ignore_ascii_case("image")) { html_image_element_height(cx, me) } else { 0 }
+}
+pub fn set_html_input_element_width(cx: &mut Cx, me: NodeId, v: u32) {
+    side(cx, me, a::WIDTH, v);
+}
+pub fn set_html_input_element_height(cx: &mut Cx, me: NodeId, v: u32) {
+    side(cx, me, a::HEIGHT, v);
 }
 pub fn html_image_element_natural_width(cx: &mut Cx, me: NodeId) -> u32 {
     picture(cx, me).0.map_or(0, |s| s.0.round() as u32)
@@ -1199,16 +1255,16 @@ pub fn svgsvg_element_get_element_by_id(cx: &mut Cx, me: NodeId, id: String) -> 
     cx.w.by_id(me, &id)
 }
 /// For `HTMLFrameElement` and the like: nothing is shown in them yet, so nothing is there.
-pub fn html_i_frame_element_content_document(_: &mut Cx, _: NodeId) -> Value {
+pub fn htmli_frame_element_content_document(_: &mut Cx, _: NodeId) -> Value {
     Value::Null
 }
-pub fn html_i_frame_element_content_window(_: &mut Cx, _: NodeId) -> Value {
+pub fn htmli_frame_element_content_window(_: &mut Cx, _: NodeId) -> Value {
     Value::Null
 }
-pub fn html_i_frame_element_srcdoc(cx: &mut Cx, me: NodeId) -> Res {
+pub fn htmli_frame_element_srcdoc(cx: &mut Cx, me: NodeId) -> Res {
     cx.mark(me, Atom::new("srcdoc"))
 }
-pub fn set_html_i_frame_element_srcdoc(cx: &mut Cx, me: NodeId, v: Value) -> Res<()> {
+pub fn set_htmli_frame_element_srcdoc(cx: &mut Cx, me: NodeId, v: Value) -> Res<()> {
     let v = cx.trusted(v)?;
     cx.put(me, Attr::plain(Atom::new("srcdoc"), &v));
     Ok(())

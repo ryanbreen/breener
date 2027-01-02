@@ -513,7 +513,7 @@ impl Answers for Named {
         match found[..] {
             [] => Ok(None),
             [one] => { let v = cx.wrap(one); seen(v, false, false) }
-            _ => { let v = if is_form { cx.list(List::Radio(n, name.into())) } else { cx.list(List::Fixed(found)) }; seen(v, false, false) }
+            _ => { let v = if is_form { cx.list(List::Radio(n, name.into())) } else { cx.list(List::Same(found)) }; seen(v, false, false) }
         }
     }
     fn set(&self, vm: &mut Vm, _: ObjId, id: u64, key: Key, v: Value) -> Res<Option<bool>> {
@@ -548,6 +548,14 @@ struct Globals;
 impl Answers for Globals {
     fn get(&self, vm: &mut Vm, _: ObjId, _: u64, key: Key) -> Res<Option<Answer>> {
         let cx = &mut Cx::new(vm);
+        if let Some(n) = place(key) {
+            if n >= super::window::window_length(cx, ()) {
+                return Ok(None);
+            }
+            let f = cx.w.stored(cx.vm, "frameAt");
+            let v = cx.vm.call(f, Value::Undefined, &[crate::bind::number(n as f64)])?;
+            return seen(v, false, false);
+        }
         let Some(name) = cx.vm.key_name(key).filter(|n| !n.is_empty()) else { return Ok(None) };
         let found: Vec<NodeId> = {
             let doc = cx.doc();
@@ -555,13 +563,21 @@ impl Answers for Globals {
                 return Ok(None);
             }
             doc.all(doc.root()).filter(|&n| doc.el(n).is_some_and(|e| {
-                e.attr(a::ID) == Some(&name) || e.attr(a::NAME) == Some(&name) && matches!(e.name, a::EMBED | a::FORM | a::IMG | a::OBJECT)
+                e.attr(a::ID) == Some(&name) || e.attr(a::NAME) == Some(&name) && matches!(e.name, a::EMBED | a::FORM | a::IMG | a::OBJECT | a::IFRAME)
             })).collect()
         };
+        let frame = { let doc = cx.doc(); found.iter().copied().find(|&n| doc.is(n, a::IFRAME) && doc.el(n).is_some_and(|e| e.attr(a::NAME) == Some(&name))) };
+        if let Some(n) = frame {
+            let own = cx.wrap(n).obj();
+            if let Some(o) = own {
+                let v = cx.member(o.into(), "contentWindow")?;
+                return seen(v, true, false);
+            }
+        }
         match found[..] {
             [] => Ok(None),
             [one] => { let v = cx.wrap(one); seen(v, true, false) }
-            _ => { let v = cx.list(List::Fixed(found)); seen(v, true, false) }
+            _ => { let v = cx.list(List::Same(found)); seen(v, true, false) }
         }
     }
     fn keys(&self, _: &mut Vm, _: ObjId, _: u64) -> Vec<Key> {
