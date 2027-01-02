@@ -271,7 +271,8 @@ impl Layout<'_> {
             let h = Self::outer(s, s.height.of(space.h), around_y)?;
             Some(if s.box_sizing == BoxSizing::Border { h * r } else { (h - around_y) * r + around })
         };
-        self.clamp_width(id, own.or_else(by_ratio).unwrap_or(space.w - margins), space, around)
+        let fit = || s.control.then(|| { let (min, max) = self.widths(id); max.min((space.w - margins).max(min)) });
+        self.clamp_width(id, own.or_else(by_ratio).or_else(fit).unwrap_or(space.w - margins), space, around)
     }
 
     /// Where a box stands across, by its margins. None for one that is `auto`.
@@ -324,7 +325,7 @@ impl Layout<'_> {
             }
             let wide = own.unwrap_or_else(|| {
                 let room = if free { w - ml - mr } else { room };
-                let wide = if table { let (min, max) = self.widths(id); max.min(room.max(min)) } else { room };
+                let wide = if table || s.control { let (min, max) = self.widths(id); max.min(room.max(min)) } else { room };
                 self.clamp_width(id, wide, &space, around)
             });
             let space = if replaced { space } else { Space { fixed: (Some(wide), None), ..space } };

@@ -262,6 +262,14 @@ impl Layout<'_> {
         let has = |c: char| self.fonts.face(&spec, c).and_then(|f| self.fonts.font(f.number)).is_some_and(|f| f.glyph_for(c as u32) != 0);
         if chars.iter().any(|&c| c as u32 >= 0x300) {
             breener_text::compose(chars, has);
+            // The letters of formulas that no font here has are as good as plain ones.
+            for c in chars.iter_mut().filter(|c| matches!(**c, '\u{1d400}'..='\u{1d6a3}' | '\u{1d7ce}'..='\u{1d7ff}')) {
+                if !has(*c) {
+                    let n = *c as u32;
+                    let plain = if n >= 0x1d7ce { b'0' + ((n - 0x1d7ce) % 10) as u8 } else { let at = ((n - 0x1d400) % 52) as u8; if at < 26 { b'A' + at } else { b'a' + at - 26 } };
+                    *c = char::from(plain);
+                }
+            }
             if arabic::needed(chars) {
                 arabic::shape(chars, has);
             }
@@ -1050,7 +1058,8 @@ impl Layout<'_> {
             let style = self.style(l.bit.id);
             let (mt, mb) = (style.margin[0].or_zero(w), style.margin[2].or_zero(w));
             let whole = f.h + mt + mb;
-            let up = match (f.last, style.clips(), &self.tree[l.bit.id].kind) {
+            let scrolls = style.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
+            let up = match (f.last, scrolls, &self.tree[l.bit.id].kind) {
                 (_, _, Kind::Replaced(_)) => whole,
                 (Some(b), false, _) => mt + if matches!(style.display, Display::InlineTable | Display::InlineFlex | Display::InlineGrid) { f.base.unwrap_or(b) } else { b },
                 _ => whole,

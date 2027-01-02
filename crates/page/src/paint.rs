@@ -68,6 +68,8 @@ struct Env {
     /// The nearest color behind this that nothing shines through.
     behind: Rgba,
     lines: Rc<Vec<Line>>,
+    /// What is behind letters that let it shine through, as one color.
+    shine: Option<Rgba>,
 }
 struct Later<'f> {
     frag: &'f Frag,
@@ -132,7 +134,7 @@ pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a m
         let s = &tree[id].style;
         canvas = s.bg_color.with(s.color).over(plain);
         p.root_look = Some(id);
-        let env = Env { fade: 1.0, behind: canvas, lines: Rc::default() };
+        let env = Env { fade: 1.0, behind: canvas, lines: Rc::default(), shine: None };
         let (w, h) = (whole.0.max(root.w), whole.1.max(root.h));
         // The pictures start where the root's do, and cover everything.
         let all = [0.0, 0.0, w, h];
@@ -143,7 +145,7 @@ pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a m
         let s = Style { bg_clip: Rc::new([BoxPart::Border]), ..(**s).clone() };
         p.pictures(&s, all, own, [0.0; 4], html.as_ref().map_or([0.0; 4], |h| h.padding), &env);
     }
-    let env = Env { fade: 1.0, behind: canvas, lines: Rc::default() };
+    let env = Env { fade: 1.0, behind: canvas, lines: Rc::default(), shine: None };
     p.one(root, 0.0, 0.0, &env, true);
     (p.items, p.links, canvas.0)
 }
@@ -380,6 +382,16 @@ impl<'a> Painter<'a> {
         if bg.alpha() > 0 {
             env.behind = bg.over(env.behind);
         }
+        if s.bg_clip.last() == Some(&BoxPart::Text) {
+            let all: Vec<Rgba> = match s.bg_image.last() {
+                Some(Image::Gradient(g)) => g.stops.iter().map(|(c, _)| c.with(s.color)).filter(|c| c.alpha() > 0).collect(),
+                _ => vec![bg],
+            };
+            let middle = |n: usize| (all.iter().map(|c| u32::from(c.0[n])).sum::<u32>() / all.len().max(1) as u32) as u8;
+            let own = Rgba([middle(0), middle(1), middle(2), middle(3)]);
+            // A picture that is not known to be dark or light is as if it were gray.
+            env.shine = Some(if own.alpha() > 0 { own } else { Rgba([128, 128, 128, 255]) });
+        }
         if s.float != Float::None || s.is_placed() || matches!(s.display, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::InlineTable) {
             env.lines = Rc::default();
         }
@@ -595,7 +607,7 @@ impl<'a> Painter<'a> {
         }
         let (x, y) = (x + f.x, y + f.y);
         let base = self.snap(y + f.base.unwrap_or(f.h));
-        let color = Rgba(rgba(s.color, env.fade));
+        let color = Rgba(rgba(env.shine.filter(|_| s.color.alpha() == 0).unwrap_or(s.color), env.fade));
         for l in env.lines.iter().filter(|l| l.which < 2) {
             self.rule(l, x, base, f.w, env);
         }

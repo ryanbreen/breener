@@ -158,8 +158,12 @@ impl Tools {
                 continue;
             }
             let g = f.font().glyph_for(c as u32);
-            if let Some(b) = before.filter(|_| t.spacing == 0.0) {
+            if let Some(b) = before {
+                // The letter itself comes nearer to the one before it.
                 pen += f.font().kern26(b, g, size) as f32 / 64.0;
+                if let Some(start) = out.last_mut() {
+                    *start = pen;
+                }
             }
             pen += f.font().advance26(g, size) as f32 / 64.0 + t.spacing * scale;
             before = Some(g);

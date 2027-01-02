@@ -498,7 +498,7 @@ impl<'a> Layout<'a> {
                 };
                 let w = own.or_else(by_ratio).unwrap_or_else(|| {
                     let room = space.w - margins;
-                    if space.shrink || table || s.field.is_some() {
+                    if space.shrink || table || s.control {
                         let (min, max) = self.widths(id);
                         max.min(room.max(min))
                     } else {

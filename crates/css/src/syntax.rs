@@ -32,6 +32,27 @@ pub enum Token {
     Close(char),
 }
 
+/// Values as text again, for those who read them in another way.
+pub fn spell(t: &[Token]) -> String {
+    let mut out = String::new();
+    for t in t {
+        match t {
+            Token::Ident(w) => out.push_str(w),
+            Token::Function(w) => { out.push_str(w); out.push('(') }
+            Token::Hash(w, _) => { out.push('#'); out.push_str(w) }
+            Token::Url(w) => { out.push_str("url("); out.push_str(w); out.push(')') }
+            Token::Number(n, _) => out.push_str(&n.to_string()),
+            Token::Percent(n) => { out.push_str(&n.to_string()); out.push('%') }
+            Token::Dim(n, unit) => { out.push_str(&n.to_string()); out.push_str(unit) }
+            Token::Space => out.push(' '),
+            Token::Comma => out.push(','),
+            Token::Delim(c) | Token::Open(c) | Token::Close(c) => out.push(*c),
+            _ => {}
+        }
+    }
+    out
+}
+
 impl Token {
     /// What closes this, if it opens something.
     pub fn closer(&self) -> Option<char> {

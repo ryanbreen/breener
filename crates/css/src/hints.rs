@@ -103,7 +103,8 @@ pub(crate) fn hints(doc: &Document, id: NodeId, e: &Element, page: &Page, resolv
             let mut t = vec![Token::Ident(at.name.as_str().into()), Token::Colon];
             t.extend(tokens(&at.value));
             // A length of SVG may stand without a unit.
-            if let (a::WIDTH | a::HEIGHT, Some(Token::Number(n, _))) = (at.name, t.get(2)) {
+            let long = matches!(at.name, a::WIDTH | a::HEIGHT) || at.name.as_str() == "font-size";
+            if let (true, Some(Token::Number(n, _))) = (long, t.get(2)) {
                 t[2] = px(*n);
             }
             declaration(&t, &mut out);

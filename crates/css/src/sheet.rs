@@ -514,6 +514,13 @@ fn supports(t: &[Token], reader: &Reader) -> Option<bool> {
     }
 }
 
+/// What only drawings in a page have, by the name under which a style keeps it.
+pub const DRAWN: &[(&str, &str)] = &[
+    ("--breener-fill", "fill"), ("--breener-stroke", "stroke"), ("--breener-stroke-width", "stroke-width"), ("--breener-stroke-linecap", "stroke-linecap"),
+    ("--breener-stroke-linejoin", "stroke-linejoin"), ("--breener-stroke-miterlimit", "stroke-miterlimit"), ("--breener-stroke-dasharray", "stroke-dasharray"),
+    ("--breener-stroke-dashoffset", "stroke-dashoffset"), ("--breener-fill-rule", "fill-rule"), ("--breener-clip-rule", "clip-rule"),
+    ("--breener-fill-opacity", "fill-opacity"), ("--breener-stroke-opacity", "stroke-opacity"), ("--breener-text-anchor", "text-anchor"),
+];
 /// Read one declaration and put what it says behind the others. A bad one leaves nothing.
 pub(crate) fn declaration(t: &[Token], out: &mut Block) {
     let Some((Token::Ident(name), rest)) = t.split_first() else { return };
@@ -552,6 +559,10 @@ pub(crate) fn declaration(t: &[Token], out: &mut Block) {
     }
     let lower = name.to_ascii_lowercase();
     let name = modern(&lower);
+    if let Some((own, _)) = DRAWN.iter().find(|(_, n)| *n == name) {
+        // Who draws the pictures of SVG reads these, and they go down like custom properties.
+        out.push(Decl { what: What::Custom((*own).into()), value: wide.clone().unwrap_or_else(|| Value::Is(value.into())), important });
+    }
     let prop = Prop::of(name);
     let later = value.iter().any(|t| matches!(t, Token::Function(f) if matches!(&**f, "var" | "env")));
     if let Some(wide) = wide {

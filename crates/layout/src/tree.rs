@@ -336,19 +336,22 @@ impl<'a> Builder<'a> {
         let doc = self.src.doc;
         let mut here = doc.first(parent);
         while let Some(n) = here {
-            match doc.kind(n) {
-                NodeKind::Text(t) => {
-                    let id = f.open.last().copied().unwrap_or(f.id);
-                    self.text(f, t, id);
-                }
-                NodeKind::Element(_) => {
-                    if let Some(c) = self.src.styles.of(n) {
-                        self.element(f, n, c);
-                    }
-                }
-                _ => {}
-            }
+            self.node(f, n);
             here = doc.next(n);
+        }
+    }
+    fn node(&mut self, f: &mut Filling, n: NodeId) {
+        match self.src.doc.kind(n) {
+            NodeKind::Text(t) => {
+                let id = f.open.last().copied().unwrap_or(f.id);
+                self.text(f, t, id);
+            }
+            NodeKind::Element(_) => {
+                if let Some(c) = self.src.styles.of(n) {
+                    self.element(f, n, c);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -386,6 +389,7 @@ impl<'a> Builder<'a> {
                     let own = self.add(Some(n), s.clone(), Kind::Replaced(r), parent);
                     self.place(f, own);
                 }
+                None if s.display == Display::Ruby => self.ruby(f, n, c, parent),
                 None if s.display == Display::Inline || matches!(s.display, Display::Ruby | Display::RubyText) => self.inline(f, n, c, parent),
                 None => {
                     let own = self.add(Some(n), s.clone(), Kind::Box, parent);
@@ -505,6 +509,53 @@ impl<'a> Builder<'a> {
         self.boxes[own as usize].children = children;
         self.formula = around;
         own
+    }
+
+    /// Words with others over them that say how they are read (CSS Ruby 1). Each pair is a box in the line.
+    fn ruby(&mut self, f: &mut Filling, n: NodeId, c: &Computed, parent: BoxId) {
+        let (doc, styles) = (self.src.doc, self.src.styles);
+        let own = self.add(Some(n), c.style.clone(), Kind::Inline, parent);
+        f.run.items.push(Item::Open(own, true));
+        f.open.push(own);
+        let mut words: Vec<NodeId> = Vec::new();
+        let mut here = doc.first(n);
+        while let Some(k) = here {
+            here = doc.next(k);
+            let over = doc.el(k).and_then(|e| Some((e, styles.of(k)?))).filter(|(_, c)| c.style.display == Display::RubyText);
+            let Some((e, over)) = over else {
+                words.push(k);
+                continue;
+            };
+            let s = &c.style;
+            let high = match s.line_height {
+                LineHeight::Normal => 0.0,
+                LineHeight::Times(n) => n * s.font_size,
+                LineHeight::Px(px) => px,
+            };
+            // It may stand in the room that is between the lines anyway.
+            let spare = ((high - 1.2 * s.font_size) / 2.0).clamp(0.0, 1.2 * over.style.font_size);
+            let mut style = s.anonymous(Display::InlineBlock);
+            (style.line_height, style.wrap, style.text_align) = (LineHeight::Normal, Wrap::NoWrap, TextAlign::Center);
+            style.margin[0] = breener_css::Len::Px(-spare);
+            (style.text_indent, style.collapse) = (breener_css::Len::ZERO, Collapse::Collapse);
+            let pair = self.add(None, Rc::new(style), Kind::Box, own);
+            let mut inside = Filling::new(pair);
+            let top = Style { display: Display::Block, line_height: LineHeight::Normal, ..(*over.style).clone() };
+            let top = self.add(Some(k), Rc::new(top), Kind::Box, pair);
+            self.fill(top, k, e, over);
+            inside.children.push(Child::Block(top));
+            for w in words.drain(..) {
+                self.node(&mut inside, w);
+            }
+            let children = self.finish(inside);
+            self.boxes[pair as usize].children = children;
+            self.place(f, pair);
+        }
+        for w in words {
+            self.node(f, w);
+        }
+        f.open.pop();
+        f.run.items.push(Item::Close(own, true));
     }
 
     fn inline(&mut self, f: &mut Filling, n: NodeId, c: &Computed, parent: BoxId) {

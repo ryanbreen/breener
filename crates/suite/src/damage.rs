@@ -339,7 +339,7 @@ pub fn files(folder: &Path, count: u64) -> bool {
             let _ = breener_picture::decode(&bytes, 50_000_000, (w.min(300), h.min(300)));
         } else if let Some((doc, root)) = breener_picture::svg::read(&bytes) {
             let _: &Document = &doc;
-            breener_picture::svg::draw(&doc, root, (200, 200), &Rc::new(breener_css::Style::initial(false)), None);
+            breener_picture::svg::draw(&doc, root, (200, 200), &Rc::new(breener_css::Style::initial(false)), None, None);
         }
     })
 }

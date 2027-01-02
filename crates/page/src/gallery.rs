@@ -59,6 +59,7 @@ pub struct Pictures {
     pub lazy: HashSet<Rc<str>>,
     slots: HashMap<(Key, (u32, u32)), Slot>,
     last: u32,
+    pub styles: HashMap<NodeId, Rc<Style>>,
     /// The part of the page that is seen, and a bit around it.
     pub near: (f32, f32),
 }
@@ -108,7 +109,7 @@ impl Pictures {
     pub fn settle(&mut self, doc: &Document, fonts: &Fonts, mut send: impl FnMut(u32, Option<Image>)) {
         let (top, bottom) = self.near;
         let high = bottom - top;
-        let files = &self.files;
+        let files = (&self.files, &self.styles);
         self.slots.retain(|_, s| {
             let tall = s.size.1 as f32;
             let is_near = s.used && (s.always || s.y < bottom && s.y + tall > top);
@@ -127,14 +128,17 @@ impl Pictures {
     }
 }
 
-fn make(files: &HashMap<Rc<str>, File>, art: &Art, size: (u32, u32), doc: &Document, fonts: &Fonts) -> Option<Image> {
+/// The files, and the styles of all elements of drawings in the page.
+type Known<'a> = (&'a HashMap<Rc<str>, File>, &'a HashMap<NodeId, Rc<Style>>);
+
+fn make(files: Known, art: &Art, size: (u32, u32), doc: &Document, fonts: &Fonts) -> Option<Image> {
     match art {
-        Art::Url(u) => match files.get(u)? {
+        Art::Url(u) => match files.0.get(u)? {
             File::Pixels(bytes, _) => decode(bytes, MOST, size).ok(),
-            File::Drawing(d, _) => Some(svg::draw(&d.0, d.1, size, &Rc::new(Style { fill: Color::Is(Rgba::BLACK), ..Style::initial(false) }), Some(fonts))),
+            File::Drawing(d, _) => Some(svg::draw(&d.0, d.1, size, &Rc::new(Style { fill: Color::Is(Rgba::BLACK), ..Style::initial(false) }), Some(fonts), None)),
             _ => None,
         },
-        Art::Svg(n, style) => Some(svg::draw(doc, *n, size, style, Some(fonts))),
+        Art::Svg(n, style) => Some(svg::draw(doc, *n, size, style, Some(fonts), Some(&files.1))),
         Art::Sign(c, thick, color) => Some(signs::draw(*c, size, *thick, *color)),
         Art::Letter(c) => decode(&fonts.picture(*c)?, MOST, size).ok(),
         Art::Gradient(g, text) => Some(gradient(g, *text, size)),

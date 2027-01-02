@@ -10,7 +10,7 @@ mod press;
 pub mod paint;
 pub mod scene;
 
-use breener_css::style::Family;
+use breener_css::style::{Family, Overflow};
 use breener_css::{Cascade, Env, FontFace, Media, Sheet, Style, Styles, Tree as SheetTree};
 use breener_dom::{a, Document, Kind, NodeId, Quirks};
 use breener_html::encoding::{Decoder, Encoding};
@@ -507,7 +507,7 @@ impl Page {
                     }
                 }
                 a::TITLE if title.is_none() && e.is(a::TITLE) => title = Some(doc.text(n).split_whitespace().collect::<Vec<_>>().join(" ")),
-                a::STYLE if e.is(a::STYLE) => list.push(Err(n)),
+                a::STYLE if e.is(a::STYLE) || e.ns == breener_dom::Ns::Svg => list.push(Err(n)),
                 a::LINK if e.is(a::LINK) => {
                     let rel = e.attr(a::REL).unwrap_or("").to_ascii_lowercase();
                     let is = |w: &str| rel.split_ascii_whitespace().any(|r| r == w);
@@ -633,6 +633,8 @@ impl Page {
         }
         self.pictures.note(seen);
         self.pictures.note(urgent);
+        let drawn = |n: &NodeId| doc.el(*n).is_some_and(|e| e.ns == breener_dom::Ns::Svg);
+        self.pictures.styles = doc.all(doc.root()).filter(drawn).filter_map(|n| Some((n, styles.of(n)?.style.clone()))).collect();
         let Some(tree) = tree else { return };
         self.want_fonts(&tree, doc);
         let root = {
@@ -696,7 +698,12 @@ impl Page {
         let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
         self.pictures.start();
         let (items, links, canvas) = paint::paint(tree, doc, &self.fonts, &mut self.pictures, self.view.scale, self.view.dark, root, &resolve);
-        let (w, h) = paint::size(tree, root, 0.0, 0.0);
+        let (mut w, h) = paint::size(tree, root, 0.0, 0.0);
+        // A page that hides what goes over its right edge is not scrolled there.
+        let hides = |n: usize| tree.boxes.get(n).map(|b| b.style.overflow[0]).filter(|o| *o != Overflow::Visible);
+        if hides(1).or_else(|| hides(2)).is_some_and(|o| matches!(o, Overflow::Hidden | Overflow::Clip)) {
+            w = w.min(self.view.w);
+        }
         let boxes = tree.boxes.len() as u32;
         let took = start.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
         let mut made: Vec<FromPage> = Vec::new();

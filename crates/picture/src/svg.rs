@@ -8,6 +8,8 @@ use breener_css::syntax::{tokens, trim, Token};
 use breener_css::values::{color, Context};
 use breener_css::{Color, Rgba, Style};
 use breener_dom::{a, Atom, Document, Element, Kind, NodeId, Ns};
+use breener_css::syntax::spell;
+use breener_css::DRAWN;
 use breener_text::{Fonts, Spec};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -65,7 +67,11 @@ struct Simple {
     classes: Vec<String>,
 }
 
+/// The styles that the page gives to the elements of a drawing in it.
+pub type Given<'a> = &'a HashMap<NodeId, Rc<Style>>;
+
 pub struct Drawing<'a> {
+    given: Option<Given<'a>>,
     doc: &'a Document,
     fonts: Option<&'a Fonts>,
     rules: Vec<Rule_>,
@@ -78,8 +84,8 @@ pub struct Drawing<'a> {
 }
 
 /// Draw the `svg` element ROOT in so many pixels. TEXT is the style around it, for `currentColor` and for fonts.
-pub fn draw(doc: &Document, root: NodeId, (w, h): (u32, u32), text: &Rc<Style>, fonts: Option<&Fonts>) -> Image {
-    let mut d = Drawing { doc, fonts, rules: Vec::new(), ids: HashMap::new(), others: Default::default(), canvas: Canvas::new(w as usize, h as usize), left: 200_000 };
+pub fn draw(doc: &Document, root: NodeId, (w, h): (u32, u32), text: &Rc<Style>, fonts: Option<&Fonts>, given: Option<Given>) -> Image {
+    let mut d = Drawing { given, doc, fonts, rules: Vec::new(), ids: HashMap::new(), others: Default::default(), canvas: Canvas::new(w as usize, h as usize), left: 200_000 };
     for n in std::iter::once(root).chain(doc.all(root)) {
         let Some(e) = doc.el(n) else { continue };
         if let Some(id) = e.attr(a::ID) {
@@ -342,10 +348,26 @@ impl<'a> Drawing<'a> {
         }
     }
 
-    fn look(&self, _: NodeId, e: &Element, around: &Look) -> Look {
+    fn look(&self, n: NodeId, e: &Element, around: &Look) -> Look {
         let mut look = around.clone();
         for at in &e.attrs {
             self.set(&mut look, at.name.as_str(), &at.value);
+        }
+        if let Some(own) = self.given.and_then(|g| g.get(&n)) {
+            // All rules of the page were asked. What differs from the element around this one was said about it.
+            let up = self.doc.parent(n).and_then(|p| self.given?.get(&p));
+            for (name, plain) in DRAWN {
+                if let Some(v) = own.custom.get(*name).filter(|v| up.is_none_or(|u| u.custom.get(*name) != Some(v))) {
+                    self.set(&mut look, plain, &spell(v));
+                }
+            }
+            if up.is_none_or(|u| u.color != own.color) {
+                look.color = own.color;
+            }
+            look.opacity = around.opacity * own.opacity;
+            look.hidden = own.visibility != breener_css::style::Visibility::Visible;
+            look.style = own.clone();
+            return look;
         }
         // What a rule says about opacity replaces the attribute, and does not come on top of it.
         let mut later: Vec<(&str, &str)> = Vec::new();
@@ -397,7 +419,8 @@ impl<'a> Drawing<'a> {
         if matches!(name, "defs" | "symbol" | "clipPath" | "mask" | "marker" | "pattern" | "linearGradient" | "radialGradient" | "style" | "title" | "desc" | "metadata" | "filter" | "script") {
             return;
         }
-        if self.own(e, "display").as_deref() == Some("none") {
+        let gone = self.given.and_then(|g| g.get(&n)).is_some_and(|s| s.display == breener_css::style::Display::None);
+        if gone || self.own(e, "display").as_deref() == Some("none") {
             return;
         }
         let look = self.look(n, e, around);

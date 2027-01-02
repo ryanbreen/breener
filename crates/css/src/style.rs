@@ -467,6 +467,7 @@ properties! {
     ColumnRuleStyle "column-rule-style" no [rule_style]
     ColumnRuleColor "column-rule-color" no [rule_color]
     FieldWidth "-breener-field-width" no [field]
+    Control "-breener-control" no [control]
     LineClamp "-webkit-line-clamp" no [line_clamp]
     Fill "fill" yes [fill]
     // These two stand for `left` or `right`, by the direction of the text.
@@ -653,6 +654,8 @@ pub struct Style {
     pub column_count: Option<u32>,
     pub column_width: Option<f32>,
     pub column_span: bool,
+    /// A control of a form, which is only as wide as it has to be.
+    pub control: bool,
     pub rule_width: f32,
     pub rule_style: BorderStyle,
     pub rule_color: Color,
@@ -826,6 +829,7 @@ impl Style {
             column_count: None,
             column_width: None,
             column_span: false,
+            control: false,
             rule_width: 3.0,
             rule_style: BorderStyle::None,
             rule_color: Color::Current,

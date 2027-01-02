@@ -40,6 +40,6 @@ fn what_is_too_large_or_cut_off_is_an_error_or_a_part() {
 #[test]
 fn an_svg_is_drawn_in_its_own_box() {
     let (doc, root) = svg::read(b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 1'><rect width='1' height='1' fill='red'/></svg>").unwrap();
-    let p = svg::draw(&doc, root, (4, 2), &std::rc::Rc::new(breener_css::Style::initial(false)), None);
+    let p = svg::draw(&doc, root, (4, 2), &std::rc::Rc::new(breener_css::Style::initial(false)), None, None);
     assert_eq!(p.pixels[0..4], [RED, RED, [0; 4], [0; 4]]);
 }
