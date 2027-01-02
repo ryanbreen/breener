@@ -129,7 +129,7 @@ fn run() -> Result<(), Failed> {
     }
     if has("tabs") {
         let ten: Vec<Page> = server.pages.iter().filter(|p| !p.own).cloned().collect();
-        figures::tabs(&p, &ten, rounds.min(2), &mut f)?;
+        figures::tabs(&p, &ten, rounds, &mut f)?;
     }
     if has("starts") && app.extension().is_some_and(|e| e == "app") {
         figures::starts(&p, &app, &server, rounds, &mut f)?;

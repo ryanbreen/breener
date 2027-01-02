@@ -13,6 +13,9 @@ was read for it. What is in this repository and was not written for it is listed
 | The names of colors | `crates/css/src/colors.txt` | CSS Color 4 of the W3C |
 | Classes for line breaks, directions, mirrored signs, compositions, joining, scripts, and punctuation | `crates/text/src/tables.rs`, made by `scripts/data.py` | The data files of Unicode 18.0 |
 | How outlines of the kind CFF are read | `crates/text/src/cff.rs` | Written after Adobe's Technical Notes 5176 and 5177 |
+| How fonts keep their weights, other forms of letters, kerning, and the sizes of formulas | `vary.rs`, `forms.rs`, `kerning.rs`, and `formula.rs` in `crates/text/src` | Written after the OpenType specification, and for `trak` and `kern` after Apple's reference of TrueType |
+| Which font of macOS has the letters of which writing | `crates/text/src/system.rs` | Seen from the outside: how wide words are on pages in Safari and Chrome, beside the tables in the fonts themselves |
+| Our own pages for the comparison | `crates/compare/pages` | Written for it. The pages of others that it takes are not in this repository |
 | Which endings of names are shared by many owners | `deps/userland/crates/bu-http/data/public_suffix_list.dat` in Wonderland, read by `crates/url/src/site.rs` | The Public Suffix List, as data, under the Mozilla Public License 2.0 |
 | The decoders of PNG, JPEG, GIF, and WebP | `crates/picture/src` | Wonderland's `bu-picture`, by the same author, without the parts that write files |
 

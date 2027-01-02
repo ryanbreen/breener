@@ -48,7 +48,7 @@ pub fn pages(p: &Programs, server: &Server, timed: &[Page], rounds: usize, out: 
     for round in 0..rounds {
         for which in turns(round) {
             note(&format!("times, round {} of {rounds}: {}", round + 1, NAMES[which]));
-            if let Err(e) = session(p, server, timed, round, which, out) {
+            if let Err(e) = session(p, server, timed, which, out) {
                 eprintln!("compare: {}: {e}", NAMES[which]);
             }
         }
@@ -64,7 +64,7 @@ fn footprint(own: &[u32], which: usize, before: &HashSet<u32>) -> Result<(f64, u
     Ok((sizes.values().sum(), sizes.len()))
 }
 
-fn session(p: &Programs, server: &Server, timed: &[Page], round: usize, which: usize, out: &mut Figures) -> Result<(), Failed> {
+fn session(p: &Programs, server: &Server, timed: &[Page], which: usize, out: &mut Figures) -> Result<(), Failed> {
     let before: HashSet<u32> = procs::all()?.iter().map(|p| p.pid).collect();
     let mut b = browsers::start(which, p)?;
     let own = b.processes();
@@ -88,21 +88,19 @@ fn session(p: &Programs, server: &Server, timed: &[Page], round: usize, which: u
             put("again", &page.name, t, out);
             rest(100);
         }
-        if let Some(long) = timed.first().filter(|_| round < 5) {
+        if let Some(long) = timed.first() {
             // Frames call back into a script, which a page without any right to scripts does not do.
             server.sandbox.store(false, Relaxed);
             let opened = b.open(&long.url, false);
             server.sandbox.store(true, Relaxed);
             opened?;
             b.rest()?;
-            if round < 3 {
-                let (mb, count) = footprint(&own, which, &before)?;
-                out.add("memory|one page|MB", which, mb);
-                out.add("memory|one page|processes", which, count as f64);
-                let (from, time) = (worked(&own, which, &before)?, Instant::now());
-                rest(5000);
-                out.add("processor|while nothing happens|percent", which, (worked(&own, which, &before)? - from) / time.elapsed().as_secs_f64() / 10.0);
-            }
+            let (mb, count) = footprint(&own, which, &before)?;
+            out.add("memory|one page|MB", which, mb);
+            out.add("memory|one page|processes", which, count as f64);
+            let (from, time) = (worked(&own, which, &before)?, Instant::now());
+            rest(5000);
+            out.add("processor|while nothing happens|percent", which, (worked(&own, which, &before)? - from) / time.elapsed().as_secs_f64() / 10.0);
             let frames = b.roll(60)?;
             let mut gaps: Vec<f64> = frames.windows(2).map(|w| w[1] - w[0]).collect();
             if gaps.len() > 20 {
@@ -150,8 +148,8 @@ pub fn tabs(p: &Programs, pages: &[Page], rounds: usize, out: &mut Figures) -> R
 pub fn starts(p: &Programs, app: &Path, server: &Server, rounds: usize, out: &mut Figures) -> Result<(), Failed> {
     // The system keeps files in memory. Only an administrator can empty that, which makes the start a cold one.
     let cold = p.cold && Command::new("/usr/bin/sudo").args(["-n", "/usr/sbin/purge"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-    let kinds = if cold { vec![("cold", 3), ("warm", rounds)] } else { vec![("warm", rounds)] };
-    for (kind, rounds) in kinds {
+    let kinds = if cold { vec!["cold", "warm"] } else { vec!["warm"] };
+    for kind in kinds {
         for round in 0..rounds {
             for which in turns(round) {
                 note(&format!("starts, {kind}, round {} of {rounds}: {}", round + 1, NAMES[which]));
