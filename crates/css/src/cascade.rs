@@ -125,6 +125,8 @@ impl Computed {
 #[derive(Default, Debug)]
 pub struct Styles {
     all: Vec<Option<Computed>>,
+    /// Whether the document has more elements, which wait for the next time.
+    pub part: bool,
 }
 impl Styles {
     pub fn of(&self, id: NodeId) -> Option<&Computed> {
@@ -298,11 +300,13 @@ impl Cascade {
         self.entries.iter().any(|e| e.around.is_some())
     }
 
-    /// The styles of all elements of a document. SIZES are those of a layout before this one, if there was any.
-    pub fn styles(&self, doc: &Document, target: Option<NodeId>, measure: Measure, resolve: Resolve, sizes: &Sizes) -> Styles {
+    /// The styles of all elements of a document, or of the first MOST of them. SIZES are those of a layout before this
+    /// one, if there was any.
+    pub fn styles(&self, doc: &Document, target: Option<NodeId>, measure: Measure, resolve: Resolve, sizes: &Sizes, most: usize) -> Styles {
         let matcher = Matcher::new(doc, target);
         let page = hints::Page::new(doc);
-        let mut out = Styles { all: Vec::new() };
+        let mut out = Styles { all: Vec::new(), part: false };
+        let mut left = most;
         out.all.resize_with(doc.places(), || None);
         let Some(html) = doc.html() else { return out };
 
@@ -329,6 +333,11 @@ impl Cascade {
                 here = doc.beyond(id, html);
                 continue;
             };
+            if left == 0 {
+                out.part = true;
+                break;
+            }
+            left -= 1;
             let parent = doc.parent(id);
             while stack.last().is_some_and(|l| Some(l.node) != parent) {
                 stack.pop();
@@ -898,7 +907,7 @@ mod tests {
         let text = doc.create(Kind::Text("t".into()));
         doc.append(at, text);
         let sheet = Rc::new(Tree::new(parse(css, &|u| u.into())));
-        let styles = Cascade::new(&[sheet], Env::default(), Quirks::No).styles(&doc, None, &|_| (0.5, 0.5, 1.2), &|u| u.into(), &Sizes::default());
+        let styles = Cascade::new(&[sheet], Env::default(), Quirks::No).styles(&doc, None, &|_| (0.5, 0.5, 1.2), &|u| u.into(), &Sizes::default(), usize::MAX);
         (*styles.of(at).expect("a style").style).clone()
     }
     fn color(css: &str) -> [u8; 4] {

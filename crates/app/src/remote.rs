@@ -173,7 +173,7 @@ pub fn drawn(t: &mut Tab, size: (f32, f32), late: bool) {
         t.drawn.most = most;
         say(&format!("largest {now:.3}"));
     }
-    if t.scene.done && !late {
+    if t.done && !late {
         t.drawn = Drawn { whole: true, ..t.drawn };
         say(&format!("whole {now:.3}"));
     }

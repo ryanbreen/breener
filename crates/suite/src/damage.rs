@@ -223,10 +223,13 @@ fn show(text: Vec<u8>, kind: &str) -> usize {
         match m {
             FromPage::Fetch { id, .. } if id > 0 => drop(line.send(ToPage::End { id, error: Some("nothing".into()) })),
             FromPage::Font { number, much } => drop(line.send(ToPage::Font { number, bytes: crate::reftest::font(number, &much) })),
-            FromPage::Scene { scene } if scene.done => {
+            FromPage::Scene { scene } => {
                 own.set(scene.items.len());
-                to = None;
+                if scene.done {
+                    to = None;
+                }
             }
+            FromPage::Still { done: true } => to = None,
             _ => {}
         }
     }));

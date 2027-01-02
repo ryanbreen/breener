@@ -326,7 +326,7 @@ const CASES: &[Case] = &[
         // Beside it, again and again, and after it is closed.
         for n in 0..12 {
             s.open(&format!("http://localhost:{good}/{n}"));
-            if !s.frames(3000, |p| p.window.b.tab().is_some_and(|t| t.times.first.is_some() && t.scene.done))? {
+            if !s.frames(3000, |p| p.window.b.tab().is_some_and(|t| t.times.first.is_some() && t.done))? {
                 return Err(format!("another tab does not load{}", if n > 5 { " after the bad one is closed" } else { "" }));
             }
             s.say("key cmd+w")?;

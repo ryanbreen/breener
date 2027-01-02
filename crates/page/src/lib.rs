@@ -114,8 +114,18 @@ pub struct Page {
     title: String,
     anchor: Option<String>,
     laid: Option<(Tree, Frag)>,
+    /// The sheets of the page in their order, and the styles that they give it, for as long as both are the same.
+    list: Vec<Rc<SheetTree>>,
+    styles: Option<Styles>,
+    /// What has to be done again: everything, the places of all boxes, the list, or only what the window has of pictures.
     dirty: bool,
+    moved: bool,
     repaint: bool,
+    turned: bool,
+    /// Only the beginning of the page is shown, as the rest takes longer.
+    part: bool,
+    /// What the window has: the sum of the last list, and whether it was the last one.
+    sent: (u64, bool),
     first: Option<Instant>,
     shown: Option<Instant>,
     took: Duration,
@@ -124,6 +134,8 @@ pub struct Page {
 const MAIN: u32 = 0;
 /// How often a page is laid out at most until the sizes that its rules ask for stay the same.
 const TURNS: u32 = 5;
+/// How many elements are enough for the first screen of most pages. One with twice as many shows its beginning first.
+const SCREEN: usize = 2500;
 /// How long a page waits for its sheets before it shows itself without them.
 const PATIENCE: Duration = Duration::from_secs(4);
 
@@ -156,8 +168,14 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
         title: String::new(),
         anchor: None,
         laid: None,
+        list: Vec::new(),
+        styles: None,
         dirty: false,
+        moved: false,
         repaint: false,
+        turned: false,
+        part: false,
+        sent: (0, false),
         first: None,
         shown: None,
         took: Duration::ZERO,
@@ -166,6 +184,7 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
         let held = p.line.borrow_mut().held.pop_front();
         let message = match held {
             Some(m) => Some(m),
+            None if p.is_eager() => None,
             None => {
                 let wait = p.wait();
                 let line = p.line.borrow();
@@ -218,17 +237,29 @@ impl Page {
             Body::Done(d) => Some(d),
         }
     }
+    /// Whether there is enough for the first screen, which goes before all else that comes.
+    fn is_eager(&self) -> bool {
+        let enough = match &self.body {
+            Body::Unread(_) => false,
+            Body::Reading(p, _) => p.document().count() > 4 * SCREEN,
+            Body::Done(_) => true,
+        };
+        enough && self.dirty && self.shown.is_none() && !self.blocked()
+    }
     /// How long there is nothing to do. None for as long as nobody says anything.
     fn wait(&self) -> Option<Duration> {
-        if self.repaint {
+        if self.repaint || self.turned {
             return Some(Duration::ZERO);
         }
-        if !self.dirty {
+        if !self.dirty && !self.moved {
             return None;
         }
         let first = self.first?;
         if self.blocked() {
             return Some(PATIENCE.saturating_sub(first.elapsed()));
+        }
+        if self.part && matches!(self.body, Body::Done(_)) {
+            return Some(Duration::ZERO);
         }
         // While more is on its way, most of the time goes to reading it.
         let rest = self.shown.map_or(Duration::ZERO, |s| (self.took * 2).min(Duration::from_secs(1)).saturating_sub(s.elapsed()));
@@ -278,7 +309,7 @@ impl Page {
                 let moved = self.pictures.tight && (y - self.pictures.seen.0).abs() > self.view.h * 0.5;
                 if moved || y - self.view.h * 0.75 < top.max(0.0) && top > 0.0 || y + self.view.h * 1.75 > bottom {
                     self.near();
-                    self.repaint = true;
+                    self.turned = true;
                 }
             }
             ToPage::Head { id: MAIN, url, status, kind } => self.head(&url, status, kind),
@@ -318,8 +349,7 @@ impl Page {
         }
     }
     fn near(&mut self) {
-        self.pictures.seen = (self.scroll, self.scroll + self.view.h);
-        self.pictures.near = (self.scroll - self.view.h * 1.5, self.scroll + self.view.h * 3.0);
+        self.pictures.look((self.scroll, self.scroll + self.view.h), (self.scroll - self.view.h * 1.5, self.scroll + self.view.h * 3.0));
     }
 
     fn head(&mut self, url: &str, _status: u16, kind: String) {
@@ -450,7 +480,8 @@ impl Page {
                 } else {
                     self.pictures.failed(&key);
                 }
-                self.dirty = true;
+                // The boxes around it have other places now, or it is only drawn.
+                if self.pictures.is_boxed(&key) { self.moved = true } else { self.repaint = true }
             }
             Want::Font => {
                 let bytes = if good { unpack(&r.bytes) } else { None };
@@ -484,24 +515,31 @@ impl Page {
             Body::Done(d) => Some(&**d),
         };
         if let Some(doc) = doc {
+            let complete = matches!(body, Body::Done(_));
             if self.dirty {
-                let sheets = self.scan(doc);
+                self.list = self.scan(doc);
+                self.styles = None;
+            }
+            if self.dirty || self.moved {
                 if !self.blocked() {
-                    self.dirty = false;
-                    self.repaint = false;
+                    (self.dirty, self.moved, self.repaint, self.turned) = (false, false, false, false);
                     let start = Instant::now();
                     self.line.borrow_mut().saying = Duration::ZERO;
-                    self.lay_out(doc, &sheets, matches!(body, Body::Done(_)));
+                    let first = self.shown.is_none() && doc.count() > 4 * SCREEN;
+                    self.part = self.lay_out(doc, if first { SCREEN } else { usize::MAX }, complete);
+                    self.dirty |= self.part;
                     self.took = start.elapsed().saturating_sub(self.line.borrow().saying);
                     self.shown = Some(Instant::now());
                 }
             } else if self.repaint {
-                self.repaint = false;
-                self.draw(doc, matches!(body, Body::Done(_)), [0; 3]);
+                (self.repaint, self.turned) = (false, false);
+                self.draw(doc, complete, [0; 3]);
+            } else if self.turned {
+                self.turned = false;
+                self.settle(doc);
             }
         } else {
-            self.dirty = false;
-            self.repaint = false;
+            (self.dirty, self.moved, self.repaint, self.turned) = (false, false, false, false);
         }
         if matches!(self.body, Body::Unread(_)) {
             self.body = body;
@@ -624,7 +662,9 @@ impl Page {
         Env { viewport: (self.view.w, self.view.h), dark: self.view.dark, scale: self.view.scale }
     }
 
-    fn lay_out(&mut self, doc: &Document, sheets: &[Rc<SheetTree>], complete: bool) {
+    /// Give everything its place, or the first MOST elements, if they fill the window. Whether some are missing.
+    fn lay_out(&mut self, doc: &Document, mut most: usize, complete: bool) -> bool {
+        let sheets = &self.list;
         let base = self.base.clone();
         let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
         let start = Instant::now();
@@ -634,15 +674,15 @@ impl Page {
         if !same {
             self.cascade = Some((sheets.to_vec(), self.env(), quirks, Cascade::new(sheets, env, quirks)));
         }
-        let Some((_, _, _, cascade)) = &self.cascade else { return };
+        let Some((_, _, _, cascade)) = &self.cascade else { return false };
         self.faces = cascade.fonts.clone();
         self.fonts.set_named(cascade.forms.clone());
         // What rules say by the size of a box is known only when that box has its place, so a page with such rules may
         // be laid out more than once. Most often the sizes of the last time are still right.
         let asks = cascade.asks_sizes();
         let mut left = if asks { TURNS } else { 1 };
-        let (tree, root, styled) = loop {
-            let styles: Styles = cascade.styles(doc, None, &|s: &Style| self.fonts.units(s), &resolve, &self.sizes);
+        let (tree, root, styled, part) = loop {
+            let styles = self.styles.take().unwrap_or_else(|| cascade.styles(doc, None, &|s: &Style| self.fonts.units(s), &resolve, &self.sizes, most));
             let styled = start.elapsed();
             let seen: RefCell<Vec<Rc<str>>> = RefCell::default();
             let natural = |u: &str| {
@@ -668,25 +708,33 @@ impl Page {
             self.pictures.note(urgent);
             let drawn = |n: &NodeId| doc.el(*n).is_some_and(|e| e.ns == breener_dom::Ns::Svg);
             self.pictures.styles = doc.all(doc.root()).filter(drawn).filter_map(|n| Some((n, styles.of(n)?.style.clone()))).collect();
-            let Some(tree) = tree else { return };
+            let Some(tree) = tree else { return false };
             let root = Layout::new(&tree, &self.fonts, (self.view.w, self.view.h), quirks).page();
+            let part = styles.part;
+            if part && paint::size(&tree, &root, 0.0, 0.0).1 < self.scroll + self.view.h {
+                most = usize::MAX;
+                continue;
+            }
             left -= 1;
+            let mut same = true;
             if asks {
                 let mut sizes = Sizes::default();
                 rooms(&tree, &root, &mut sizes);
-                let same = sizes == self.sizes;
+                same = sizes == self.sizes;
                 self.sizes = sizes;
                 if !same && left > 0 {
                     continue;
                 }
             }
-            break (tree, root, styled);
+            self.styles = (same && !part).then_some(styles);
+            break (tree, root, styled, part);
         };
         self.want_fonts(&tree, doc);
         let placed = start.elapsed();
         self.laid = Some((tree, root));
         let us = |d: Duration| d.as_micros().min(u128::from(u32::MAX)) as u32;
-        self.draw(doc, complete, [us(styled), us(placed - styled), 0]);
+        self.draw(doc, complete && !part, [us(styled), us(placed - styled), 0]);
+        part
     }
 
     /// Ask for the fonts of the page that some text on it uses.
@@ -753,21 +801,37 @@ impl Page {
         let boxes = tree.boxes.len() as u32;
         let took = start.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
         scene::shorten(&mut items, &mut links, LIST);
+        self.settle(doc);
+        for (number, bytes) in self.fonts.fresh() {
+            self.say(FromPage::OwnFont { number, bytes: Bytes(bytes) });
+        }
+        let done = complete && self.requests.is_empty() && self.pictures.wanted.borrow().is_empty();
+        let mut scene = Scene { w: w.max(self.view.w), h: h.max(self.view.h), canvas, items, links, done: false, boxes, nodes: doc.count() as u32 };
+        let now = (sum(&scene), done);
+        scene.done = done;
+        // The same list again would cost the window as much as another one.
+        let last = std::mem::replace(&mut self.sent, now);
+        if last.0 != now.0 {
+            self.say(FromPage::Scene { scene });
+        } else if last != now {
+            self.say(FromPage::Still { done });
+        }
+        self.say(FromPage::Times { parts: [0, times[0], times[1], took] });
+    }
+    /// Give the window the pictures that are near to what it shows.
+    fn settle(&mut self, doc: &Document) {
         let line = &self.line;
         self.pictures.settle(doc, &self.fonts, |id, image| line.borrow_mut().say(match image {
             Some(i) => FromPage::Picture { id, w: i.w, h: i.h, opaque: i.opaque, pixels: Bytes(i.pixels.into_flattened()) },
             None => FromPage::Forget { id },
         }));
-        for (number, bytes) in self.fonts.fresh() {
-            self.say(FromPage::OwnFont { number, bytes: Bytes(bytes) });
-        }
-        let done = complete && self.requests.is_empty() && self.pictures.wanted.borrow().is_empty();
-        let scene = Scene { w: w.max(self.view.w), h: h.max(self.view.h), canvas, items, links, done, boxes, nodes: doc.count() as u32 };
-        self.say(FromPage::Scene { scene });
-        self.say(FromPage::Times { parts: [0, times[0], times[1], took] });
     }
 
     fn go_to_anchor(&mut self) {
+        // It may be in the part that is still missing.
+        if self.part {
+            return;
+        }
         let Some(name) = self.anchor.clone() else { return };
         let (Some((tree, root)), Some(doc)) = (&self.laid, self.doc()) else { return };
         let plain = String::from_utf8_lossy(&breener_url::unescape(&name)).into_owned();
@@ -791,6 +855,19 @@ impl Page {
     }
 }
 
+/// A number that stands for everything in a list.
+fn sum(scene: &Scene) -> u64 {
+    let mut bytes = Vec::new();
+    wire::Wire::put(scene, &mut bytes);
+    let mut sum = bytes.len() as u64;
+    for part in bytes.chunks(8) {
+        let mut word = [0; 8];
+        word[..part.len()].copy_from_slice(part);
+        sum = (sum ^ u64::from_le_bytes(word)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        sum ^= sum >> 32;
+    }
+    sum
+}
 fn same_tree(a: &Rc<SheetTree>, b: &Rc<SheetTree>) -> bool {
     Rc::ptr_eq(&a.sheet, &b.sheet) && a.imports.len() == b.imports.len() && a.imports.iter().zip(&b.imports).all(|(a, b)| match (a, b) {
         (Some(a), Some(b)) => same_tree(a, b),

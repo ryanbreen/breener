@@ -44,8 +44,9 @@ struct Slot {
     id: u32,
     art: Art,
     size: (u32, u32),
-    /// Where it is highest on the page.
+    /// Where it is highest on the page, and whether it is drawn elsewhere too.
     y: f32,
+    many: bool,
     used: bool,
     /// In how many places of the list.
     uses: u32,
@@ -58,8 +59,11 @@ pub struct Pictures {
     files: HashMap<Rc<str>, File>,
     /// Addresses that somebody has to ask for.
     pub wanted: RefCell<Vec<Rc<str>>>,
-    /// Those that can wait until they are near.
+    /// Those that can wait until they are near, and where the ones are that do.
     pub lazy: HashSet<Rc<str>>,
+    later: Vec<(Rc<str>, f32)>,
+    /// Those that have a box, which is larger or smaller once they are there.
+    boxed: HashSet<Rc<str>>,
     slots: HashMap<(Key, (u32, u32)), Slot>,
     last: u32,
     pub styles: HashMap<NodeId, Rc<Style>>,
@@ -98,14 +102,27 @@ impl Pictures {
     /// Ask for what the boxes wanted to know the size of.
     pub fn note(&mut self, seen: Vec<Rc<str>>) {
         for url in seen {
+            self.boxed.insert(url.clone());
             if !self.lazy.contains(&url) {
                 self.want(&url);
             }
         }
     }
 
+    /// Whether boxes wait for the size of a picture.
+    pub fn is_boxed(&self, url: &str) -> bool {
+        self.boxed.contains(url)
+    }
+    /// Somebody looks at another part of the page: ask for those that waited for that.
+    pub fn look(&mut self, seen: (f32, f32), near: (f32, f32)) {
+        (self.seen, self.near) = (seen, near);
+        let due: Vec<Rc<str>> = self.later.extract_if(.., |l| l.1 < near.1).map(|l| l.0).collect();
+        due.iter().for_each(|u| self.want(u));
+    }
+
     /// Before the page is drawn again.
     pub fn start(&mut self) {
+        self.later.clear();
         self.slots.values_mut().for_each(|s| (s.used, s.uses) = (false, 0));
     }
     /// Give the window what it needs now, and take back what is far away or gone.
@@ -116,10 +133,12 @@ impl Pictures {
         let mut all: Vec<(f32, &mut Slot)> = Vec::new();
         for s in self.slots.values_mut() {
             let tall = s.size.1 as f32;
-            let is_near = s.used && (s.always || s.y < bottom && s.y + tall > top);
-            let is_far = !s.used || !s.always && (s.y > bottom + high || s.y + tall < top - high);
+            // One that is drawn in several places is always near.
+            let y = if s.many { s.y.max(top) } else { s.y };
+            let is_near = s.used && (s.always || y < bottom && y + tall > top);
+            let is_far = !s.used || !s.always && (y > bottom + high || y + tall < top - high);
             if is_near || s.sent && !is_far {
-                let away = if s.always { 0.0 } else { (s.y - seen.1).max(seen.0 - s.y - tall).max(0.0) };
+                let away = if s.always { 0.0 } else { (y - seen.1).max(seen.0 - y - tall).max(0.0) };
                 all.push((away, s));
             } else if s.sent {
                 send(s.id, None);
@@ -148,11 +167,24 @@ impl Pictures {
             }
         }
         // What is far went away before, so that there is room for these.
-        for s in new {
-            if let Some(image) = make(files, &s.art, s.size, doc, fonts) {
-                send(s.id, Some(image));
+        let mut new = new.into_iter().peekable();
+        while new.peek().is_some() {
+            // Files are read on all processors, some at a time, and those that are seen come first.
+            let mut some: Vec<(&mut Slot, Option<&[u8]>)> = Vec::new();
+            while let Some(s) = new.next_if(|_| some.len() < TURNS) {
+                let file = plain(files.0, &s.art);
+                some.push((s, file));
             }
-            s.sent = true;
+            let images: Vec<Option<Option<Image>>> = std::thread::scope(|t| {
+                let all: Vec<_> = some.iter().map(|(s, file)| file.map(|bytes| (bytes, s.size))).map(|f| f.map(|(bytes, size)| t.spawn(move || decode(bytes, MOST, size).ok()))).collect();
+                all.into_iter().map(|h| h.map(|h| h.join().ok().flatten())).collect()
+            });
+            for ((s, _), image) in some.into_iter().zip(images) {
+                if let Some(image) = image.unwrap_or_else(|| make(files, &s.art, s.size, doc, fonts)) {
+                    send(s.id, Some(image));
+                }
+                s.sent = true;
+            }
         }
         self.slots.retain(|_, s| s.used);
     }
@@ -160,6 +192,15 @@ impl Pictures {
 
 /// The files, and the styles of all elements of drawings in the page.
 type Known<'a> = (&'a HashMap<Rc<str>, File>, &'a HashMap<NodeId, Rc<Style>>);
+
+/// The file of a picture that is drawn as it is, and is no giant: several of those at once would take too much room.
+fn plain<'a>(files: &'a HashMap<Rc<str>, File>, art: &Art) -> Option<&'a [u8]> {
+    let Art::Url(u) = art else { return None };
+    let File::Pixels(bytes, n) = files.get(u)? else { return None };
+    (n.width? * n.height? < 4e6).then_some(bytes)
+}
+/// How many files are read at once.
+const TURNS: usize = 8;
 
 fn make(files: Known, art: &Art, size: (u32, u32), doc: &Document, fonts: &Fonts) -> Option<Image> {
     match art {
@@ -231,16 +272,13 @@ impl Gallery for Pictures {
         let last = &mut self.last;
         let slot = self.slots.entry((key, size)).or_insert_with(|| {
             *last += 1;
-            Slot { id: *last, art: art.clone(), size, y, used: false, uses: 0, always: false, sent: false }
+            Slot { id: *last, art: art.clone(), size, y, many: false, used: false, uses: 0, always: false, sent: false }
         });
+        slot.many = slot.used && (slot.many || (slot.y - y).abs() > 1.0);
         slot.y = if slot.used { slot.y.min(y) } else { y };
         slot.always = always || slot.used && slot.always;
         slot.used = true;
         slot.uses += 1;
-        // One that is drawn in several places is always near.
-        if slot.used && (slot.y - y).abs() > 1.0 {
-            slot.y = self.near.0.max(slot.y);
-        }
         Some(slot.id)
     }
     fn changed(&mut self, id: u32, change: Change, size: (u32, u32), y: Option<f32>) -> Option<u32> {
@@ -268,6 +306,8 @@ impl Pictures {
                 if self.natural(u).is_none() {
                     if !self.lazy.contains(u) || y < self.near.1 {
                         self.want(u);
+                    } else if !self.files.contains_key(u) {
+                        self.later.push((u.clone(), y));
                     }
                     return None;
                 }

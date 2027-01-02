@@ -115,6 +115,8 @@ pub struct Tab {
     pub title: String,
     pub scene: Rc<Scene>,
     _scene: Option<Hold>,
+    /// Whether nothing more of this page is on its way.
+    pub done: bool,
     pub loading: bool,
     /// The page's process ended by itself, or the window ended it for this reason.
     pub gone: bool,
@@ -144,6 +146,16 @@ impl Tab {
     /// What the window keeps for this page, in bytes.
     pub fn held(&self) -> usize {
         self.now.page.as_ref().map_or(0, |p| p.account().held())
+    }
+    /// The list stays as it is, and maybe it is the last one.
+    fn still(&mut self, done: bool) {
+        if done {
+            let since = self.times.began.map(|b| b.elapsed());
+            self.times.whole = self.times.whole.or(since);
+            self.now.wanted = None;
+        }
+        self.done = done;
+        self.loading = !done || self.next.is_some();
     }
     fn load(&mut self, next: bool) -> Option<&mut Load> {
         if next { self.next.as_mut().map(|n| &mut n.load) } else { Some(&mut self.now) }
@@ -285,6 +297,7 @@ impl Browser {
             title: String::new(),
             scene: self.blank(),
             _scene: None,
+            done: true,
             loading: false,
             gone: false,
             notice: None,
@@ -325,7 +338,7 @@ impl Browser {
     fn drop_next(&mut self, at: usize) -> Option<Step> {
         let next = self.tabs[at].next.take()?;
         self.forget(next.load.asked);
-        self.tabs[at].loading = !self.tabs[at].scene.done;
+        self.tabs[at].loading = !self.tabs[at].done;
         Some(next.step)
     }
     /// End what the page of a tab still waits for, and remember how far down it is.
@@ -483,6 +496,7 @@ impl Browser {
             Some((s, h)) => (Rc::new(s), Some(h)),
             None => (blank, None),
         };
+        tab.done = tab.scene.done;
         tab.turn += 1;
     }
     /// A page's process ended, or never began: its tab says so, and names what is not there.
@@ -743,6 +757,12 @@ impl Browser {
                 self.places = Some(text);
                 false
             }
+            FromPage::Still { done } => {
+                if !next {
+                    tab.still(done);
+                }
+                shown
+            }
             FromPage::Times { parts } => {
                 if !next {
                     tab.times.parts = parts;
@@ -766,13 +786,9 @@ impl Browser {
         if tab.times.first.is_none() && tab.scene.items.iter().any(|i| matches!(i, Item::Text { .. })) {
             tab.times.first = since;
         }
-        if tab.scene.done && tab.times.whole.is_none() {
-            tab.times.whole = since;
-        }
-        tab.loading = !tab.scene.done || tab.next.is_some();
         if let Some(y) = tab.now.wanted {
             let fits = tab.scene.h >= y + self.size.1 / tab.zoom;
-            if fits || tab.scene.done {
+            if fits {
                 tab.now.wanted = None;
             }
             self.scroll_to(at, y);
@@ -780,6 +796,8 @@ impl Browser {
             let y = tab.scroll.1;
             self.scroll_to(at, y);
         }
+        let tab = &mut self.tabs[at];
+        tab.still(tab.scene.done);
         // The address of a tab that is not seen stands in the row.
         at == self.shown || next
     }

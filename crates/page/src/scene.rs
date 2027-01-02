@@ -144,6 +144,8 @@ wire! {
         Times { parts: [u32; 4] } = 8,
         /// Where each element stands, a line for each.
         Places { text: String } = 9,
+        /// The list is still the last one, and whether nothing more is on its way.
+        Still { done: bool } = 10,
     }
 }
 

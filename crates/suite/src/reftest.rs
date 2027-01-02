@@ -121,6 +121,12 @@ fn render(root: &Path, path: &str) -> Result<Rendered, String> {
                 }
                 out.scene = scene;
             }
+            FromPage::Still { done } => {
+                if done {
+                    to = None;
+                }
+                out.scene.done = done;
+            }
             FromPage::Title { .. } | FromPage::ScrollTo { .. } | FromPage::Times { .. } | FromPage::Places { .. } => {}
         }
     }
