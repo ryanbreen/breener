@@ -622,6 +622,7 @@ impl Page {
         }
         let Some((_, _, _, cascade)) = &self.cascade else { return };
         self.faces = cascade.fonts.clone();
+        self.fonts.set_named(cascade.forms.clone());
         // What rules say by the size of a box is known only when that box has its place, so a page with such rules may
         // be laid out more than once. Most often the sizes of the last time are still right.
         let asks = cascade.asks_sizes();

@@ -4,7 +4,7 @@ use crate::hints;
 use crate::media::{Around, Env};
 use crate::properties::{expand, set};
 use crate::selector::{Comb, Matcher, Part, Pseudo, Selector};
-use crate::sheet::{parse, parse_inline, Block, Decl, FontFace, Resolve, Sheet, Value, What};
+use crate::sheet::{parse, parse_inline, Block, Decl, FontFace, NamedForms, Resolve, Sheet, Value, What};
 use crate::style::*;
 use crate::syntax::{past_block, trim, Token};
 use crate::values::Context;
@@ -155,6 +155,7 @@ pub struct Cascade {
     entries: Vec<Entry>,
     buckets: Buckets,
     pub fonts: Vec<FontFace>,
+    pub forms: Vec<NamedForms>,
     env: Env,
 }
 
@@ -168,6 +169,7 @@ struct Flat {
     /// Names of layers as they come.
     layers: Vec<Vec<Rc<str>>>,
     fonts: Vec<FontFace>,
+    forms: Vec<NamedForms>,
     sheets: usize,
 }
 impl Flat {
@@ -212,6 +214,7 @@ impl Flat {
             }
         }
         self.fonts.extend(sheet.fonts.iter().filter(|f| holds(f.media)).cloned());
+        self.forms.extend(sheet.forms.iter().cloned());
     }
 
     /// The rank of each layer: one inside another is below it, and an earlier one is below a later one.
@@ -234,7 +237,7 @@ impl Flat {
 impl Cascade {
     /// The sheets of a page in their order, for a document in this mode.
     pub fn new(sheets: &[Rc<Tree>], env: Env, quirks: Quirks) -> Self {
-        let mut flat = Flat { rules: Vec::new(), layers: Vec::new(), fonts: Vec::new(), sheets: 0 };
+        let mut flat = Flat { rules: Vec::new(), layers: Vec::new(), fonts: Vec::new(), forms: Vec::new(), sheets: 0 };
         let [ua, old, hints] = BROWSER.with(Clone::clone);
         flat.add(&ua, &[], Origin::Browser, &[], &env, 0);
         if quirks == Quirks::Yes {
@@ -245,7 +248,7 @@ impl Cascade {
             flat.add(&tree.sheet, &tree.imports, Origin::Page, &[], &env, 0);
         }
         let ranks = flat.ranks();
-        let mut own = Self { entries: Vec::new(), buckets: Buckets::default(), fonts: flat.fonts, env };
+        let mut own = Self { entries: Vec::new(), buckets: Buckets::default(), fonts: flat.fonts, forms: flat.forms, env };
         for (order, (sheet, n, origin, layer)) in flat.rules.iter().enumerate() {
             let rule = &sheet.rules[*n];
             let important = rule.block.iter().any(|d| d.important);

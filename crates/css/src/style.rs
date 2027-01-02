@@ -373,6 +373,7 @@ properties! {
     FontStyle "font-style" yes [italic]
     FontVariant "font-variant-caps" yes [variant]
     FontNumeric "font-variant-numeric" yes [numeric]
+    FontAlternates "font-variant-alternates" yes [alternates]
     FontLigatures "font-variant-ligatures" yes [separate]
     FontFeatures "font-feature-settings" yes [features]
     FontVariations "font-variation-settings" yes [axis_weight]
@@ -585,6 +586,8 @@ pub struct Style {
     pub variant: Variant,
     /// Features of fonts that are on or off: those for digits, and those that are named as the font does.
     pub numeric: Rc<[([u8; 4], u16)]>,
+    /// Other forms of letters, by the names that a sheet gave them.
+    pub alternates: Rc<[(crate::FormKind, Rc<str>)]>,
     pub features: Rc<[([u8; 4], u16)]>,
     /// What `font-variation-settings` says of the weight, the one axis that it can set here.
     pub axis_weight: Option<u16>,
@@ -788,6 +791,7 @@ impl Style {
             script: Script::Other,
             variant: Variant::Normal,
             numeric: Rc::new([]),
+            alternates: Rc::new([]),
             features: Rc::new([]),
             axis_weight: None,
             separate: false,

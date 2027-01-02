@@ -593,6 +593,21 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
             }
             s.numeric = all.into();
         }
+        P::FontAlternates => {
+            let mut all = Vec::new();
+            let mut n = 0;
+            while n < t.len() {
+                if let Token::Function(f) = &t[n] {
+                    let end = crate::syntax::past_block(t, n);
+                    let kind = crate::FormKind::read(f)?;
+                    all.extend(t[n + 1..end].iter().filter_map(|t| if let Token::Ident(name) = t { Some((kind, name.clone())) } else { None }));
+                    n = end;
+                } else {
+                    n += 1;
+                }
+            }
+            s.alternates = all.into();
+        }
         P::FontLigatures => {
             s.separate = match w? {
                 "none" | "no-common-ligatures" => true,
@@ -1431,8 +1446,8 @@ pub fn longhands(name: &str) -> Option<Vec<Prop>> {
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "overflow" => vec![P::OverflowX, P::OverflowY],
         "list-style" => vec![P::ListStylePosition, P::ListStyleImage, P::ListStyleType],
-        "font" => vec![P::FontStyle, P::FontVariant, P::FontNumeric, P::FontLigatures, P::FontFeatures, P::FontVariations, P::FontWeight, P::FontSize, P::LineHeight, P::FontFamily],
-        "font-variant" => vec![P::FontVariant, P::FontNumeric, P::FontLigatures],
+        "font" => vec![P::FontStyle, P::FontVariant, P::FontNumeric, P::FontAlternates, P::FontLigatures, P::FontFeatures, P::FontVariations, P::FontWeight, P::FontSize, P::LineHeight, P::FontFamily],
+        "font-variant" => vec![P::FontVariant, P::FontNumeric, P::FontAlternates, P::FontLigatures],
         "container" => vec![P::ContainerName, P::ContainerType],
         "white-space" => vec![P::WhiteSpaceCollapse, P::TextWrapMode],
         "text-wrap" => vec![P::TextWrapMode],

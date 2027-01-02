@@ -4,7 +4,7 @@ use crate::vary::{letters, vary, Want};
 use crate::woff::{build, Table};
 use crate::{color, kerned, system};
 use breener_css::style::{Family, Script};
-use breener_css::{FontFace, Style};
+use breener_css::{FontFace, NamedForms, Style};
 use libfont::Font;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -115,6 +115,7 @@ pub struct Fonts {
     /// The forms of letters that the fonts of the page offer.
     forms: RefCell<HashMap<u16, Rc<crate::Forms>>>,
     formulas: RefCell<HashMap<u16, Rc<crate::Formula>>>,
+    named: RefCell<Vec<NamedForms>>,
     last: Cell<usize>,
     /// The bytes of the fonts of the page.
     held: Cell<usize>,
@@ -140,6 +141,7 @@ impl Fonts {
             fresh: RefCell::default(),
             forms: RefCell::default(),
             formulas: RefCell::default(),
+            named: RefCell::default(),
             last: Cell::new(system::COUNT),
             held: Cell::new(0),
             chains: RefCell::default(),
@@ -203,6 +205,16 @@ impl Fonts {
         Some(number)
     }
     /// The other forms that a font has of its letters.
+    /// The names that the sheets of the page have for other forms of letters.
+    pub fn set_named(&self, all: Vec<NamedForms>) {
+        *self.named.borrow_mut() = all;
+    }
+    /// The features of a font that are behind the names in a style.
+    pub fn named(&self, s: &Style) -> Vec<([u8; 4], u16)> {
+        let named = self.named.borrow();
+        let ours = |f: &str| s.font_family.iter().any(|own| matches!(own, Family::Name(n) if n.eq_ignore_ascii_case(f)));
+        s.alternates.iter().filter_map(|(kind, name)| named.iter().rev().find(|n| n.kind == *kind && n.name == *name && ours(&n.family)).map(|n| kind.features(&n.numbers))).flatten().collect()
+    }
     pub fn forms(&self, f: Face) -> Option<Rc<crate::Forms>> {
         self.forms.borrow().get(&f.number).cloned()
     }

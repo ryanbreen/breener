@@ -256,7 +256,7 @@ impl Layout<'_> {
 
     /// Put the forms of the fonts for letters where the page does not say that it wants the plain ones.
     fn forms(&self, s: &Style, chars: &mut [char], looks: &[(Face, f32)], ends: &[Break]) {
-        let features: Vec<([u8; 4], u16)> = s.features.iter().chain(s.numeric.iter()).copied().collect();
+        let features: Vec<([u8; 4], u16)> = s.features.iter().chain(s.numeric.iter()).copied().chain(self.fonts.named(s)).collect();
         let joins = s.letter_spacing == 0.0 && !s.separate && !features.contains(&(*b"liga", 0));
         let mut last: Option<(Face, Option<Rc<breener_text::Forms>>)> = None;
         let mut n = 0;
