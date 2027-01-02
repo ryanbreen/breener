@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Round gradients</title>
+<style>
+body { margin: 20px; font: 13px Helvetica; }
+div { width: 180px; height: 100px; margin: 0 14px 14px 0; float: left; }
+</style>
+<div style="background: radial-gradient(closest-side, #fff, #06c)">closest side</div>
+<div style="background: radial-gradient(farthest-side at 30% 40%, #fff, #06c)">farthest side</div>
+<div style="background: radial-gradient(closest-corner at 30% 40%, #fff, #06c)">closest corner</div>
+<div style="background: radial-gradient(circle closest-side at 40px 50px, #fff, #06c)">circle, closest side</div>
+<div style="background: radial-gradient(circle farthest-side at top left, #fff, #06c)">from a corner</div>
+<div style="background: radial-gradient(40px at 50% 50%, #fc0 50%, #06c 50%)">a size</div>
+<div style="background: radial-gradient(60px 20px at right 30px bottom 30px, #fc0, #06c)">two sizes</div>
+<div style="background: repeating-radial-gradient(circle at center, #fff 0 10px, #9bd 10px 20px)">rings</div>
+<div style="background: conic-gradient(at 25% 50%, #fff, #333)">around a place</div>
+<div style="background: repeating-conic-gradient(#fff 0 15deg, #9bd 15deg 30deg)">rays</div>
+<div style="background: repeating-conic-gradient(#ccc 0 25%, #fff 0 50%) 0 0 / 20px 20px">a board</div>
+<div style="background: linear-gradient(to right in srgb, #c33, #36c)">mixed as it is</div>

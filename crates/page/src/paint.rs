@@ -25,7 +25,8 @@ pub enum Art {
     Svg(NodeId, Rc<Style>),
     /// A sign of a formula, with lines so thick in pixels.
     Sign(char, f32, Rgba),
-    Gradient(Rc<Gradient>, Rgba),
+    /// With the color of the text, and how many points a pixel of the page has.
+    Gradient(Rc<Gradient>, Rgba, f32),
     /// A character that is a picture.
     Letter(char),
     /// One color that is seen where another picture is.
@@ -124,6 +125,18 @@ pub struct Painter<'a> {
 /// What marks the chosen ones among the controls of a form.
 const ACCENT: Color = [51, 117, 245, 255];
 
+/// The two colors of a border that looks carved, for its sides in the shadow and in the light. CSS leaves them open; these
+/// are what others show: a third of the whole range away, and for a very dark color both on the light side of it.
+fn shades(c: Rgba) -> (Rgba, Rgba) {
+    let [r, g, b, a] = c.0;
+    let most = f32::from(r.max(g).max(b)) / 255.0;
+    let each = |f: &dyn Fn(f32) -> f32| Rgba([f(f32::from(r)), f(f32::from(g)), f(f32::from(b)), f32::from(a)].map(|v| v.round().clamp(0.0, 255.0) as u8));
+    if most < 0.13 {
+        return (each(&|v| v + 0.33 * 255.0), each(&|v| v + 0.66 * 255.0));
+    }
+    let light = if most > 0.92 { 1.0 } else { (most + 0.33).min(1.0) / most };
+    (each(&|v| v * (most - 0.33).max(0.0) / most), each(&|v| v * light))
+}
 fn rgba(c: Rgba, fade: f32) -> Color {
     c.faded(fade).0
 }
@@ -1004,7 +1017,7 @@ impl<'a> Painter<'a> {
             let art = match image {
                 Image::None => continue,
                 Image::Url(u) => Art::Url(u.clone()),
-                Image::Gradient(g) => Art::Gradient(g.clone(), s.color),
+                Image::Gradient(g) => Art::Gradient(g.clone(), s.color, self.scale),
             };
             let plain = art.clone();
             let art = match self.tint {
@@ -1088,16 +1101,43 @@ impl<'a> Painter<'a> {
         }
         let [x, y, bw, bh] = at;
         // Sides of other colors meet at a slant. That is also how pages draw triangles.
-        let slanted = !same && there.len() > 1 && there.iter().all(|n| matches!(s.border_style[*n], BorderStyle::Solid)) && there.iter().any(|n| w[*n] * self.scale >= 2.0);
+        let lines = there.iter().all(|n| !matches!(s.border_style[*n], BorderStyle::Dotted | BorderStyle::Dashed));
+        let slanted = there.len() > 1 && lines && (!same || !solid) && there.iter().any(|n| w[*n] * self.scale >= 2.0);
+        if slanted {
+            let round = [Layer::Clip { at, radius: r }];
+            self.inside(if r == [0.0; 4] { &[] } else { &round }, |p| {
+                // Each side has one strip or two, from a part of its width to another one.
+                let strips = [0, 1, 2, 3].map(|n| p.strips(n, s.border_style[n], colors[n], w[n]));
+                for k in 0..2 {
+                    let of = |n: usize, inner: usize| if w[n] > 0.0 { strips[n][k].map_or(inner as f32 * w[n], |t| t.0[inner]) } else { 0.0 };
+                    let ring = |inner: usize| {
+                        let d = [0, 1, 2, 3].map(|n| of(n, inner));
+                        [(x + d[3], y + d[0]), (x + bw - d[1], y + d[0]), (x + bw - d[1], y + bh - d[2]), (x + d[3], y + bh - d[2])]
+                    };
+                    let (o, i) = (ring(0), ring(1));
+                    let whole = (0..4).all(|n| strips[n][k].is_some_and(|t| Some(t.1) == strips[0][k].map(|t| t.1)));
+                    for n in 0..4 {
+                        let Some((_, color)) = strips[n][k].filter(|t| t.1.alpha() > 0 && w[n] > 0.0) else { continue };
+                        let m = (n + 1) % 4;
+                        if whole {
+                            // Nothing is seen of a slant between sides of one color.
+                            p.rect(match n {
+                                0 => [o[0].0, o[0].1, o[1].0 - o[0].0, i[0].1 - o[0].1],
+                                1 => [i[1].0, i[1].1, o[1].0 - i[1].0, i[2].1 - i[1].1],
+                                2 => [o[3].0, i[3].1, o[2].0 - o[3].0, o[3].1 - i[3].1],
+                                _ => [o[0].0, i[0].1, i[0].0 - o[0].0, i[3].1 - i[0].1],
+                            }, color, fade);
+                        } else {
+                            p.items.push(Item::Shape { points: vec![o[n], o[m], i[m], i[n]], color: rgba(color, fade) });
+                        }
+                    }
+                }
+            });
+            return;
+        }
         for n in there {
             let color = colors[n];
             if color.alpha() == 0 {
-                continue;
-            }
-            if slanted {
-                let (o, i) = ([(x, y), (x + bw, y), (x + bw, y + bh), (x, y + bh)], [(x + w[3], y + w[0]), (x + bw - w[1], y + w[0]), (x + bw - w[1], y + bh - w[2]), (x + w[3], y + bh - w[2])]);
-                let m = (n + 1) % 4;
-                self.items.push(Item::Shape { points: vec![o[n], o[m], i[m], i[n]], color: rgba(color, fade) });
                 continue;
             }
             let side = match n {
@@ -1109,10 +1149,27 @@ impl<'a> Painter<'a> {
             self.side(side, n, s.border_style[n], color, fade);
         }
     }
+    /// What a side of a border is made of: strips from so far inside the outer edge to so far, and their colors.
+    fn strips(&self, n: usize, style: BorderStyle, color: Rgba, w: f32) -> [Option<([f32; 2], Rgba)>; 2] {
+        let first = n == 0 || n == 3;
+        let (dark, light) = shades(color);
+        let half = self.snap(w / 2.0).clamp(0.0, w);
+        let third = self.snap(w / 3.0).max(1.0 / self.scale).min(w);
+        match style {
+            BorderStyle::None | BorderStyle::Hidden => [None, None],
+            BorderStyle::Double if w * self.scale >= 3.0 => [Some(([0.0, third], color)), Some(([w - third, w], color))],
+            BorderStyle::Groove | BorderStyle::Ridge => {
+                let (a, b) = if first == (style == BorderStyle::Groove) { (dark, light) } else { (light, dark) };
+                [Some(([0.0, half], a)), Some(([half, w], b))]
+            }
+            BorderStyle::Inset | BorderStyle::Outset => [Some(([0.0, w], if first == (style == BorderStyle::Inset) { dark } else { light })), None],
+            _ => [Some(([0.0, w], color)), None],
+        }
+    }
     /// One side of a border as a strip.
     fn side(&mut self, at: Rect, n: usize, style: BorderStyle, color: Rgba, fade: f32) {
         let across = n % 2 == 0;
-        let dark = |c: Rgba| Rgba([c.0[0] / 2, c.0[1] / 2, c.0[2] / 2, c.0[3]]);
+        let (dark, light) = shades(color);
         let first = n == 0 || n == 3;
         let split = |p: &mut Self, one: Rgba, two: Rgba, part: f32| {
             let (mut a, mut b) = (at, at);
@@ -1147,10 +1204,10 @@ impl<'a> Painter<'a> {
                 }
             }
             BorderStyle::Double => split(self, color, color, 1.0 / 3.0),
-            BorderStyle::Groove => split(self, dark(color), color, 0.5),
-            BorderStyle::Ridge => split(self, color, dark(color), 0.5),
-            BorderStyle::Inset => self.rect(at, if first { dark(color) } else { color }, fade),
-            BorderStyle::Outset => self.rect(at, if first { color } else { dark(color) }, fade),
+            BorderStyle::Groove => split(self, if first { dark } else { light }, if first { light } else { dark }, 0.5),
+            BorderStyle::Ridge => split(self, if first { light } else { dark }, if first { dark } else { light }, 0.5),
+            BorderStyle::Inset => self.rect(at, if first { dark } else { light }, fade),
+            BorderStyle::Outset => self.rect(at, if first { light } else { dark }, fade),
             _ => self.rect(at, color, fade),
         }
     }

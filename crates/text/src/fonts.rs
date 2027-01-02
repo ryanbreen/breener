@@ -360,7 +360,11 @@ impl Fonts {
                 Family::Serif | Family::SystemSerif => Some(true),
                 Family::Name(_) => None,
                 _ => Some(false),
-            }).unwrap_or(true);
+            }).or_else(|| spec.families.iter().find_map(|f| match f {
+                // A list without such a word goes on as its first font looks.
+                Family::Name(n) => system::is_serif(&n.to_lowercase()),
+                _ => None,
+            })).unwrap_or(true);
             let own = if spec.script == Script::Other { None } else { Some(system::plain(spec.script)[usize::from(!serif)]) };
             own.iter().chain(system::first_for(c, serif)).chain(system::FALLBACK).find_map(|f| self.system(f, spec.weight, spec.italic, spec.size).filter(|f| self.has(*f, c, spec.size)))
         }).or_else(|| {

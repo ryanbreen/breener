@@ -2,7 +2,7 @@
 //! page needs it, and pixels are made only for what is near to what somebody sees.
 
 use crate::paint::{Art, Change, Gallery};
-use breener_css::style::{Filter, Gradient};
+use breener_css::style::{Filter, Gradient, Reach, Spread};
 use breener_css::{Color, Len, Rgba, Style};
 use breener_dom::{Document, NodeId};
 use breener_layout::{svg_size, Natural};
@@ -171,7 +171,7 @@ fn make(files: Known, art: &Art, size: (u32, u32), doc: &Document, fonts: &Fonts
         Art::Svg(n, style) => Some(svg::draw(doc, *n, size, style, Some(fonts), Some(&files.1))),
         Art::Sign(c, thick, color) => Some(signs::draw(*c, size, *thick, *color)),
         Art::Letter(c) => decode(&fonts.picture(*c)?, MOST, size).ok(),
-        Art::Gradient(g, text) => Some(gradient(g, *text, size)),
+        Art::Gradient(g, text, scale) => Some(gradient(g, *text, size, *scale)),
         Art::Mask(of, color) => {
             let mut image = make(files, of, size, doc, fonts)?;
             let [r, g, b, a] = color.0;
@@ -276,7 +276,7 @@ impl Pictures {
             Art::Svg(n, _) => Key::Svg(*n),
             Art::Sign(c, thick, color) => Key::Sign(*c, thick.to_bits(), color.0),
             Art::Letter(c) => Key::Letter(*c),
-            Art::Gradient(g, c) => Key::Gradient(format!("{g:?}{c:?}")),
+            Art::Gradient(g, c, scale) => Key::Gradient(format!("{g:?}{c:?}{scale}")),
             Art::Mask(of, c) => Key::Mask(Box::new(self.key(of, y)?), c.0),
             Art::Cut(of, at, r) => Key::Cut(Box::new(self.key(of, y)?), [at, r].map(|n| n.map(f32::to_bits))),
             Art::Turned(of, own, m, cut, step) => Key::Turned(Box::new(self.key(of, y)?), *own, m.map(f32::to_bits), cut.map(f32::to_bits), *step),
@@ -347,8 +347,27 @@ fn round_off(image: &mut Image, [x, y, w, h]: [f32; 4], radius: [f32; 4]) {
     }
 }
 
+/// How far a round gradient goes to the right and down (CSS Images 3, section 3.2.1).
+fn round_reach(circle: bool, reach: &Reach, (x, y): (f32, f32), (w, h): (f32, f32), len: &dyn Fn(&Len, f32) -> f32) -> (f32, f32) {
+    let (left, right, up, down) = (x.abs(), (w - x).abs(), y.abs(), (h - y).abs());
+    let least = |r: (f32, f32)| (r.0.max(1e-3), r.1.max(1e-3));
+    least(match reach {
+        Reach::Is(rx, ry) => (len(rx, w), len(ry, h)),
+        Reach::To { far, corner } => {
+            let (sx, sy) = if *far { (left.max(right), up.max(down)) } else { (left.min(right), up.min(down)) };
+            match (circle, corner) {
+                (true, false) => { let r = if *far { sx.max(sy) } else { sx.min(sy) }; (r, r) }
+                (true, true) => (sx.hypot(sy), sx.hypot(sy)),
+                (false, false) => (sx, sy),
+                // Through the corner, in the shape that it would have to the sides.
+                (false, true) => (sx * std::f32::consts::SQRT_2, sy * std::f32::consts::SQRT_2),
+            }
+        }
+    })
+}
+
 /// A gradient in so many pixels (CSS Images 3, section 3).
-fn gradient(g: &Gradient, text: Rgba, (w, h): (u32, u32)) -> Image {
+fn gradient(g: &Gradient, text: Rgba, (w, h): (u32, u32), scale: f32) -> Image {
     let (fw, fh) = (w as f32, h as f32);
     // The line along which the colors change, and how long it is.
     let (dx, dy) = match g.corner {
@@ -359,8 +378,21 @@ fn gradient(g: &Gradient, text: Rgba, (w, h): (u32, u32)) -> Image {
         Some((x, y)) => (x, y),
         None => { let (sin, cos) = g.angle.to_radians().sin_cos(); (sin, -cos) }
     };
-    let long = if g.round { (fw / 2.0).hypot(fh / 2.0).max(1e-3) } else { ((fw * dx).abs() + (fh * dy).abs()).max(1e-3) };
-    let mut stops: Vec<(Option<f32>, Rgba)> = g.stops.iter().map(|(c, at)| (at.as_ref().and_then(|l: &Len| l.of(Some(long))).map(|n| n / long), c.with(text))).collect();
+    let straight = ((fw * dx).abs() + (fh * dy).abs()).max(1e-3);
+    // A length is so many pixels of the page.
+    let len = |l: &Len, whole: f32| l.of(Some(whole / scale)).map_or(0.0, |n| n * scale);
+    let place = |at: &(Len, Len)| (len(&at.0, fw), len(&at.1, fh));
+    // Where the middle is, and how far it goes to the right and down.
+    let (long, middle, (rx, ry)) = match &g.shape {
+        Spread::Straight => (straight, (fw / 2.0, fh / 2.0), (1.0, 1.0)),
+        Spread::Around { at } => (1.0, place(at), (1.0, 1.0)),
+        Spread::Round { circle, reach, at } => {
+            let (x, y) = place(at);
+            let r = round_reach(*circle, reach, (x, y), (fw, fh), &len);
+            (r.0, (x, y), r)
+        }
+    };
+    let mut stops: Vec<(Option<f32>, Rgba)> = g.stops.iter().map(|(c, at)| (at.as_ref().and_then(|l: &Len| l.of(Some(long / scale))).map(|n| n * scale / long), c.with(text))).collect();
     let count = stops.len();
     if count == 0 {
         return Image { w, h, pixels: vec![[0; 4]; (w * h) as usize], opaque: false };
@@ -395,12 +427,11 @@ fn gradient(g: &Gradient, text: Rgba, (w, h): (u32, u32)) -> Image {
     let mut pixels = Vec::with_capacity(w as usize * h as usize);
     for y in 0..h {
         for x in 0..w {
-            let (px, py) = (x as f32 + 0.5 - fw / 2.0, y as f32 + 0.5 - fh / 2.0);
-            let t = if g.round {
-                // To the farthest corner, in the shape of the box.
-                (px / fw).hypot(py / fh) * std::f32::consts::SQRT_2
-            } else {
-                (px * dx + py * dy) / long + 0.5
+            let (px, py) = (x as f32 + 0.5 - middle.0, y as f32 + 0.5 - middle.1);
+            let t = match g.shape {
+                Spread::Straight => (px * dx + py * dy) / long + 0.5,
+                Spread::Round { .. } => (px / rx).hypot(py / ry),
+                Spread::Around { .. } => ((px.atan2(-py).to_degrees() - g.angle) / 360.0).rem_euclid(1.0),
             };
             let c = pick(&table, (t - start) / room, u8::from(g.repeats));
             opaque &= c[3] > 0.998;

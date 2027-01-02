@@ -251,6 +251,13 @@ mod own {
 }
 pub use own::*;
 
+/// Whether the letters of a family have feet. None if the system does not have it.
+pub fn is_serif(family: &str) -> Option<bool> {
+    const FEET: &[&str] = &["times", "times new roman", "georgia", "palatino", "baskerville", "didot", "hoefler text", "charter", "cochin", "american typewriter", "rockwell", "big caslon", "bodoni 72", "iowan old style", "courier", "courier new"];
+    let there = FAMILIES.iter().any(|f| f.0 == family) || SAME.iter().any(|f| f.0 == family);
+    there.then(|| FEET.contains(&family))
+}
+
 const WEIGHTS: usize = 10;
 /// The sizes that a font with an axis for them is made for, in quarters of a pixel. The first place is the font as it is.
 const QUARTERS: usize = 89;

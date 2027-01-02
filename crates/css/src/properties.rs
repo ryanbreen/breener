@@ -139,8 +139,49 @@ fn sides(t: &[Token]) -> Option<(Vec<Token>, Vec<Token>)> {
     })
 }
 
+/// The shape, the size, and the place of a round gradient, or the start and the place of one that goes around.
+fn spread(t: &[Token], around: bool, c: &Context) -> Option<(Spread, f32)> {
+    let all = words(t);
+    let end = all.iter().position(|w| is(w, "at")).unwrap_or(all.len());
+    let at = match all.get(end + 1..) {
+        Some(rest) if !rest.is_empty() => {
+            let (x, y) = sides(&rest.join(&Token::Space))?;
+            (side(&x, c, ["left", "right"])?, side(&y, c, ["top", "bottom"])?)
+        }
+        _ => (Len::Part(0.5), Len::Part(0.5)),
+    };
+    let before = &all[..end];
+    if around {
+        return match before {
+            [] => Some((Spread::Around { at }, 0.0)),
+            [from, turn] if is(from, "from") => Some((Spread::Around { at }, angle(turn, c)?)),
+            _ => None,
+        };
+    }
+    let (mut circle, mut reach, mut sizes) = (None, None, Vec::new());
+    for w in before {
+        match word(w).as_deref() {
+            Some("circle") => circle = Some(true),
+            Some("ellipse") => circle = Some(false),
+            Some(w @ ("closest-side" | "closest-corner" | "farthest-side" | "farthest-corner")) => reach = Some(Reach::To { far: w.starts_with('f'), corner: w.ends_with("corner") }),
+            Some(_) => return None,
+            None => sizes.push(positive(w, c)?),
+        }
+    }
+    let reach = match &sizes[..] {
+        [] => reach.unwrap_or(Reach::To { far: true, corner: true }),
+        [r] => { circle = Some(true); Reach::Is(r.clone(), r.clone()) }
+        [x, y] => Reach::Is(x.clone(), y.clone()),
+        _ => return None,
+    };
+    Some((Spread::Round { circle: circle.unwrap_or(false), reach, at }, 0.0))
+}
+
 fn gradient(name: &str, t: &[Token], c: &Context) -> Option<Gradient> {
+    let around = name.ends_with("conic-gradient");
     let (round, repeats) = match name {
+        "conic-gradient" => (false, false),
+        "repeating-conic-gradient" => (false, true),
         "linear-gradient" | "-webkit-linear-gradient" | "-moz-linear-gradient" => (false, false),
         "repeating-linear-gradient" => (false, true),
         "radial-gradient" | "-webkit-radial-gradient" => (true, false),
@@ -148,12 +189,27 @@ fn gradient(name: &str, t: &[Token], c: &Context) -> Option<Gradient> {
         _ => return None,
     };
     let mut parts = commas(t);
-    let mut out = Gradient { round, angle: 180.0, corner: None, repeats, stops: Vec::new() };
-    let first = *parts.first()?;
-    if round {
-        if words(first).first().is_some_and(|w| color(w, c).is_none()) {
+    let mut out = Gradient { shape: Spread::Straight, angle: 180.0, corner: None, repeats, stops: Vec::new() };
+    // The colors are mixed as they are, wherever the page wants to have them mixed.
+    let mut first = *parts.first()?;
+    let mix = words(first).iter().scan(0, |at, w| { let own = *at; *at += w.len() + 1; Some((own, is(w, "in"))) }).find(|w| w.1).map(|w| w.0);
+    if let Some(n) = mix {
+        first = trim(&first[..n]);
+        if first.is_empty() {
             parts.remove(0);
         }
+    }
+    if round || around {
+        let old = name.starts_with('-');
+        let usual = Spread::Round { circle: false, reach: Reach::To { far: true, corner: true }, at: (Len::Part(0.5), Len::Part(0.5)) };
+        (out.shape, out.angle) = (if around { Spread::Around { at: (Len::Part(0.5), Len::Part(0.5)) } } else { usual }, 0.0);
+        if words(first).first().is_some_and(|w| color(w, c).is_none()) {
+            if let Some(s) = spread(first, around, c).map_or_else(|| old.then_some(None), |s| Some(Some(s)))? {
+                (out.shape, out.angle) = s;
+            }
+            parts.remove(0);
+        }
+    } else if first.is_empty() {
     } else if let Some(turn) = angle(first, c).filter(|_| first.len() == 1 || function(first).is_some()) {
         out.angle = if name.starts_with('-') { 90.0 - turn } else { turn };
         parts.remove(0);
@@ -178,11 +234,12 @@ fn gradient(name: &str, t: &[Token], c: &Context) -> Option<Gradient> {
     for stop in parts {
         let all = words(stop);
         // A place alone moves the middle between two colors, which is left where it is.
-        if all.len() == 1 && length(all[0], c).is_some() {
+        let place = |w: &[Token]| if around { angle(w, c).map(|a| Len::Part(a / 360.0)).or_else(|| part(w, c).map(Len::Part)) } else { length(w, c) };
+        if all.len() == 1 && place(all[0]).is_some() {
             continue;
         }
         let is = all.iter().find_map(|w| color(w, c))?;
-        let places: Vec<Len> = all.iter().filter_map(|w| length(w, c)).collect();
+        let places: Vec<Len> = all.iter().filter_map(|w| place(w)).collect();
         if places.len() + 1 != all.len() || places.len() > 2 {
             return None;
         }

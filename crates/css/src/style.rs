@@ -217,10 +217,26 @@ pub enum Image {
     Url(Rc<str>),
     Gradient(Rc<Gradient>),
 }
+/// How the colors of a gradient go.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Spread {
+    Straight,
+    /// From a place outwards, as a circle or in the shape of the box.
+    Round { circle: bool, reach: Reach, at: (Len, Len) },
+    /// Around a place. Parts of its stops are parts of the way around.
+    Around { at: (Len, Len) },
+}
+/// How far a round gradient goes: to a side or a corner, or as far as it says.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Reach {
+    To { far: bool, corner: bool },
+    Is(Len, Len),
+}
 #[derive(PartialEq, Debug)]
 pub struct Gradient {
-    pub round: bool,
-    /// The direction of a straight one in degrees, where 0 is up. Or a corner: right, and down.
+    pub shape: Spread,
+    /// The direction of a straight one in degrees, where 0 is up, or where one that goes around begins. Or a corner:
+    /// right, and down.
     pub angle: f32,
     pub corner: Option<(f32, f32)>,
     pub repeats: bool,
