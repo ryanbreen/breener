@@ -119,17 +119,18 @@ half a second, and closes the tab at the end.
   link from the network to a file, a file without an end, a question from elsewhere to this computer, and a process that asks for its own page again when the server leads elsewhere. All pass. The first version
   failed 18 of the first 20, which were written from two reviews. One more was found by the runs below, and the last by a later review.
 - **By chance, pages.** `breener-suite hostile-pages COUNT [FIRST]` makes pages with sizes up to the largest and much of everything, and does with each what
-  somebody could do. In 34,000 pages no window ended, none used more than 1,217 MB, and each tab was closed.
+  somebody could do. In 100,000 pages no window ended, none used more than 1,851 MB, and each tab was closed.
 - **By chance, messages.** `breener-suite hostile-messages COUNT [FIRST]` has a page's process that says anything that fits the form of a message, about 30
-  times in each conversation. In 21,000 conversations, about 600,000 messages, no window ended, none used more than 1,613 MB, and each tab was closed.
+  times in each conversation. In 28,000 conversations, about 800,000 messages, no window ended, none used more than 1,776 MB, and each tab was closed.
 - The tests of `breener-net` have servers that stall, drip, lie about lengths, and pack much into little, each beside a request that has to be answered
   meanwhile, and a page from elsewhere that leads to this computer by seven forms of its address, or into the house, and a redirect to a file.
 
-What is slow beside other windows is tried again alone, up to three times. Seven of the pages and 38 of the conversations stayed
+What is slow beside other windows is tried again alone, up to three times. Seven of the first 34,000 pages and 38 of the first 21,000 conversations stayed
 slow even then, while the Mac was very busy. Most had letters of 500 to 1,000 pixels, which the graphics device took a second for; letters above 300 pixels are
 shapes since then, and all but four of the 45 were quick in the first run after that. Those four were quick in one of the next
 runs. The slowest of them has hundreds of covers as large as the window on each other, which take their time on the graphics device that other programs
 used too: the window's own part was less than 20 ms.
+None of the 66,000 pages and 7,000 conversations since then stayed slow, on a quieter Mac.
 
 ## Twenty pages
 
