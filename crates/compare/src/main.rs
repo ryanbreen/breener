@@ -116,7 +116,11 @@ fn run() -> Result<(), Failed> {
         parts = if names.is_empty() { "looks,times,tabs,starts".into() } else { "looks".into() };
     }
     let has = |w: &str| parts.split(',').any(|p| p == w);
-    let timed: Vec<Page> = timed.split(',').filter_map(|n| server.pages.iter().find(|p| p.name == n)).cloned().collect();
+    let mut timed: Vec<Page> = timed.split(',').filter_map(|n| server.pages.iter().find(|p| p.name == n)).cloned().collect();
+    // Not every browser opens a page that it shows already, so there is another between two visits.
+    if let [only] = &timed[..] {
+        timed.extend(server.pages.iter().find(|p| p.name != only.name).cloned());
+    }
     let load = procs::load();
 
     let mut l = looks::Looks::new(&p, views, server.colors_page());

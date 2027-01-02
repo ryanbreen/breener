@@ -53,3 +53,7 @@ Only the application of Chrome is used, and never a profile. Scripts are off in 
   a bar for scrolling was still in Safari's picture, 0.02 percent of its points.
 - The same article with the upper margin of one paragraph 3 pixels larger: in each of the three about 28,600 boxes and lines moved, and the tool names
   one element, this paragraph, with 3 pixels.
+- All 87 pages twice, with two states of Breener between which nothing changed but the place of empty boxes: 75 have the same figures to the last digit. Ten
+  differ by at most 0.05 percent. In the other two Safari had some things at another place the second time, which moved their
+  distance by 0.7 and 0.5 percent.
+- A time has the middle half of its rounds beside it, and on a busy Mac that is wide. A difference that is smaller than it says nothing.
