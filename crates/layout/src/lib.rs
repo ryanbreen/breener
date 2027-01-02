@@ -482,8 +482,13 @@ impl<'a> Layout<'a> {
             if let Kind::Replaced(r) = &b.kind {
                 let tall = self.room_above(id, 0);
                 let fills = tall.filter(|_| s.height.is_auto()).and_then(|h| self.stretched(id, h));
-                let (w, _) = self.replaced_size(id, r, &Space { fixed: (None, fills), ..Space::new(f32::INFINITY, tall) });
-                let w = if w.is_finite() { w } else { r.natural.width.unwrap_or(0.0) };
+                // One that has only a relation of its sides asks for no room: it takes what there is.
+                let n = r.natural;
+                if n.ratio.is_some() && n.width.is_none() && n.height.is_none() && s.width.is_auto() && fills.is_none() && s.height.of(tall).is_none() {
+                    return (around, around);
+                }
+                // A part of a room that hangs on it says nothing.
+                let (w, _) = self.replaced_size(id, r, &Space { fixed: (None, fills), loose: (s.width.has_part(), false), ..Space::new(f32::INFINITY, tall) });
                 let w = w + around;
                 // One that is a part of its room can become as narrow as that is.
                 return if s.width.has_part() || s.max_width.has_part() { (around, w) } else { (w, w) };
@@ -501,7 +506,8 @@ impl<'a> Layout<'a> {
                 }
             }
             let (min, max) = self.inner_widths(id);
-            (min + around, max.max(min) + around)
+            // A field that is a part of its room can become as narrow as that is.
+            (if b.yields && s.width.has_part() { 0.0 } else { min } + around, max.max(min) + around)
         };
         let (mut min, mut max) = match (own, &s.width) {
             (Some(w), _) if matches!(b.kind, Kind::Replaced(_)) && s.max_width.has_part() => (around.min(w), w),
@@ -641,7 +647,7 @@ impl<'a> Layout<'a> {
         let corner = (border[3] + padding[3], border[0] + padding[0] + spill);
         let first = out.len();
         let mut left = below;
-        let inside = match s.display {
+        let mut inside = match s.display {
             Display::Table | Display::InlineTable => self.table(id, inner_w, inner_h, &mut *out),
             Display::Flex | Display::InlineFlex => self.flex(id, inner_w, inner_h, space, &mut *out),
             Display::Grid | Display::InlineGrid => self.grid(id, inner_w, inner_h, space, &mut *out),
@@ -670,6 +676,10 @@ impl<'a> Layout<'a> {
         shift(out, first, corner.0, corner.1);
         if let Some(w) = inside.w {
             frag.w = w + ax;
+        }
+        if let Some(n) = s.field_lines {
+            let rise = self.rise(s);
+            inside.h = n * (rise.above + rise.below);
         }
         let mut natural = if s.container == Container::Both && !table { 0.0 } else { inside.h } + ay + spill;
         if let (None, Some((r, auto))) = (height, s.aspect_ratio) {

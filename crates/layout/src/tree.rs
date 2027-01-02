@@ -96,6 +96,8 @@ pub struct LBox {
     pub span: (u32, u32),
     /// Whether the sheets made it, and the document knows nothing of it.
     pub made: bool,
+    /// Whether it gives way where it is a part of its room, as the fields of a form do.
+    pub yields: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Marker {
@@ -200,7 +202,7 @@ fn blank(c: char) -> bool {
 
 impl<'a> Builder<'a> {
     fn add(&mut self, node: Option<NodeId>, style: Rc<Style>, kind: Kind, parent: BoxId) -> BoxId {
-        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, legend: None, parent, span: (1, 1), made: false });
+        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, legend: None, parent, span: (1, 1), made: false, yields: false });
         (self.boxes.len() - 1) as BoxId
     }
     fn style(&self, id: BoxId) -> &Rc<Style> {
@@ -474,7 +476,12 @@ impl<'a> Builder<'a> {
             let parent = f.open.last().copied().unwrap_or(f.id);
             match self.replaced(n, e, s) {
                 Some(r) => {
-                    let own = self.add(Some(n), s.clone(), Kind::Replaced(r), parent);
+                    // A box to tick has neither a border nor room around it, whatever the page says.
+                    let style = match r.what {
+                        What::Check { .. } => Rc::new(Style { padding: [breener_css::Len::ZERO; 4], border_width: [0.0; 4], ..(**s).clone() }),
+                        _ => s.clone(),
+                    };
+                    let own = self.add(Some(n), style, Kind::Replaced(r), parent);
                     self.place(f, own);
                 }
                 None if s.display == Display::Ruby => self.ruby(f, n, c, parent),
@@ -746,6 +753,8 @@ impl<'a> Builder<'a> {
                 self.boxes[own as usize].style = Rc::new(Style { display: Display::FlowRoot, ..(*c.style).clone() });
             }
         }
+        let kind = e.attr(a::TYPE).unwrap_or("").to_ascii_lowercase();
+        self.boxes[own as usize].yields = e.ns == Ns::Html && (matches!(e.name, a::TEXTAREA | a::SELECT) || e.is(a::INPUT) && !matches!(&*kind, "submit" | "reset" | "button"));
         let number = |name: Atom, most: u32, least: u32| e.attr(name).and_then(|v| v.trim().parse::<u32>().ok()).map_or(1, |v| v.clamp(least, most));
         if matches!(e.name, a::TD | a::TH) && e.ns == Ns::Html {
             self.boxes[own as usize].span = (number(a::COLSPAN, 1000, 1), number(a::ROWSPAN, 65534, 0));

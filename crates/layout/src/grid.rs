@@ -415,7 +415,7 @@ impl Layout<'_> {
         items.iter().map(|i| {
             let s = self.style(i.id);
             let (min, max) = self.widths_with_margins(i.id);
-            let clips = s.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
+            let clips = !matches!(self.tree[i.id].kind, Kind::Replaced(_)) && s.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
             let part = s.width.has_part() && room.is_some();
             let (border, padding) = self.edges(i.id, room.unwrap_or(0.0));
             let bare = border[1] + border[3] + padding[1] + padding[3] + s.margin[1].or_zero(0.0) + s.margin[3].or_zero(0.0);

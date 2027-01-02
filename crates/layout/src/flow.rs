@@ -97,7 +97,7 @@ impl Floats {
             if r - l + 0.01 >= w || free {
                 let x = x0 + if left { l } else { r - w };
                 self.last = y;
-                if h > 0.0 && w > 0.0 {
+                if h > 0.0 {
                     self.all.push(Float_ { left, x0: x, y0: y, x1: x + w, y1: y + h });
                 }
                 self.bottom = self.bottom.max(y + h);

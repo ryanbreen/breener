@@ -189,9 +189,13 @@ impl Layout<'_> {
                 spaces: s.collapse == Collapse::BreakSpaces,
             }
         });
-        // A line may end beside a box in it even where a blank that holds words together is (CSS Text, section 5.1).
+        // A line may end beside a box in it whatever stands there, but for what only joins (CSS Text, section 5.1), and
+        // behind a blank whatever comes, as in all browsers.
+        let joins = |c: char| matches!(c, '\u{2060}' | '\u{200d}' | '\u{feff}' | '\u{202f}' | '\u{2007}' | '\u{2011}');
         for n in 1..run.text.len() {
-            if matches!((run.text[n - 1], run.text[n]), ('\u{a0}', '\u{fffc}') | ('\u{fffc}', '\u{a0}')) {
+            let (x, y) = (run.text[n - 1], run.text[n]);
+            let beside = (x == '\u{fffc}' || y == '\u{fffc}') && !joins(x) && !joins(y);
+            if ends[n] == Break::No && (beside || x == ' ') && !matches!(y, ' ' | '\t' | '\n' | '\r' | '\u{200b}' | '\u{fe0f}') && !breener_text::is_mark(y) {
                 ends[n] = Break::May;
             }
         }
@@ -256,7 +260,12 @@ impl Layout<'_> {
 
     /// Put the forms of the fonts for letters where the page does not say that it wants the plain ones.
     fn forms(&self, s: &Style, chars: &mut [char], looks: &[(Face, f32)], ends: &[Break]) {
-        let features: Vec<([u8; 4], u16)> = s.features.iter().chain(s.numeric.iter()).copied().chain(self.fonts.named(s)).collect();
+        let mut features: Vec<([u8; 4], u16)> = s.features.iter().chain(s.numeric.iter()).copied().chain(self.fonts.named(s)).collect();
+        match s.variant {
+            Variant::Normal => {}
+            Variant::AllSmallCaps => features.extend([(*b"smcp", 1), (*b"c2sc", 1)]),
+            _ => features.push((*b"smcp", 1)),
+        }
         let joins = s.letter_spacing == 0.0 && !s.separate && !features.contains(&(*b"liga", 0));
         let mut last: Option<(Face, Option<Rc<breener_text::Forms>>)> = None;
         let mut n = 0;
@@ -319,7 +328,10 @@ impl Layout<'_> {
             }
             let c = &mut chars[n];
             let mut size = s.font_size;
-            if caps && (c.is_lowercase() || s.variant == Variant::AllSmallCaps && c.is_alphabetic()) {
+            let own = |tag| self.fonts.face(&spec, *c).and_then(|f| self.fonts.forms(f)).is_some_and(|f| f.with(*c, &[(tag, 1)]).is_some());
+            if caps && own(if c.is_lowercase() { *b"smcp" } else { *b"c2sc" }) {
+                // The font has small letters of its own for this, which it gets with the other forms.
+            } else if caps && (c.is_lowercase() || s.variant == Variant::AllSmallCaps) {
                 let mut up = c.to_uppercase();
                 if let (Some(u), None) = (up.next(), up.next()) {
                     *c = u;
@@ -467,7 +479,7 @@ impl Layout<'_> {
         let (mut min, mut max) = (0.0f32, 0.0f32);
         // What cannot be cut, the line so far, and the blanks at the end of both.
         let indent = self.style(block).text_indent.of(None).unwrap_or(0.0);
-        let (mut word, mut line, mut blank) = (indent.max(0.0), 0.0f32, 0.0f32);
+        let (mut word, mut line, mut blank) = (indent, 0.0f32, 0.0f32);
         // The part of those that is never left out.
         let mut stays = 0.0f32;
         for b in &shaped.bits {
@@ -826,7 +838,7 @@ impl Layout<'_> {
             nodes.push(node(id, here, false, (0, 0.0), self.rise(self.style(id))));
             here = n;
         }
-        let solid = |b: &Bit| matches!(b.what, What::Word | What::Tab | What::Atom | What::Blank(false) | What::Br | What::Newline);
+        let solid = |b: &Bit| matches!(b.what, What::Word | What::Tab | What::Atom | What::Blank(false));
         // Blanks at the ends are left out.
         let end = bits.iter().rposition(solid).map_or(0, |n| n + 1);
         let (mut lead, mut started, mut any) = (0.0f32, false, false);

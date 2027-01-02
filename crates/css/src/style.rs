@@ -528,6 +528,7 @@ properties! {
     ColumnRuleStyle "column-rule-style" no [rule_style]
     ColumnRuleColor "column-rule-color" no [rule_color]
     FieldWidth "-breener-field-width" no [field]
+    FieldLines "-breener-field-lines" no [field_lines]
     Control "-breener-control" no [control]
     LineClamp "-webkit-line-clamp" no [line_clamp]
     Fill "fill" yes [fill]
@@ -741,6 +742,8 @@ pub struct Style {
     pub rule_color: Color,
     /// How wide a field for text is when nothing says how wide it shall be.
     pub field: Option<f32>,
+    /// How many lines one has room for when nothing says how high it shall be.
+    pub field_lines: Option<f32>,
     pub line_clamp: Option<u32>,
     /// The custom properties, which all are inherited.
     pub custom: Rc<Custom>,
@@ -925,6 +928,7 @@ impl Style {
             rule_style: BorderStyle::None,
             rule_color: Color::Current,
             field: None,
+            field_lines: None,
             line_clamp: None,
             custom: Rc::default(),
         })

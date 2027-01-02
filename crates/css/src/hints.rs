@@ -211,7 +211,11 @@ pub(crate) fn hints(doc: &Document, id: NodeId, e: &Element, page: &Page, resolv
             if e.name == a::INPUT && !get(a::TYPE).is_some_and(|t| t.eq_ignore_ascii_case("image")) {
                 // A field is as wide as so many letters, unless the page says something else.
                 let wide = match &*get(a::TYPE).unwrap_or("").to_ascii_lowercase() {
-                    "submit" | "reset" | "button" | "checkbox" | "radio" | "range" | "hidden" | "color" => return out,
+                    "submit" | "reset" | "button" | "checkbox" | "radio" | "hidden" | "color" => return out,
+                    "range" => {
+                        put(Prop::FieldWidth, vec![Token::Dim(129.0, "px".into())]);
+                        return out;
+                    }
                     "file" => 19.0,
                     "date" => 8.8,
                     "time" => 7.2,
@@ -252,7 +256,7 @@ pub(crate) fn hints(doc: &Document, id: NodeId, e: &Element, page: &Page, resolv
         a::TEXTAREA => {
             let count = |name, other| get(name).and_then(whole).filter(|n| *n > 0).unwrap_or(other).min(1000) as f32;
             put(Prop::FieldWidth, tokens(&format!("calc({}ch + 16px)", count(a::COLS, 20))));
-            put(Prop::Height, vec![Token::Dim(count(a::ROWS, 2), "lh".into())]);
+            put(Prop::FieldLines, vec![Token::Number(count(a::ROWS, 2), true)]);
         }
         a::SELECT => {
             let many = get(Atom::new("multiple")).is_some();

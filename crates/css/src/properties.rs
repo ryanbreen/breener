@@ -1004,6 +1004,7 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
         P::ColumnRuleStyle => s.rule_style = read!(BorderStyle),
         P::ColumnRuleColor => s.rule_color = color(t, c)?,
         P::Control => s.control = w? == "yes",
+        P::FieldLines => s.field_lines = Some(crate::values::number(t, c)?),
         P::FieldWidth => s.field = Some(length(t, c)?.of(None)?),
         P::LineClamp => s.line_clamp = if w == Some("none") { None } else { Some(whole(t, c).filter(|n| *n > 0)? as u32) },
         P::Fill => s.fill = if w == Some("none") { Color::Is(Rgba::CLEAR) } else { color(t, c).or(Some(Color::Current).filter(|_| matches!(t, [Token::Url(_), ..])))? },
@@ -1176,8 +1177,11 @@ pub fn expand(name: &str, t: &[Token]) -> Option<Parts> {
         "font-variant" => {
             let digits: Vec<Token> = t.iter().filter(|t| matches!(t, Token::Ident(w) if w.ends_with("-nums") || &**w == "slashed-zero" || &**w == "ordinal")).cloned().collect();
             let none = t.iter().any(|t| t.is_ident("none") || t.is_ident("no-common-ligatures"));
+            let caps: Vec<Token> = t.iter().filter(|t| t.is_ident("small-caps") || t.is_ident("all-small-caps")).cloned().collect();
+            let forms = t.iter().any(|t| matches!(t, Token::Function(_)));
             Some(vec![
-                (Prop::FontVariant, if t.iter().any(|t| t.is_ident("small-caps")) { vec![Token::Ident("small-caps".into())] } else { initial() }),
+                (Prop::FontVariant, if caps.is_empty() { initial() } else { caps }),
+                (Prop::FontAlternates, if forms { t.to_vec() } else { initial() }),
                 (Prop::FontNumeric, if digits.is_empty() { initial() } else { digits }),
                 (Prop::FontLigatures, if none { vec![Token::Ident("none".into())] } else { initial() }),
             ])

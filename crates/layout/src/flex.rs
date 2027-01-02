@@ -207,7 +207,8 @@ impl Layout<'_> {
             let auto = sides.map(|n| own.margin[n].is_auto());
             let mut item = Item { id, margin, auto, base: 0.0, min: 0.0, max: f32::INFINITY, size: 0.0, grow: own.flex_grow, shrink: own.flex_shrink, done: false, frag: Frag::new(id, crate::Piece::Line), out: Out::new() };
             let (border, padding) = self.edges(id, w);
-            let clips = own.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
+            // What is replaced never scrolls.
+            let clips = !matches!(self.tree[id].kind, Kind::Replaced(_)) && own.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
             if row {
                 let ax = border[1] + border[3] + padding[1] + padding[3];
                 let margins = margin[0] + margin[1];
