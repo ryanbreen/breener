@@ -128,6 +128,10 @@ pub struct Page {
     turned: bool,
     /// Only the beginning of the page is shown, as the rest takes longer.
     part: bool,
+    /// Nobody sees the page, whether the window has another size since then, and whether the boxes are gone.
+    hidden: bool,
+    late: bool,
+    asleep: bool,
     /// What the window has: the sum of the last list, and whether it was the last one.
     sent: (u64, bool),
     first: Option<Instant>,
@@ -140,6 +144,8 @@ const MAIN: u32 = 0;
 const TURNS: u32 = 5;
 /// How many elements are enough for the first screen of most pages. One with twice as many shows its beginning first.
 const SCREEN: usize = 2500;
+/// How long a page that nobody sees has been still before it gives back what can be made again.
+const SLEEPS: Duration = Duration::from_millis(500);
 /// How many fonts are unpacked at once.
 const UNPACKS: usize = 8;
 /// How long a page waits for its sheets before it shows itself without them.
@@ -182,6 +188,9 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
         repaint: false,
         turned: false,
         part: false,
+        hidden: false,
+        late: false,
+        asleep: false,
         sent: (0, false),
         first: None,
         shown: None,
@@ -259,18 +268,32 @@ impl Page {
             return Some(Duration::ZERO);
         }
         if !self.dirty && !self.moved {
-            return None;
+            return (self.hidden && !self.asleep && self.is_whole()).then_some(SLEEPS);
         }
         let first = self.first?;
         if self.blocked() {
             return Some(PATIENCE.saturating_sub(first.elapsed()));
         }
-        if matches!(self.body, Body::Done(_)) && (self.part || self.requests.is_empty()) {
+        if self.is_whole() || self.part && matches!(self.body, Body::Done(_)) {
             return Some(Duration::ZERO);
         }
         // While more is on its way, most of the time goes to reading it.
         let rest = self.shown.map_or(Duration::ZERO, |s| (self.took * 2).min(Duration::from_secs(1)).saturating_sub(s.elapsed()));
         Some(rest)
+    }
+    fn is_whole(&self) -> bool {
+        matches!(self.body, Body::Done(_)) && self.requests.is_empty()
+    }
+    /// A page that nobody sees has nothing but its document and its files. The window has its list, which is enough
+    /// until something changes, and then everything else is made again.
+    fn sleep(&mut self) {
+        (self.laid, self.styles, self.cascade) = (None, None, None);
+        self.asleep = true;
+    }
+    /// What needs the places of the boxes has them made again if they are gone.
+    fn wake(&mut self) -> bool {
+        self.dirty |= self.asleep;
+        std::mem::take(&mut self.asleep)
     }
     fn blocked(&self) -> bool {
         self.shown.is_none() && self.first.is_some_and(|f| f.elapsed() < PATIENCE) && self.sheets.values().any(|s| matches!(s, Loaded::Waiting))
@@ -305,7 +328,13 @@ impl Page {
                 self.say(FromPage::Fetch { id: MAIN, url: url.bare().to_string(), what: Want::Document });
             }
             ToPage::View { view } => {
-                self.dirty |= self.view != view;
+                let other = self.view != view;
+                // Nobody sees the other size yet.
+                if self.hidden && self.shown.is_some() && self.is_whole() {
+                    self.late |= other;
+                } else {
+                    self.dirty |= other;
+                }
                 self.fonts.set_scale(view.scale);
                 self.view = view;
                 self.near();
@@ -346,6 +375,9 @@ impl Page {
                 }
             }
             ToPage::Places => {
+                if self.wake() {
+                    self.work();
+                }
                 let text = self.laid.as_ref().zip(self.doc()).map_or_else(String::new, |((tree, root), doc)| places::list(doc, tree, root, self.view.h));
                 self.say(FromPage::Places { text });
             }
@@ -356,6 +388,8 @@ impl Page {
             ToPage::Shown { now } => {
                 self.pictures.show(now);
                 self.turned |= now;
+                self.hidden = !now;
+                self.dirty |= now && std::mem::take(&mut self.late);
             }
         }
     }
@@ -537,6 +571,11 @@ impl Page {
 
     fn work(&mut self) {
         self.unpacked();
+        if self.repaint {
+            self.wake();
+        } else if !self.dirty && !self.moved && !self.turned && self.hidden && self.is_whole() {
+            return self.sleep();
+        }
         // While the document is looked at, it is taken out, and it is put back at the end.
         let body = std::mem::replace(&mut self.body, Body::Unread(Vec::new()));
         let doc = match &body {
@@ -705,6 +744,9 @@ impl Page {
             self.cascade = Some((sheets.to_vec(), self.env(), quirks, Cascade::new(sheets, env, quirks)));
         }
         let Some((_, _, _, cascade)) = &self.cascade else { return false };
+        // Two of them at once would take twice the memory.
+        self.laid = None;
+        self.asleep = false;
         self.faces = cascade.fonts.clone();
         self.fonts.set_named(cascade.forms.clone());
         // What rules say by the size of a box is known only when that box has its place, so a page with such rules may
@@ -860,7 +902,7 @@ impl Page {
 
     fn go_to_anchor(&mut self) {
         // It may be in the part that is still missing.
-        if self.part {
+        if self.part || self.wake() {
             return;
         }
         let Some(name) = self.anchor.clone() else { return };
@@ -922,4 +964,44 @@ fn find(tree: &Tree, f: &Frag, nodes: &HashSet<NodeId>, y: f32) -> Option<f32> {
         return Some(y);
     }
     f.children.iter().find_map(|c| find(tree, c, nodes, y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn a_page_that_nobody_sees_is_the_same_when_it_is_seen() {
+        let (tell, from) = channel();
+        let (out, heard) = channel();
+        std::thread::spawn(move || run(from, Box::new(move |m| drop(out.send(m)))));
+        // Until the wanted one comes. There are no fonts here.
+        let next = |want: &dyn Fn(&FromPage) -> bool| loop {
+            match heard.recv_timeout(Duration::from_secs(20)).unwrap() {
+                FromPage::Font { number, .. } => tell.send(ToPage::Font { number, bytes: None }).unwrap(),
+                m if want(&m) => return m,
+                _ => {}
+            }
+        };
+        let places = || {
+            tell.send(ToPage::Places).unwrap();
+            let FromPage::Places { text } = next(&|m| matches!(m, FromPage::Places { .. })) else { unreachable!() };
+            text
+        };
+        let view = |w: f32| View { w, h: 600.0, scale: 1.0, dark: false };
+        let text = "data:text/html,<!doctype html><body style='margin:0'><div style='width:50%25;height:30px'></div><div style='height:9px'></div>";
+        tell.send(ToPage::Open { url: text.into(), view: view(800.0) }).unwrap();
+        next(&|m| matches!(m, FromPage::Scene { .. }));
+        let first = places();
+        assert!(first.contains("400"), "{first}");
+        tell.send(ToPage::Shown { now: false }).unwrap();
+        std::thread::sleep(SLEEPS + Duration::from_millis(200));
+        assert_eq!(places(), first);
+        // Another size counts from when it is seen again.
+        tell.send(ToPage::View { view: view(600.0) }).unwrap();
+        tell.send(ToPage::Shown { now: true }).unwrap();
+        next(&|m| matches!(m, FromPage::Scene { scene } if scene.w == 600.0));
+        assert!(places().contains("300"));
+    }
 }
