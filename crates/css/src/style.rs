@@ -366,6 +366,7 @@ properties! {
     Visibility "visibility" yes [visibility]
     Cursor "cursor" yes [cursor]
     PointerEvents "pointer-events" yes [pointer_events]
+    Appearance "appearance" no [plain]
     ListStyleType "list-style-type" yes [list_style]
     ListStylePosition "list-style-position" yes [list_position]
     ListStyleImage "list-style-image" yes [list_image]
@@ -571,6 +572,8 @@ pub struct Style {
     pub visibility: Visibility,
     pub cursor: Cursor,
     pub pointer_events: PointerEvents,
+    /// Whether a control of a form does without the look that it has by itself.
+    pub plain: bool,
     pub list_style: ListStyle,
     pub list_position: ListPosition,
     pub list_image: Image,
@@ -760,6 +763,7 @@ impl Style {
             visibility: Visibility::Visible,
             cursor: Cursor::Auto,
             pointer_events: PointerEvents::Auto,
+            plain: false,
             list_style: ListStyle::Name("disc".into()),
             list_position: ListPosition::Outside,
             list_image: Image::None,

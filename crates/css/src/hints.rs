@@ -81,6 +81,11 @@ pub(crate) fn key(doc: &Document, id: NodeId, e: &Element, page: &Page) -> Strin
     if page.link.is_some() && crate::selector::is_link(e) {
         out.push('l');
     }
+    if matches!(e.name, a::INPUT | a::TEXTAREA | a::SELECT) && e.ns == Ns::Html {
+        // These have a size even where nothing is said of it.
+        out.push_str(e.attr(a::TYPE).unwrap_or("text"));
+        out.push(if e.attr(Atom::new("multiple")).is_some() { 'm' } else { ' ' });
+    }
     if !out.is_empty() {
         out += e.name.as_str();
     }
@@ -205,11 +210,14 @@ pub(crate) fn hints(doc: &Document, id: NodeId, e: &Element, page: &Page, resolv
         a::IMG | a::IFRAME | a::EMBED | a::OBJECT | a::VIDEO | a::CANVAS | a::INPUT | a::MARQUEE | a::SOURCE => {
             if e.name == a::INPUT && !get(a::TYPE).is_some_and(|t| t.eq_ignore_ascii_case("image")) {
                 // A field is as wide as so many letters, unless the page says something else.
-                let other = ["submit", "reset", "button", "checkbox", "radio", "range", "file", "hidden", "color"];
-                if !get(a::TYPE).is_some_and(|t| other.iter().any(|o| t.eq_ignore_ascii_case(o))) {
-                    let n = get(a::SIZE).and_then(whole).filter(|n| *n > 0).unwrap_or(20);
-                    put(Prop::FieldWidth, vec![Token::Dim(n.min(1000) as f32 * 0.56, "em".into())]);
-                }
+                let wide = match &*get(a::TYPE).unwrap_or("").to_ascii_lowercase() {
+                    "submit" | "reset" | "button" | "checkbox" | "radio" | "range" | "hidden" | "color" => return out,
+                    "file" => 19.0,
+                    "date" => 8.8,
+                    "time" => 7.2,
+                    _ => get(a::SIZE).and_then(whole).filter(|n| *n > 0).unwrap_or(20).min(1000) as f32 * 0.525 + 0.375,
+                };
+                put(Prop::FieldWidth, vec![Token::Dim(wide, "em".into())]);
                 return out;
             }
             let (w, h) = (length(a::WIDTH), length(a::HEIGHT));
@@ -243,8 +251,15 @@ pub(crate) fn hints(doc: &Document, id: NodeId, e: &Element, page: &Page, resolv
         }
         a::TEXTAREA => {
             let count = |name, other| get(name).and_then(whole).filter(|n| *n > 0).unwrap_or(other).min(1000) as f32;
-            put(Prop::FieldWidth, vec![Token::Dim(count(a::COLS, 20) * 0.61 + 0.4, "em".into())]);
-            put(Prop::Height, vec![Token::Dim(count(a::ROWS, 2) * 1.2 + 0.4, "em".into())]);
+            put(Prop::FieldWidth, tokens(&format!("calc({}ch + 16px)", count(a::COLS, 20))));
+            put(Prop::Height, vec![Token::Dim(count(a::ROWS, 2), "lh".into())]);
+        }
+        a::SELECT => {
+            let many = get(Atom::new("multiple")).is_some();
+            let lines = get(a::SIZE).and_then(whole).filter(|n| *n > 0).unwrap_or(if many { 4 } else { 1 });
+            if many || lines > 1 {
+                put(Prop::Height, tokens(&format!("calc({} * (1.2em + 1px))", lines.min(1000))));
+            }
         }
         a::LEGEND => {
             if let Some(how) = get(a::ALIGN).map(str::to_ascii_lowercase).filter(|a| matches!(&**a, "left" | "center" | "right")) {

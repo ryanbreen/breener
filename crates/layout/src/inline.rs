@@ -1097,7 +1097,7 @@ impl Layout<'_> {
             let scrolls = style.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
             let up = match (f.last, scrolls, &self.tree[l.bit.id].kind) {
                 // What stands for a mark of a form stands on the line itself.
-                (_, _, Kind::Replaced(crate::tree::Replaced { what: crate::tree::What::Check { .. } | crate::tree::What::Bar(_), .. })) => whole - mb,
+                (_, _, Kind::Replaced(crate::tree::Replaced { what: crate::tree::What::Check { .. } | crate::tree::What::Bar(_) | crate::tree::What::Swatch(_), .. })) => whole - mb,
                 (_, _, Kind::Replaced(_)) => whole,
                 (last, false, _) if f.base.or(last).is_some() && matches!(style.display, Display::InlineTable | Display::InlineFlex | Display::InlineGrid) => mt + f.base.or(last).unwrap_or(0.0),
                 (Some(b), false, _) => mt + b,

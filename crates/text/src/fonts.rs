@@ -441,13 +441,14 @@ impl Fonts {
         self.metrics.borrow_mut().insert(key, m);
         m
     }
-    /// What `ex` and `ch` are, as parts of the font's size.
-    pub fn units(&self, s: &Style) -> (f32, f32) {
-        let Some(face) = self.first(&Spec::of(s)) else { return (0.5, 0.5) };
+    /// What `ex`, `ch`, and a `normal` line are, as parts of the font's size.
+    pub fn units(&self, s: &Style) -> (f32, f32, f32) {
+        let Some(face) = self.first(&Spec::of(s)) else { return (0.5, 0.5, 1.2) };
         let m = self.metrics(face, 100.0);
         // As wide as it will be in a line, or a box for eight letters has room for seven.
         let zero = self.width(face, s.font_size.max(1.0), "0") / s.font_size.max(1.0);
-        (m.x / 100.0, zero)
+        let own = self.metrics(face, s.font_size);
+        (m.x / 100.0, zero, (own.ascent + own.descent + own.gap) / s.font_size.max(0.01))
     }
 }
 

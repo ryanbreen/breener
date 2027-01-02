@@ -564,6 +564,7 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
             let last = *commas(t).last()?;
             s.cursor = Cursor::read(last).or_else(|| word(last).map(|_| Cursor::Default))?;
         }
+        P::Appearance => s.plain = w? == "none",
         P::PointerEvents => s.pointer_events = if w == Some("none") { PointerEvents::None } else { w.map(|_| PointerEvents::Auto)? },
         P::ListStyleType => s.list_style = list_style(t)?,
         P::ListStylePosition => s.list_position = read!(ListPosition),
@@ -1334,6 +1335,7 @@ pub fn modern(name: &str) -> &str {
         "overflow-inline" => "overflow-x",
         "overflow-block" => "overflow-y",
         "line-clamp" => "-webkit-line-clamp",
+        "-webkit-appearance" | "-moz-appearance" => "appearance",
         "-moz-tab-size" => "tab-size",
         "-moz-column-count" => "column-count",
         "-moz-column-width" => "column-width",

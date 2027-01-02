@@ -36,6 +36,8 @@ pub enum What {
     /// Something that this browser does not show yet, as an empty frame.
     Frame { keeps: bool },
     Check { round: bool, on: bool },
+    /// The color that is chosen.
+    Swatch(breener_css::Rgba),
     /// A bar and how much of it is full, from 0 to 1.
     Bar(f32),
     /// The sign beside the summary of details.
@@ -650,7 +652,23 @@ impl<'a> Builder<'a> {
             self.marker(&mut inside, n, c);
         }
         self.pseudo(&mut inside, n, c, Pseudo::Before);
-        if let Some(text) = self.control(n, e) {
+        if e.is(a::SELECT) && !is_list(e) {
+            self.choice(&mut inside, n, c);
+        } else if e.is(a::INPUT) && e.attr(a::TYPE).is_some_and(|t| t.eq_ignore_ascii_case("file")) {
+            let mut look = c.style.anonymous(Display::InlineBlock);
+            (look.border_width, look.border_style) = ([1.0; 4], [BorderStyle::Solid; 4]);
+            look.border_color = std::array::from_fn(|_| breener_css::Color::Is(breener_css::Rgba([118, 118, 118, 255])));
+            look.bg_color = breener_css::Color::Is(breener_css::Rgba([239, 239, 239, 255]));
+            look.radius = std::array::from_fn(|_| (breener_css::Len::Px(3.0), breener_css::Len::Px(3.0)));
+            look.padding = [2.0, 7.0, 2.0, 7.0].map(breener_css::Len::Px);
+            look.margin[1] = breener_css::Len::Px(4.0);
+            look.control = true;
+            let button = self.small(own, look, "Choose File");
+            inside.run.items.push(Item::Atom(button));
+            inside.run.text.push('\u{fffc}');
+            inside.blank = false;
+            self.text(&mut inside, "No file chosen", own);
+        } else if let Some(text) = self.control(n, e) {
             let style = match (text.1, c.pseudo(Pseudo::Placeholder)) {
                 (true, Some(s)) => s.clone(),
                 _ => c.style.clone(),
@@ -1029,6 +1047,40 @@ impl<'a> Builder<'a> {
         self.counters.leave(self.depth + 1);
     }
 
+    /// A box that nobody wrote, with a text in it.
+    fn small(&mut self, parent: BoxId, style: Style, text: &str) -> BoxId {
+        let own = self.add(None, Rc::new(style), Kind::Box, parent);
+        self.boxes[own as usize].made = true;
+        let mut f = Filling::new(own);
+        self.text(&mut f, text, own);
+        self.boxes[own as usize].children = self.finish(f);
+        own
+    }
+    /// What a list shows of which one line is seen: the line that is chosen, as wide as the widest of all.
+    fn choice(&mut self, f: &mut Filling, n: NodeId, c: &Computed) {
+        let doc = self.src.doc;
+        let options: Vec<NodeId> = doc.all(n).filter(|&o| doc.is(o, a::OPTION)).collect();
+        let text = |o: NodeId| {
+            let label = doc.el(o).and_then(|e| e.attr(Atom::new("label"))).filter(|l| !l.is_empty());
+            label.map_or_else(|| doc.text(o).split_whitespace().collect::<Vec<_>>().join(" "), str::to_owned)
+        };
+        let chosen = options.iter().rev().find(|&&o| doc.el(o).is_some_and(|e| e.attr(a::SELECTED).is_some())).or(options.first()).map(|&o| text(o)).unwrap_or_default();
+        let all: Vec<String> = options.iter().map(|&o| if doc.parent(o).is_some_and(|p| doc.is(p, a::OPTGROUP)) { "    ".to_owned() + &text(o) } else { text(o) }).collect();
+        let mut look = c.style.anonymous(Display::Block);
+        (look.line_height, look.wrap, look.collapse) = (LineHeight::Normal, Wrap::NoWrap, Collapse::Preserve);
+        if !c.style.plain {
+            look.padding = [1.0, 12.4, 1.0, 4.0].map(breener_css::Len::Px);
+        }
+        let mut hidden = look.clone();
+        (hidden.height, hidden.visibility) = (breener_css::Len::ZERO, Visibility::Hidden);
+        (hidden.padding[0], hidden.padding[2]) = (breener_css::Len::ZERO, breener_css::Len::ZERO);
+        let id = f.id;
+        for (look, text) in [(hidden, all.join("\n")), (look, if chosen.is_empty() { "\u{200b}".to_owned() } else { chosen })] {
+            let own = self.small(id, look, &text);
+            f.children.push(Child::Block(own));
+        }
+    }
+
     /// The text that a control shows, and whether it is only a hint of what belongs there.
     fn control(&self, n: NodeId, e: &Element) -> Option<(String, bool)> {
         if e.ns != Ns::Html {
@@ -1040,11 +1092,18 @@ impl<'a> Builder<'a> {
             a::INPUT => {
                 let kind = e.attr(a::TYPE).unwrap_or("text").to_ascii_lowercase();
                 let value = e.attr(a::VALUE).filter(|v| !v.is_empty());
+                if matches!(&*kind, "checkbox" | "radio" | "range") || matches!(&*kind, "submit" | "reset" | "button") && value.is_none() && (e.attr(a::VALUE).is_some() || kind == "button") {
+                    return Some((String::new(), false));
+                }
                 Some(match (&*kind, value) {
                     ("submit", None) => ("Submit".into(), false),
                     ("reset", None) => ("Reset".into(), false),
-                    ("file", _) => ("Choose File".into(), false),
                     ("password", Some(v)) => ("\u{2022}".repeat(v.chars().count()), false),
+                    ("date", v) => {
+                        let parts: Vec<&str> = v.unwrap_or("").split('-').collect();
+                        (if let [y, m, d] = parts[..] { format!("{m}/{d}/{y}") } else { "mm/dd/yyyy".into() }, false)
+                    }
+                    ("time", None) => ("--:-- --".into(), false),
                     (_, Some(v)) => (v.into(), false),
                     (_, None) => hint().unwrap_or(("\u{200b}".into(), false)),
                 })
@@ -1052,12 +1111,6 @@ impl<'a> Builder<'a> {
             a::TEXTAREA => {
                 let text = doc.text(n);
                 Some(if text.is_empty() { hint().unwrap_or((text, false)) } else { (text, false) })
-            }
-            a::SELECT => {
-                let options: Vec<NodeId> = doc.all(n).filter(|&o| doc.is(o, a::OPTION)).collect();
-                let chosen = options.iter().find(|&&o| doc.el(o).is_some_and(|e| e.attr(a::SELECTED).is_some())).or(options.first());
-                let text = chosen.map(|&o| doc.text(o).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
-                Some((text + " \u{25be}", false))
             }
             _ => None,
         }
@@ -1111,11 +1164,15 @@ impl<'a> Builder<'a> {
             }
             a::INPUT => match &*e.attr(a::TYPE).unwrap_or("").to_ascii_lowercase() {
                 "image" => image(e.attr(a::SRC).map(str::to_owned)),
-                kind @ ("checkbox" | "radio") => {
+                "color" => {
+                    let chosen = e.attr(a::VALUE).and_then(|v| u32::from_str_radix(v.strip_prefix('#')?, 16).ok()).unwrap_or(0).to_be_bytes();
+                    Some(Replaced { what: What::Swatch(breener_css::Rgba([chosen[1], chosen[2], chosen[3], 255])), natural: Natural::default() })
+                }
+                kind @ ("checkbox" | "radio") if !s.plain => {
                     let size = Natural { width: Some(13.0), height: Some(13.0), ratio: None };
                     Some(Replaced { what: What::Check { round: kind == "radio", on: e.attr(a::CHECKED).is_some() }, natural: size })
                 }
-                "range" => Some(Replaced { what: What::Bar(0.5), natural: Natural { width: Some(129.0), height: Some(16.0), ratio: None } }),
+                "range" if !s.plain => Some(Replaced { what: What::Bar(0.5), natural: Natural { width: Some(129.0), height: Some(16.0), ratio: None } }),
                 _ => None,
             },
             a::VIDEO => {
@@ -1140,6 +1197,11 @@ impl<'a> Builder<'a> {
             _ => None,
         }
     }
+}
+
+/// Whether a `select` shows several of its lines.
+pub fn is_list(e: &Element) -> bool {
+    e.attr(Atom::new("multiple")).is_some() || e.attr(a::SIZE).and_then(|s| s.trim().parse::<u32>().ok()).is_some_and(|n| n > 1)
 }
 
 /// Text of blanks alone, which is nothing between the parts of a table or of a flex box even where blanks count.

@@ -16,7 +16,7 @@ mod tree;
 pub use flow::Floats;
 pub use math::{LINE, ROOT};
 pub use images::{choose, svg_size, Natural};
-pub use tree::{build, BoxId, Child, Item, Kind, LBox, Marker, Replaced, Run, Source, Tree, What};
+pub use tree::{build, is_list, BoxId, Child, Item, Kind, LBox, Marker, Replaced, Run, Source, Tree, What};
 
 use breener_css::style::*;
 use breener_css::{Len, Style};
@@ -351,7 +351,7 @@ impl<'a> Layout<'a> {
         let ratio = match s.aspect_ratio {
             Some((own, true)) => n.ratio().or(Some(own)),
             Some((own, false)) => Some(own),
-            None => n.ratio().filter(|_| !matches!(r.what, What::Frame { keeps: false })),
+            None => n.ratio().filter(|_| !matches!(r.what, What::Frame { keeps: false } | What::Bar(_) | What::Check { .. })),
         };
         let inner = |len: Option<f32>, around: f32| len.map(|l| if s.box_sizing == BoxSizing::Border { (l - around).max(0.0) } else { l });
         let w = match space.fixed.0 {

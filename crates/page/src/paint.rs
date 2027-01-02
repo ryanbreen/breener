@@ -113,6 +113,9 @@ pub struct Painter<'a> {
     tint: Option<Rgba>,
 }
 
+/// What marks the chosen ones among the controls of a form.
+const ACCENT: Color = [51, 117, 245, 255];
+
 fn rgba(c: Rgba, fade: f32) -> Color {
     c.faded(fade).0
 }
@@ -749,6 +752,26 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// The line around a control that no page gave another one, which is thinner than the room that it has, and the arrow of
+    /// a list. Whether that is all of its border.
+    fn control(&mut self, f: &Frag, s: &Style, at: Rect, r: [f32; 4], fade: f32) -> bool {
+        let Some(e) = self.tree[f.id].node.and_then(|n| self.doc.el(n)) else { return false };
+        if s.plain {
+            return false;
+        }
+        if e.is(a::SELECT) && !breener_layout::is_list(e) {
+            let (x, y) = (at[0] + at[2] - s.border_width[1] - 9.0, at[1] + at[3] / 2.0);
+            let points = vec![(x, y - 2.5), (x + 1.0, y - 3.5), (x + 4.0, y - 0.5), (x + 7.0, y - 3.5), (x + 8.0, y - 2.5), (x + 4.0, y + 1.5)];
+            let points = points.into_iter().map(|(x, y)| (x - 1.0, y + 1.0)).collect();
+            self.items.push(Item::Shape { points, color: rgba(s.color, fade) });
+        }
+        let own = [breener_css::Color::Is(Rgba([118, 118, 118, 255])), breener_css::Color::Is(Rgba([118, 118, 118, 77]))];
+        let thin = f.border == [2.0; 4] && matches!(s.border_style, [BorderStyle::Inset | BorderStyle::Outset, ..]) && own.iter().any(|c| s.border_color.iter().all(|b| b == c));
+        if thin {
+            self.items.push(Item::Ring { at, radius: r, width: [1.0; 4], color: rgba(s.border_color[0].with(s.color), fade) });
+        }
+        thin
+    }
     /// The background, the shadow, and the border of a box.
     fn decorate(&mut self, f: &Frag, x: f32, y: f32, env: &Env) {
         let s = self.style(f.id);
@@ -847,7 +870,7 @@ impl<'a> Painter<'a> {
                         self.inside(&[Layer::Clip { at: part, radius: [0.0; 4] }], |p| p.border(s, at, f.border, r, env.fade));
                     }
                 }
-            } else if f.edges.is_none() {
+            } else if f.edges.is_none() && !(s.control && self.control(f, s, at, r, env.fade)) {
                 self.border(s, at, f.border, r, env.fade);
             }
             if s.outline_style != BorderStyle::None && s.outline_width > 0.0 {
@@ -1128,16 +1151,29 @@ impl<'a> Painter<'a> {
             What::Check { round, on } => {
                 let side = room[2].min(room[3]);
                 let radius = [if *round { side / 2.0 } else { side / 5.0 }; 4];
+                let off = tree[f.id].node.and_then(|n| self.doc.el(n)).is_some_and(|e| e.attr(a::DISABLED).is_some());
                 let at = [room[0], room[1], side, side];
                 if *on {
-                    self.items.push(Item::Round { at, radius, color: [0, 110, 230, 255] });
-                    let d = side * 0.3;
-                    self.items.push(Item::Round { at: [at[0] + d, at[1] + d, side - 2.0 * d, side - 2.0 * d], radius: radius.map(|r| r * 0.4), color: [255; 4] });
+                    let color = if off { [118, 118, 118, 120] } else { ACCENT };
+                    if *round {
+                        let d = side * 0.23;
+                        self.items.push(Item::Round { at, radius, color: [255; 4] });
+                        self.items.push(Item::Ring { at, radius, width: [1.0; 4], color });
+                        self.items.push(Item::Round { at: [at[0] + d, at[1] + d, side - 2.0 * d, side - 2.0 * d], radius: [side / 2.0 - d; 4], color });
+                    } else {
+                        self.items.push(Item::Round { at, radius, color });
+                        let p = |x: f32, y: f32| (at[0] + side * x, at[1] + side * y);
+                        self.items.push(Item::Shape { points: vec![p(0.18, 0.52), p(0.29, 0.41), p(0.42, 0.54), p(0.72, 0.22), p(0.83, 0.33), p(0.42, 0.76)], color: [255; 4] });
+                    }
                 } else {
                     self.items.push(Item::Round { at, radius, color: [255; 4] });
-                    self.items.push(Item::Ring { at, radius, width: [1.0; 4], color: [128, 128, 128, 255] });
+                    self.items.push(Item::Ring { at, radius, width: [1.0; 4], color: [118, 118, 118, if off { 120 } else { 255 }] });
                 }
                 return self.link(f.id, at);
+            }
+            What::Swatch(color) => {
+                self.rect(room, *color, env.fade);
+                return;
             }
             What::Turn { open } => {
                 let [x, y, w, h] = room;
@@ -1148,9 +1184,14 @@ impl<'a> Painter<'a> {
             What::Bar(part) => {
                 let high = room[3].min(8.0);
                 let at = [room[0], room[1] + (room[3] - high) / 2.0, room[2], high];
-                self.items.push(Item::Round { at, radius: [high / 2.0; 4], color: [128, 128, 128, 90] });
+                self.items.push(Item::Round { at, radius: [high / 2.0; 4], color: [239, 239, 239, 255] });
+                self.items.push(Item::Ring { at, radius: [high / 2.0; 4], width: [1.0; 4], color: [178, 178, 178, 255] });
                 if *part > 0.0 {
-                    self.items.push(Item::Round { at: [at[0], at[1], at[2] * part, high], radius: [high / 2.0; 4], color: [0, 110, 230, 255] });
+                    self.items.push(Item::Round { at: [at[0], at[1], at[2] * part, high], radius: [high / 2.0; 4], color: ACCENT });
+                }
+                if tree[f.id].node.is_some_and(|n| self.doc.is(n, a::INPUT)) {
+                    let d = room[3].min(16.0);
+                    self.items.push(Item::Round { at: [room[0] + (room[2] - d) * part, room[1] + (room[3] - d) / 2.0, d, d], radius: [d / 2.0; 4], color: ACCENT });
                 }
                 return;
             }

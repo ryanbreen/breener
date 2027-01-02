@@ -134,7 +134,7 @@ impl Styles {
 }
 
 /// How high an x is and how wide a zero, as parts of the font's size.
-pub type Measure<'a> = &'a dyn Fn(&Style) -> (f32, f32);
+pub type Measure<'a> = &'a dyn Fn(&Style) -> (f32, f32, f32);
 
 #[derive(Default)]
 struct Buckets {
@@ -550,7 +550,12 @@ impl Cascade {
             (true, false) => 16.0 / 13.0,
             _ => 1.0,
         };
-        let measure_unit = |s: &Style, c: &mut Context| (c.ex, c.ch) = measure(s);
+        let normal = std::cell::Cell::new(1.2);
+        let measure_unit = |s: &Style, c: &mut Context| {
+            let (ex, ch, line) = measure(s);
+            (c.ex, c.ch) = (ex, ch);
+            normal.set(line);
+        };
         measure_unit(&s, &mut c);
         match won[Prop::FontSize as usize] {
             Some(v) => {
@@ -576,7 +581,7 @@ impl Cascade {
         }
         measure_unit(&s, &mut c);
         let line = |s: &Style| match s.line_height {
-            LineHeight::Normal => s.font_size * 1.2,
+            LineHeight::Normal => s.font_size * normal.get(),
             LineHeight::Times(n) => n * s.font_size,
             LineHeight::Px(n) => n,
         };
@@ -823,7 +828,7 @@ mod tests {
         let text = doc.create(Kind::Text("t".into()));
         doc.append(at, text);
         let sheet = Rc::new(Tree::new(parse(css, &|u| u.into())));
-        let styles = Cascade::new(&[sheet], Env::default(), Quirks::No).styles(&doc, None, &|_| (0.5, 0.5), &|u| u.into());
+        let styles = Cascade::new(&[sheet], Env::default(), Quirks::No).styles(&doc, None, &|_| (0.5, 0.5, 1.2), &|u| u.into());
         (*styles.of(at).expect("a style").style).clone()
     }
     fn color(css: &str) -> [u8; 4] {
