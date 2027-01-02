@@ -163,6 +163,8 @@ pub struct Page {
     took: Duration,
     /// The `load` of the page happened.
     complete: bool,
+    /// Whether the window knows that all of it is there.
+    ended: bool,
     /// Whether the log says already what it waits for.
     explained: bool,
     hand: input::Hand,
@@ -221,6 +223,7 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>, options: Option
         framed: None,
         took: Duration::ZERO,
         complete: false,
+        ended: false,
         explained: false,
         hand: input::Hand::default(),
         told: None,
@@ -350,8 +353,7 @@ impl Page {
         if self.sight.is_stale() && self.shown.is_none() && self.blocked() {
             soon(PATIENCE.saturating_sub(first.elapsed()));
         } else if self.sight.is_stale() && !away {
-            // While more is on its way, most of the time goes to reading it.
-            let rest = if self.complete { self.took / 4 } else { (self.took * 2).min(Duration::from_secs(1)) };
+            let rest = self.rest();
             soon(self.shown.map_or(Duration::ZERO, |s| rest.saturating_sub(s.elapsed())).max(frame));
         }
         if self.engine.as_ref().is_some_and(|e| self.hand.scripts && (e.wants_frame() || e.has_before())) && self.shown.is_some() && !away {
@@ -361,6 +363,19 @@ impl Page {
             soon(Duration::ZERO);
         }
         out
+    }
+    /// How long the page is not laid out again. While more of it is on its way, most of the time goes to reading it,
+    /// and when the last of it is there nothing is left to wait for.
+    fn rest(&self) -> Duration {
+        if self.complete {
+            self.took / 4
+        } else if !self.is_done() {
+            (self.took * 2).min(Duration::from_secs(1))
+        } else if self.requests.values().all(|r| matches!(r.what, Want::Data)) {
+            Duration::ZERO
+        } else {
+            (self.took / 2).min(Duration::from_secs(1))
+        }
     }
     /// Whether the page is there and nobody sees it. Its time passes in steps then, and it is not drawn.
     fn is_away(&self) -> bool {
@@ -877,7 +892,7 @@ impl Page {
         if self.sight.is_stale() && !away {
             self.sight.scan();
             self.wanted();
-            let rest = if self.complete { self.took / 4 } else { (self.took * 2).min(Duration::from_secs(1)) };
+            let rest = self.rest();
             if !self.blocked() && self.shown.is_none_or(|s| s.elapsed() >= rest && s.elapsed() >= FRAME) {
                 let start = Instant::now();
                 self.line.borrow_mut().saying = Duration::ZERO;
@@ -907,7 +922,7 @@ impl Page {
                 e.complete();
                 e.go();
             }
-            self.repaint |= self.is_quiet();
+            self.repaint |= !self.ended && self.is_quiet();
         }
         if self.anchor.is_some() {
             self.go_to_anchor();
@@ -1041,6 +1056,7 @@ impl Page {
         }));
         made.into_iter().for_each(|m| self.say(m));
         let scene = Scene { w, h, canvas: look.easel.canvas, items: vec![], links: vec![], done: done && complete, boxes, nodes: doc.count() as u32, still };
+        self.ended = scene.done;
         // Only what changed goes over to the window.
         match self.sent.as_ref().and_then(|s| Some((scene::since(&look.easel.items, &look.easel.before)?, s.0 != look.easel.links))) {
             Some(((from, gone, come), links)) => {
