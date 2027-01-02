@@ -22,6 +22,8 @@ struct Row {
 }
 #[derive(Clone, Copy, Default)]
 struct Column {
+    /// What a width in percent is of the content alone, in a table whose first row decides.
+    more: f32,
     min: f32,
     max: f32,
     /// A part of the whole table, from 0 to 1.
@@ -232,6 +234,10 @@ impl Layout<'_> {
                         group.into_iter().for_each(|g| with(side(g, n, 3)));
                         other.into_iter().for_each(|g| with(side(g, opposite, 3)));
                     }
+                    // Columns end where the table does.
+                    if row.is_none() {
+                        t.cols.iter().filter(|k| k.1 <= c.col && c.col < k.1 + k.2).for_each(|k| with(side(k.0, n, 2)));
+                    }
                 } else {
                     let edge = if n == 3 { c.col } else { c.col + c.cols - 1 };
                     with(column(edge, n));
@@ -281,6 +287,8 @@ impl Layout<'_> {
                     c.min = if fixed { w } else { c.min };
                 }
                 c.part = if part > 0.0 { part } else { c.part };
+                let least = self.style(b).min_width.of(None).unwrap_or(0.0);
+                (c.min, c.max) = (c.min.max(least), c.max.max(least));
             }
         }
         let mut order: Vec<usize> = (0..t.cells.len()).filter(|n| !fixed || t.cells[*n].row == 0).collect();
@@ -314,6 +322,9 @@ impl Layout<'_> {
                 one.min = one.min.max(min);
                 one.max = one.max.max(one.min);
                 one.part = one.part.max(part);
+                if fixed && part > 0.0 && s.box_sizing == BoxSizing::Content {
+                    one.more = around;
+                }
                 continue;
             }
             let between = gap * (columns.len() - 1) as f32;
@@ -346,6 +357,11 @@ impl Layout<'_> {
         let gaps = if t.columns.is_empty() { 0.0 } else { t.gap.0 * (t.columns.len() + 1) as f32 };
         let min: f32 = t.columns.iter().map(|c| c.min).sum();
         let mut max: f32 = t.columns.iter().map(|c| c.max).sum();
+        // One with a fixed layout that is a part of its box takes all the room that it can get.
+        let s = self.style(id);
+        if s.table_layout == TableLayout::Fixed && s.width.has_part() {
+            max = 1e5;
+        }
         let (parts, rest) = t.columns.iter().fold((0.0, 0.0), |(p, r), c| if c.part > 0.0 { (p + c.part, r) } else { (p, r + c.max) });
         if parts > 0.0 {
             for c in t.columns.iter().filter(|c| c.part > 0.0) {
@@ -366,8 +382,8 @@ impl Layout<'_> {
         let s = self.style(id);
         let count = t.columns.len();
         let gaps = if count == 0 { 0.0 } else { t.gap.0 * (count + 1) as f32 };
-        let widths = if self.is_fixed(id) { share_fixed(&t.columns, w - gaps) } else { share(&t.columns, w - gaps) };
-        let whole = (widths.iter().sum::<f32>() + gaps).max(w);
+        let mut widths = if self.is_fixed(id) { share_fixed(&t.columns, w - gaps) } else { share(&t.columns, w - gaps) };
+        let mut whole = (widths.iter().sum::<f32>() + gaps).max(w);
         // The left edge of each column.
         let mut lefts = Vec::with_capacity(count);
         let mut x = t.gap.0;
@@ -431,6 +447,28 @@ impl Layout<'_> {
             open.into_iter().for_each(|r| heights[r] += add * if sum > 0.0 { heights[r] / sum } else { 1.0 / n });
         }
 
+        // A column that is folded away takes no room, and no gap. Its cells are not seen.
+        let mut folded = vec![false; count];
+        for c in t.cols.iter().filter(|c| self.style(c.0).visibility == Visibility::Collapse) {
+            folded[c.1..c.1 + c.2].fill(true);
+        }
+        let folds = folded.contains(&true);
+        if folds {
+            let mut x = t.gap.0;
+            for n in 0..count {
+                lefts[n] = x;
+                if folded[n] {
+                    whole -= widths[n] + t.gap.0;
+                    widths[n] = 0.0;
+                } else {
+                    x += widths[n] + t.gap.0;
+                }
+            }
+            for (c, f) in t.cells.iter().zip(&mut cells) {
+                let seen = (c.col..c.col + c.cols).filter(|n| !folded[*n]).count();
+                f.0.w = widths[c.col..c.col + c.cols].iter().sum::<f32>() + t.gap.0 * seen.saturating_sub(1) as f32;
+            }
+        }
         // A row that is folded away takes no room, and no gap.
         let gone = |r: &crate::table::Row| self.style(r.id).visibility == Visibility::Collapse;
         let mut tops = Vec::with_capacity(heights.len());
@@ -470,6 +508,9 @@ impl Layout<'_> {
             row.base = Some(bases[n]).filter(|b| *b > 0.0);
             for k in r.cells.clone() {
                 let c = &t.cells[k];
+                if folds && folded[c.col..c.col + c.cols].iter().all(|f| *f) {
+                    continue;
+                }
                 let (mut f, mut own) = std::mem::replace(&mut cells[k], (Frag::new(c.id, Piece::Line), Out::new()));
                 let high: f32 = heights[c.row..c.row + c.rows].iter().sum::<f32>() + t.gap.1 * (c.rows - 1) as f32;
                 let free = high - f.h;
@@ -504,7 +545,7 @@ impl Layout<'_> {
         out.extend(t.placed.iter().map(|b| Placed::new(*b, 0.0, 0.0, w)));
         inside.h = bottom;
         inside.last = inside.base;
-        inside.w = (whole > w + 0.01).then_some(whole);
+        inside.w = (whole > w + 0.01 || folds).then_some(whole);
         inside
     }
 }
@@ -568,7 +609,7 @@ fn share(columns: &[Column], w: f32) -> Vec<f32> {
 }
 /// The same for a table whose first row alone decides.
 fn share_fixed(columns: &[Column], w: f32) -> Vec<f32> {
-    let mut out: Vec<f32> = columns.iter().map(|c| if c.part > 0.0 { c.part * w } else if c.fixed || c.max > 0.0 { c.max } else { 0.0 }).collect();
+    let mut out: Vec<f32> = columns.iter().map(|c| if c.part > 0.0 { c.part * w + c.more } else if c.fixed || c.max > 0.0 { c.max } else { 0.0 }).collect();
     let free = w - out.iter().sum::<f32>();
     let open: Vec<usize> = (0..out.len()).filter(|n| out[*n] == 0.0).collect();
     if free > 0.0 && !out.is_empty() {

@@ -34,7 +34,7 @@ pub enum What {
     /// An `svg` element in the page itself.
     Svg(NodeId),
     /// Something that this browser does not show yet, as an empty frame.
-    Frame,
+    Frame { keeps: bool },
     Check { round: bool, on: bool },
     /// A bar and how much of it is full, from 0 to 1.
     Bar(f32),
@@ -224,7 +224,7 @@ impl<'a> Builder<'a> {
                 block => block,
             }).collect();
         }
-        if matches!(display, Display::Table | Display::InlineTable | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Row) {
+        if matches!(display, Display::Table | Display::InlineTable | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup | Display::Row | Display::ColumnGroup | Display::Column) {
             children = self.table_parts(id, display, children);
         } else if children.iter().any(|c| matches!(c, Child::Block(b) if self.style(*b).display.is_table_part())) {
             children = self.wrap(id, children, |d| d.is_table_part(), Display::Table);
@@ -716,13 +716,26 @@ impl<'a> Builder<'a> {
         self.text(f, rest, id);
     }
 
+    /// The language of the text in a box, in small letters and without its region.
+    fn language(&self, id: BoxId) -> String {
+        let (mut here, doc) = (Some(id), self.src.doc);
+        let node = std::iter::from_fn(|| { let b = here?; here = Some(self.boxes[b as usize].parent).filter(|p| *p != b); Some(b) }).take(600).find_map(|b| self.boxes[b as usize].node);
+        let lang = node.and_then(|n| std::iter::once(n).chain(doc.ancestors(n)).find_map(|n| doc.el(n)?.any_attr(a::LANG))).unwrap_or("");
+        lang.split('-').next().unwrap_or("").to_ascii_lowercase()
+    }
+
     fn text(&mut self, f: &mut Filling, text: &str, id: BoxId) {
         if self.letter.is_some() && text.contains(|c| !blank(c)) {
             if let Some(style) = self.letter.take() {
                 return self.first_letter(f, text, id, style);
             }
         }
-        let s = self.style(id).clone();
+        let mut s = self.style(id).clone();
+        let changed = if s.text_transform == TextTransform::None { None } else { crate::cases::change(text, s.text_transform, &self.language(id)) };
+        if changed.is_some() {
+            Rc::make_mut(&mut s).text_transform = TextTransform::None;
+        }
+        let text = changed.as_deref().unwrap_or(text);
         let start = f.run.text.len();
         let collapses = matches!(s.collapse, Collapse::Collapse | Collapse::PreserveBreaks);
         let breaks = s.collapse == Collapse::PreserveBreaks;
@@ -996,7 +1009,9 @@ impl<'a> Builder<'a> {
                 Replaced { natural: natural.unwrap_or_default(), what: What::Image(u.into()) }
             })
         };
-        let frame = |w: f32, h: f32| Some(Replaced { what: What::Frame, natural: Natural { width: Some(w), height: Some(h), ratio: None } });
+        // Only a canvas and a film keep the relation of their sides.
+        let keeps = matches!(e.name, a::CANVAS | a::VIDEO);
+        let frame = |w: f32, h: f32| Some(Replaced { what: What::Frame { keeps }, natural: Natural { width: Some(w), height: Some(h), ratio: None } });
         let attr = |name: &str| e.attr(Atom::new(name)).and_then(|v| v.trim().parse::<f32>().ok()).filter(|n| n.is_finite());
         match e.name {
             a::IMG => {

@@ -260,7 +260,7 @@ impl<'a> Painter<'a> {
     /// What cuts off the content of a box. None if nothing does.
     fn layer(&mut self, f: &Frag, x: f32, y: f32) -> Option<Layer> {
         let s = self.style(f.id);
-        if !matches!(f.piece, Piece::Box) || !s.clips() || matches!(s.display, Display::Inline) || matches!(self.tree[f.id].kind, Kind::Replaced(_)) {
+        if !matches!(f.piece, Piece::Box) || !s.clips() || matches!(s.display, Display::Inline | Display::Row | Display::RowGroup | Display::HeaderGroup | Display::FooterGroup) || matches!(self.tree[f.id].kind, Kind::Replaced(_)) {
             return None;
         }
         let at = self.snapped(x + f.border[3], y + f.border[0], f.w - f.border[1] - f.border[3], f.h - f.border[0] - f.border[2]);
@@ -1073,7 +1073,7 @@ impl<'a> Painter<'a> {
             What::Image(u) if u.is_empty() => return,
             What::Image(u) => Art::Url(u.clone()),
             What::Svg(n) => Art::Svg(*n, tree[f.id].style.clone()),
-            What::Frame => {
+            What::Frame { .. } => {
                 // One that would show something says that it does not.
                 let doc: &'a Document = self.doc;
                 let has = |n: &str| tree[f.id].node.and_then(|k| doc.el(k)).is_some_and(|e| e.attr(breener_dom::Atom::new(n)).is_some_and(|v| !v.is_empty()));

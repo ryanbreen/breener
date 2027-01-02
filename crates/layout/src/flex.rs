@@ -117,7 +117,7 @@ impl Layout<'_> {
     pub(crate) fn again(&self, id: BoxId, space: &Space) -> (Frag, Out) {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         let bits = |n: Option<f32>| n.map(f32::to_bits);
-        (space.w.to_bits(), bits(space.h), bits(space.fixed.0), bits(space.fixed.1), space.shrink, space.loose, space.vague).hash(&mut hash);
+        (space.w.to_bits(), bits(space.h), bits(space.fixed.0), bits(space.fixed.1), space.shrink, space.loose, space.vague, space.open).hash(&mut hash);
         let key = (id, hash.finish());
         if let Some(known) = self.known.borrow().get(&key) {
             return known.clone();
@@ -149,10 +149,9 @@ impl Layout<'_> {
         let all: Vec<(f32, f32)> = items.iter().map(|b| {
             let (min, max) = self.widths_with_margins(*b);
             let own = self.style(*b);
-            // One that may not shrink is never narrower than it likes to be.
             let basis = own.flex_basis.of(None).filter(|_| matches!(s.flex_direction, FlexDirection::Row | FlexDirection::RowReverse));
             let max = basis.map_or(max, |b| if own.flex_grow > 0.0 { max.max(b) } else { b.max(min) });
-            (if own.flex_shrink == 0.0 { max } else { min }, max)
+            (min, max)
         }).collect();
         let widest = all.iter().fold((0.0f32, 0.0f32), |m, w| (m.0.max(w.0), m.1.max(w.1)));
         if matches!(s.flex_direction, FlexDirection::Column | FlexDirection::ColumnReverse) {
@@ -183,7 +182,7 @@ impl Layout<'_> {
         let h = h.or_else(|| s.aspect_ratio.filter(|r| r.0 > 0.0 && outer.fixed.1.is_none()).map(|(r, auto)| if s.box_sizing == BoxSizing::Border && !auto { ((w + border[1] + border[3] + padding[1] + padding[3]) / r - around).max(0.0) } else { w / r }));
         // The least and the most that the height may be when nothing else gives it.
         let limit = |len: &Len| Self::outer(s, len.of(outer.h), around).map(|n| (n - around).max(0.0));
-        let (least, most) = (limit(&s.min_height).unwrap_or(0.0), limit(&s.max_height).unwrap_or(f32::INFINITY));
+        let (least, most) = if outer.open.1 { (0.0, f32::INFINITY) } else { (limit(&s.min_height).unwrap_or(0.0), limit(&s.max_height).unwrap_or(f32::INFINITY)) };
         let (gap_row, gap_column) = (s.row_gap.of(Some(h.unwrap_or(0.0))).unwrap_or(0.0), s.column_gap.of(Some(w)).unwrap_or(0.0));
         let (gap, line_gap) = if row { (gap_column, gap_row) } else { (gap_row, gap_column) };
         // What a part of the height is taken from.
@@ -211,7 +210,7 @@ impl Layout<'_> {
                 let tall = h.filter(|_| s.flex_wrap == FlexWrap::NoWrap && own.height.is_auto() && !auto[2] && !auto[3] && Self::place_of(own, s, true) == Place::Stretch)
                     .map(|h| self.clamp_height(id, h - margin[2] - margin[3], &space, ay));
                 let replaced = match &self.tree[id].kind {
-                    Kind::Replaced(r) => Some(self.replaced_size(id, r, &Space { fixed: (None, tall), loose: (true, false), ..space }).0 + ax),
+                    Kind::Replaced(r) => Some(self.replaced_size(id, r, &Space { fixed: (None, tall), loose: (true, false), open: (true, false), ..space }).0 + ax),
                     _ => None,
                 };
                 let own_width = self.width_of(id, &own.width, &space, ax, margins);
@@ -233,7 +232,7 @@ impl Layout<'_> {
                     None => {
                         // A picture that has a height is not narrower than what goes with that, nor than its own width.
                         let natural = match &self.tree[id].kind {
-                            Kind::Replaced(r) => self.replaced_size(id, r, &Space { loose: (true, true), ..space }).0 + ax,
+                            Kind::Replaced(r) => self.replaced_size(id, r, &Space { loose: (true, false), open: (true, false), ..space }).0 + ax,
                             _ => self.inner_widths(id).0 + ax,
                         };
                         let least = replaced.map_or(natural, |r| r.min(natural));
@@ -243,9 +242,11 @@ impl Layout<'_> {
             } else {
                 let ay = border[0] + border[2] + padding[0] + padding[2];
                 let inner = self.column_space(s, own, &item, w, known);
-                (item.frag, item.out) = self.again(id, &inner);
+                // What it may be at least and at most counts later.
+                let bare = Space { open: (false, own.min_height.of(known).is_some_and(|n| n > 0.0) || own.max_height.of(known).is_some()), ..inner };
+                (item.frag, item.out) = self.again(id, &bare);
                 let natural = item.frag.h;
-                let content = || if own.height.is_auto() { natural } else { self.again(id, &Space { loose: (false, true), ..inner }).0.h };
+                let content = || if own.height.is_auto() { natural } else { self.again(id, &Space { loose: (false, true), ..bare }).0.h };
                 let outer_h = |len: &Len| Self::outer(own, len.of(known), ay);
                 item.base = match &own.flex_basis {
                     Len::Auto => natural,
@@ -302,7 +303,8 @@ impl Layout<'_> {
                 } else {
                     // In a column without a height nobody can have a part of one, but in a box that always keeps its own.
                     let stiff = own.flex_grow == 0.0 && own.flex_shrink == 0.0 && own.flex_basis.of(None).is_some();
-                    let vague = known.is_none() && own.height.is_auto() && own.aspect_ratio.is_none() && !stiff;
+                    let by_height = matches!(own.flex_basis, Len::Auto) && !own.height.is_auto();
+                    let vague = known.is_none() && !by_height && own.aspect_ratio.is_none() && !stiff;
                     let inner = Space { vague, ..self.column_space(s, own, &items[n], w, known) };
                     let size = items[n].size;
                     let Item { frag, out, .. } = &mut items[n];
@@ -358,8 +360,15 @@ impl Layout<'_> {
                 let style = self.style(i.id);
                 let place = Self::place_of(style, s, true);
                 let room = high - i.margin[2] - i.margin[3];
-                let open = if row { style.height.is_auto() } else { false };
-                if place == Place::Stretch && open && !i.auto[2] && !i.auto[3] {
+                let open = place == Place::Stretch && !i.auto[2] && !i.auto[3];
+                if open && !row && !single && style.width.is_auto() {
+                    // As wide as its line, which is known only now.
+                    let (border, padding) = self.edges(i.id, w);
+                    let want = self.clamp_width(i.id, room, &space, border[1] + border[3] + padding[1] + padding[3]);
+                    if (want - i.frag.w).abs() > 0.01 {
+                        (i.frag, i.out) = self.again(i.id, &Space { fixed: (Some(want), Some(i.size)), ..space });
+                    }
+                } else if open && row && style.height.is_auto() {
                     let (border, padding) = self.edges(i.id, w);
                     let want = self.clamp_height(i.id, room, &space, border[0] + border[2] + padding[0] + padding[2]);
                     let inner = Space { fixed: (Some(i.size), None), ..space };
@@ -430,7 +439,7 @@ impl Layout<'_> {
     /// The room of a box in a column: as wide as the column, or as what is in it.
     fn column_space(&self, s: &Style, own: &Style, i: &Item, w: f32, h: Option<f32>) -> Space {
         let space = Space::shrink(w, h);
-        let fills = Self::place_of(own, s, true) == Place::Stretch && !i.auto[2] && !i.auto[3] && own.width.is_auto();
+        let fills = s.flex_wrap == FlexWrap::NoWrap && Self::place_of(own, s, true) == Place::Stretch && !i.auto[2] && !i.auto[3] && own.width.is_auto();
         if !fills {
             return space;
         }

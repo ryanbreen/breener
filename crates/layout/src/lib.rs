@@ -1,6 +1,7 @@
 //! Where each box of a page stands. The result is a tree of fragments: a box, or the part of one that is in one
 //! line, with its place inside the fragment around it. docs/design.md says how this fits with the rest.
 
+mod cases;
 mod counters;
 mod flex;
 mod flow;
@@ -154,10 +155,12 @@ struct Space {
     loose: (bool, bool),
     /// Whether the height that something else decided on is none that a part can be taken of.
     vague: bool,
+    /// Whether the least and the most that the width and the height may be are left aside.
+    open: (bool, bool),
 }
 impl Space {
     fn new(w: f32, h: Option<f32>) -> Self {
-        Self { w, h, fixed: (None, None), shrink: false, loose: (false, false), vague: false }
+        Self { w, h, fixed: (None, None), shrink: false, loose: (false, false), vague: false, open: (false, false) }
     }
     fn shrink(w: f32, h: Option<f32>) -> Self {
         Self { shrink: true, ..Self::new(w, h) }
@@ -290,6 +293,9 @@ impl<'a> Layout<'a> {
         w.min(most).max(least).max(around)
     }
     fn clamp_height(&self, id: BoxId, h: f32, space: &Space, around: f32) -> f32 {
+        if space.open.1 {
+            return h.max(around);
+        }
         let s = self.style(id);
         let most = Self::outer(s, s.max_height.of(space.h), around).unwrap_or(f32::INFINITY);
         let least = Self::outer(s, s.min_height.of(space.h), around).unwrap_or(0.0);
@@ -306,7 +312,7 @@ impl<'a> Layout<'a> {
         let ratio = match s.aspect_ratio {
             Some((own, true)) => n.ratio().or(Some(own)),
             Some((own, false)) => Some(own),
-            None => n.ratio(),
+            None => n.ratio().filter(|_| !matches!(r.what, What::Frame { keeps: false })),
         };
         let inner = |len: Option<f32>, around: f32| len.map(|l| if s.box_sizing == BoxSizing::Border { (l - around).max(0.0) } else { l });
         let w = match space.fixed.0 {
@@ -343,8 +349,9 @@ impl<'a> Layout<'a> {
         };
         let least = |l: &Len, whole: Option<f32>, a: f32| inner(l.of(whole), a).unwrap_or(0.0);
         let most = |l: &Len, whole: Option<f32>, a: f32| inner(l.of(whole), a).unwrap_or(f32::INFINITY);
-        let (lw, mw) = (least(&s.min_width, Some(space.w), ax), most(&s.max_width, Some(space.w), ax));
-        let (lh, mh) = (least(&s.min_height, space.h, ay), most(&s.max_height, space.h, ay));
+        let all = (0.0, f32::INFINITY);
+        let (lw, mw) = if space.open.0 { all } else { (least(&s.min_width, Some(space.w), ax), most(&s.max_width, Some(space.w), ax)) };
+        let (lh, mh) = if space.open.1 { all } else { (least(&s.min_height, space.h, ay), most(&s.max_height, space.h, ay)) };
         let fixed = (space.fixed.0.is_some(), space.fixed.1.is_some());
         if auto_w && auto_h && ratio.is_some() && rw > 0.0 && rh > 0.0 {
             // Both keep their relation when one of them has to give way.
@@ -488,7 +495,8 @@ impl<'a> Layout<'a> {
         let table = matches!(s.display, Display::Table | Display::InlineTable);
         let height = space.fixed.1.or_else(|| Self::outer(s, s.height.of(space.h).filter(|_| !space.loose.1), ay).map(|h| self.clamp_height(id, h, space, ay)));
         let w = match space.fixed.0 {
-            Some(w) => w.max(ax),
+            // A cell is as wide as its column, whatever it has inside.
+            Some(w) => if s.display == Display::Cell { w } else { w.max(ax) },
             None => {
                 let own = self.width_of(id, &s.width, space, ax, margins);
                 let by_ratio = || match (height, s.aspect_ratio, s.width.is_auto()) {

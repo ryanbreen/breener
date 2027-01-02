@@ -451,7 +451,7 @@ impl Layout<'_> {
                         continue;
                     }
                 }
-                What::Tab => blank += self.tab(b.id),
+                What::Tab => blank += self.tab(b.id, block),
                 What::Newline | What::Br => {
                     (min, max) = (min.max(word), max.max(line + stays));
                     (word, line, blank, stays) = (0.0, 0.0, 0.0, 0.0);
@@ -486,9 +486,10 @@ impl Layout<'_> {
         (min, max.max(line + indent).max(min) + if max.max(line) > 0.0 { 0.02 } else { 0.0 })
     }
 
-    fn tab(&self, id: BoxId) -> f32 {
-        let s = self.style(id);
-        let (n, pixels) = s.tab_size;
+    /// How far apart the stops are. They are the same for all the text in a BLOCK.
+    fn tab(&self, id: BoxId, block: BoxId) -> f32 {
+        let (n, pixels) = self.style(id).tab_size;
+        let s = self.style(block);
         if pixels {
             return n;
         }
@@ -579,7 +580,7 @@ impl Layout<'_> {
                             continue;
                         }
                         What::Tab => {
-                            let tab = self.tab(b.id);
+                            let tab = self.tab(b.id, block);
                             adds = if tab > 0.0 { ((x / tab + 0.001).floor() + 1.0) * tab - x } else { 0.0 };
                         }
                         What::Newline | What::Br => {
@@ -625,7 +626,10 @@ impl Layout<'_> {
                             continue;
                         }
                     }
-                    if counts && x + adds > room + 0.01 && adds > 0.0 {
+                    // What ends right behind it can take some of the room back.
+                    let back = |b: &Bit| if b.what == What::Close(true) { let (m, p) = self.side(b.id, false, w); Some(m + p) } else { None };
+                    let over = counts && adds > 0.0 && x + adds > room + 0.01;
+                    if over && x + adds + bits[k + 1..].iter().map_while(back).sum::<f32>().min(0.0) > room + 0.01 {
                         if let Some(at) = cut {
                             break (at, false);
                         }
@@ -838,7 +842,7 @@ impl Layout<'_> {
             x += l.lead;
             match l.bit.what {
                 What::Tab => {
-                    let tab = self.tab(l.bit.id);
+                    let tab = self.tab(l.bit.id, block);
                     l.w = if tab > 0.0 { ((x / tab + 0.001).floor() + 1.0) * tab - x } else { 0.0 };
                 }
                 What::Atom => {
@@ -878,6 +882,7 @@ impl Layout<'_> {
         let rtl = s.is_rtl();
         let align = match (last, s.text_align_last, s.text_align) {
             (true, TextAlignLast::Auto, TextAlign::Justify) => TextAlign::Start,
+            (_, TextAlignLast::Auto, TextAlign::JustifyAll) | (false, _, TextAlign::JustifyAll) => TextAlign::Justify,
             (true, TextAlignLast::Start, _) => TextAlign::Start,
             (true, TextAlignLast::End, _) => TextAlign::End,
             (true, TextAlignLast::Left, _) => TextAlign::Left,
@@ -902,7 +907,7 @@ impl Layout<'_> {
             TextAlign::Right | TextAlign::BlockRight => over,
             TextAlign::Center | TextAlign::BlockCenter => over / 2.0,
             TextAlign::End => if rtl { 0.0 } else { over },
-            TextAlign::Start | TextAlign::Justify => if rtl { free } else { 0.0 },
+            TextAlign::Start | TextAlign::Justify | TextAlign::JustifyAll => if rtl { free } else { 0.0 },
         };
         let order: Vec<usize> = if shaped.bidi { bidi::order(&leaves.iter().map(|l| l.bit.level).collect::<Vec<_>>()) } else { (0..leaves.len()).collect() };
         let mut x = start + if rtl { 0.0 } else { indent };

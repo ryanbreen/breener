@@ -463,10 +463,8 @@ impl Fonts {
     pub fn units(&self, s: &Style) -> (f32, f32) {
         let Some(face) = self.first(&Spec::of(s)) else { return (0.5, 0.5) };
         let m = self.metrics(face, 100.0);
-        let zero = self.font(face.number).map_or(0.5, |f| {
-            let g = f.glyph_for('0' as u32);
-            f32::from(f.advance_units(g)) / f32::from(f.units_per_em())
-        });
+        // As wide as it will be in a line, or a box for eight letters has room for seven.
+        let zero = self.width(face, s.font_size.max(1.0), "0") / s.font_size.max(1.0);
         (m.x / 100.0, zero)
     }
 }

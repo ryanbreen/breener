@@ -45,7 +45,7 @@ words! {
         Inset "inset" Outset "outset"
     }
     TextAlign {
-        Start "start" End "end" Left "left" Right "right" Center "center" Justify "justify" BlockLeft "-webkit-left" BlockRight "-webkit-right"
+        Start "start" End "end" Left "left" Right "right" Center "center" Justify "justify" JustifyAll "justify-all" BlockLeft "-webkit-left" BlockRight "-webkit-right"
         BlockCenter "-webkit-center"
     }
     TextAlignLast { Auto "auto" Start "start" End "end" Left "left" Right "right" Center "center" Justify "justify" }
