@@ -1,180 +1,234 @@
 //! From the list of a page to the screen. The window does this by itself for each frame, so that a page that works on
-//! something else scrolls all the same.
+//! something else scrolls all the same. What a page asks for is counted in steps, and when a frame has used up its own,
+//! it shows what it has: no list takes the window longer than that.
 
+use crate::account::{Account, Hold};
+use crate::px::{around, between, is_empty, Px};
+pub use crate::px::meet;
+use crate::shelf::{Shelf, Tile, Wake, SIDE};
 use breener_page::scene::{Color, Item, Layer, Rect, Scene, Text};
-use breener_picture::paint::{Canvas, Ink, Path, Rule};
-use breener_picture::Image;
-use libgfx::blit::{blit_over, blit_over_parts, Texture};
+use libgfx::blit::{blit_over, blit_over_parts, Source};
 use libgfx::surface::{Rect as Area, Surface};
 use libgfx::ttf_font::{draw_runs, CachedFont, Font, TextRun};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 type Ink4 = libgfx::color::Color;
 /// A font by its number, and whether it leans by hand.
 type Key = (u16, bool);
 
-fn font(bytes: &[u8]) -> Option<Font> {
-    // With the same kerning as the page measured with.
-    Font::parse(&breener_text::kerned(bytes)).ok()
+/// A font of a page. Its kerning was looked up where it came from, in the page's own process.
+pub fn read_font(bytes: &[u8]) -> Option<Font> {
+    Font::parse(bytes).ok()
 }
 /// The bytes of a font of the system.
 pub fn bytes(number: u16) -> Option<Vec<u8>> {
-    breener_page::font(number.into(), |path| std::fs::read(path).ok())
-}
-fn cached(font: &Font, slant: bool) -> CachedFont {
-    CachedFont::new(if slant { font.slanted() } else { font.clone() }, 8192)
+    breener_page::font(number.into(), |path| std::fs::metadata(path).ok().filter(|m| m.len() <= crate::browser::FONT as u64).and_then(|_| std::fs::read(path).ok()))
 }
 
-/// How many pictures and shapes of a page may be on the graphics device at once, and how many bytes of pictures. Breenix
-/// gives a program 256 things there and 192 MB, and letters need their part of it.
-const PICTURES: usize = 80;
-const SHAPES: usize = 80;
-const BYTES: usize = 80 << 20;
+/// How many steps a frame has. One is about what it takes to compare two places. The busiest of the pages that
+/// docs/tests.md names takes a tenth of them.
+pub const STEPS: u64 = 60_000_000;
+/// How long a frame waits for shapes that are being made, and how long it draws letters that it has not drawn before.
+/// What is late comes with the next frame.
+const SOON: Duration = Duration::from_millis(24);
+const LETTERS: Duration = Duration::from_millis(100);
 
-struct Picture {
-    w: u32,
-    h: u32,
-    pixels: Vec<u8>,
-    texture: Option<Texture>,
-    /// The device would not take it.
-    refused: bool,
-    /// When it was last drawn.
-    used: u64,
+/// What is left for a frame.
+pub struct Budget {
+    steps: u64,
+    /// Until when it waits for a shape, and until when it goes on with new letters.
+    shapes: Instant,
+    letters: Instant,
+    /// Whether it drew new letters already: each frame gets on.
+    any: bool,
+    /// Something was left for the next frame.
+    late: bool,
+    /// How many bytes of letters the device can still take.
+    glyphs: usize,
+}
+impl Budget {
+    fn new(patient: bool) -> Self {
+        let now = Instant::now();
+        let far = Duration::from_secs(120);
+        let (a, b) = if patient { (far, far) } else { (SOON, LETTERS) };
+        Self { steps: STEPS, shapes: now + a, letters: now + b, any: false, late: false, glyphs: ALL_GLYPHS }
+    }
+    /// Whether there are so many steps left, which are gone then. After the first thing that is too much, nothing more
+    /// is drawn, as it would cover what is missing.
+    fn spend(&mut self, steps: u64) -> bool {
+        let left = self.steps.checked_sub(steps);
+        self.steps = left.unwrap_or(0);
+        left.is_some()
+    }
+    fn upload(&mut self, bytes: usize) -> bool {
+        self.spend(bytes as u64 / 16)
+    }
+    pub fn used(&self) -> u64 {
+        STEPS - self.steps
+    }
+}
+
+/// A font as the graphics device has it, and which of its letters are there, by their sizes.
+struct Face {
+    font: CachedFont,
+    there: HashMap<i32, Box<[u64; 1024]>>,
+    /// Letters above the first 65,536, and letters that BreenGL refuses.
+    high: std::collections::HashSet<(i32, char)>,
+    bad: std::collections::HashSet<(i32, char)>,
+    /// A font that a page brought, whose letters can be as hard to draw as it likes.
+    strange: bool,
+}
+/// The letters of a font that the device has at once, in all their sizes, and their bytes.
+const GLYPHS: usize = 8192;
+const GLYPH_BYTES: usize = if cfg!(target_os = "breenix") { 32 << 20 } else { 160 << 20 };
+/// The bytes of the letters of all fonts.
+const ALL_GLYPHS: usize = 2 * GLYPH_BYTES;
+/// The bytes of the system's fonts that the window has open.
+const OPEN: usize = 256 << 20;
+impl Face {
+    fn new(font: &Font, slant: bool, strange: bool) -> Self {
+        let font = CachedFont::new(if slant { font.slanted() } else { font.clone() }, GLYPHS);
+        Self { font, there: HashMap::new(), high: Default::default(), bad: Default::default(), strange }
+    }
+    fn note(&mut self, size: i32, c: char) {
+        match c as usize {
+            n @ 0..=0xffff => self.there.entry(size).or_insert_with(|| Box::new([0; 1024]))[n / 64] |= 1 << (n % 64),
+            _ => drop(self.high.insert((size, c))),
+        }
+    }
+    /// Make room for other letters, if there are many.
+    fn clean(&mut self) {
+        let s = self.font.cache_stats();
+        if s.entries > GLYPHS * 3 / 4 || s.bytes > GLYPH_BYTES / 2 || self.there.len() > 1000 {
+            self.font.clear();
+            self.there.clear();
+            self.high.clear();
+            self.bad.clear();
+        }
+    }
+    /// Draw the letters of a text where the device keeps them, those that are not there yet. Whether all are.
+    fn prepare(&mut self, text: &str, size: f32, budget: &mut Budget) -> bool {
+        let Ok(size26) = Font::size26(size) else { return false };
+        if !self.bad.is_empty() && !text.chars().filter(|c| self.bad.contains(&(size26, *c))).all(|_| budget.spend(STEPS / 30)) {
+            return false;
+        }
+        let there = self.there.get(&size26);
+        let is_there = |c: &char| match *c as usize {
+            n @ 0..=0xffff => there.is_some_and(|t| t[n / 64] >> (n % 64) & 1 == 1),
+            _ => self.high.contains(&(size26, *c)),
+        };
+        let mut missing: Vec<char> = text.chars().filter(|c| !is_there(c)).collect();
+        if missing.is_empty() {
+            return true;
+        }
+        missing.sort_unstable();
+        missing.dedup();
+        for some in missing.chunks(if self.strange { 4 } else { 64 }) {
+            let before = self.font.cache_stats();
+            if before.entries + some.len() > GLYPHS || before.bytes > GLYPH_BYTES || budget.glyphs == 0 {
+                return false;
+            }
+            if budget.any && Instant::now() > budget.letters {
+                budget.late = true;
+                return false;
+            }
+            budget.any = true;
+            let part: String = some.iter().collect();
+            let _ = self.font.prepare(&[part.as_bytes()], size, false);
+            let after = self.font.cache_stats();
+            budget.glyphs = budget.glyphs.saturating_sub(after.bytes.saturating_sub(before.bytes));
+            if (after.misses - before.misses) as usize > after.entries.saturating_sub(before.entries) {
+                // BreenGL tries them again each time, which costs as much each time.
+                for c in some {
+                    let was = self.font.cache_stats().misses;
+                    let _ = self.font.prepare(&[c.encode_utf8(&mut [0; 4]).as_bytes()], size, false);
+                    if self.font.cache_stats().misses > was {
+                        self.bad.insert((size26, *c));
+                    }
+                }
+            }
+            some.iter().for_each(|c| self.note(size26, *c));
+        }
+        true
+    }
 }
 
 /// What one page brought with it.
 #[derive(Default)]
 pub struct Brush {
-    pictures: HashMap<u32, Picture>,
-    clock: u64,
-    fonts: HashMap<u16, Font>,
-    cached: HashMap<Key, CachedFont>,
+    shelf: Shelf,
+    fonts: HashMap<u16, (Font, Option<Hold>)>,
+    faces: HashMap<Key, Face>,
+    /// Where the last frame was: letters are thrown away only when another one comes.
+    last: Option<(usize, (f32, f32))>,
 }
 impl Brush {
+    /// A brush for a page whose things are counted in ACCOUNT, and what to do when something is ready that was late.
+    pub fn of(account: Account, wake: Wake) -> Self {
+        let mut new = Self::default();
+        (new.shelf.account, new.shelf.wake) = (Some(account), Some(wake));
+        new
+    }
     pub fn own_font(&mut self, number: u16, bytes: Vec<u8>) {
-        if let Some(f) = font(&bytes) {
-            self.cached.retain(|k, _| k.0 != number);
-            self.fonts.insert(number, f);
+        if let Some(f) = read_font(&bytes) {
+            self.put_font(number, f, None);
         }
+    }
+    pub fn put_font(&mut self, number: u16, font: Font, hold: Option<Hold>) {
+        self.faces.retain(|k, _| k.0 != number);
+        self.fonts.insert(number, (font, hold));
     }
     /// Keep a picture, and give it to the graphics device at once if the page is SHOWN and there is room.
     pub fn picture(&mut self, id: u32, w: u32, h: u32, pixels: Vec<u8>, shown: bool) {
-        if u64::from(w) * u64::from(h) * 4 != pixels.len() as u64 {
-            return;
+        if let Some(image) = crate::shelf::pack(w, h, pixels) {
+            self.put_picture(id, image, None, shown);
         }
-        self.pictures.insert(id, Picture { w, h, pixels, texture: None, refused: false, used: 0 });
-        let (count, bytes) = self.held();
-        if shown && count <= PICTURES / 2 && bytes <= BYTES / 2 {
-            self.ready(id);
-        }
+    }
+    pub fn put_picture(&mut self, id: u32, image: libimg::Decoded<'static>, hold: Option<Hold>, shown: bool) {
+        self.shelf.put(id, image, hold, shown);
     }
     pub fn has(&self, id: u32) -> bool {
-        self.pictures.contains_key(&id)
-    }
-    /// How many pictures are on the device, and their bytes.
-    fn held(&self) -> (usize, usize) {
-        self.pictures.values().filter(|p| p.texture.is_some()).fold((0, 0), |a, p| (a.0 + 1, a.1 + p.pixels.len()))
-    }
-    /// A picture on the device. Those that were not drawn for the longest time go when there is no room for it.
-    fn ready(&mut self, id: u32) -> Option<(&Texture, (i32, i32))> {
-        self.clock += 1;
-        let p = self.pictures.get_mut(&id)?;
-        p.used = self.clock;
-        if p.texture.is_none() && !p.refused {
-            let more = p.pixels.len();
-            let (mut count, mut bytes) = self.held();
-            while count >= PICTURES || count > 0 && bytes + more > BYTES {
-                let Some(old) = self.pictures.values_mut().filter(|p| p.texture.is_some()).min_by_key(|p| p.used) else { break };
-                old.texture = None;
-                (count, bytes) = (count - 1, bytes - old.pixels.len());
-            }
-            let p = self.pictures.get_mut(&id)?;
-            p.texture = texture(p.w, p.h, &p.pixels);
-            p.refused = p.texture.is_none();
-        }
-        let p = self.pictures.get(&id)?;
-        p.texture.as_ref().map(|t| (t, (p.w as i32, p.h as i32)))
+        self.shelf.has(id)
     }
     pub fn forget(&mut self, id: u32) {
-        self.pictures.remove(&id);
+        self.shelf.forget(id);
     }
     pub fn clear(&mut self) {
         *self = Self::default();
     }
     /// Leave the graphics device, or start anew after it was lost: nothing of this page is there until it is drawn again.
     pub fn rest(&mut self) {
-        for p in self.pictures.values_mut() {
-            p.texture = None;
-            p.refused = false;
-        }
-        self.cached.clear();
+        self.shelf.rest();
+        self.faces.clear();
     }
 }
 
-/// Pixels as a picture of the graphics device. It takes pictures only as files, so this is one that nothing is
-/// pressed together in.
-fn texture(w: u32, h: u32, pixels: &[u8]) -> Option<Texture> {
-    if w == 0 || h == 0 {
-        return None;
-    }
-    let row = w as usize * 4;
-    let mut raw = Vec::with_capacity(pixels.len() + h as usize);
-    for line in pixels.chunks_exact(row) {
-        raw.push(0);
-        raw.extend_from_slice(line);
-    }
-    let mut data = vec![0x78, 1];
-    let mut parts = raw.chunks(65535).peekable();
-    while let Some(p) = parts.next() {
-        data.push(u8::from(parts.peek().is_none()));
-        data.extend_from_slice(&(p.len() as u16).to_le_bytes());
-        data.extend_from_slice(&(!(p.len() as u16)).to_le_bytes());
-        data.extend_from_slice(p);
-    }
-    let (mut a, mut b) = (1u32, 0u32);
-    for part in raw.chunks(5552) {
-        for v in part {
-            a += u32::from(*v);
-            b += a;
-        }
-        (a, b) = (a % 65521, b % 65521);
-    }
-    data.extend_from_slice(&(b << 16 | a).to_be_bytes());
-    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut chunk = |name: &[u8; 4], body: &[u8]| {
-        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-        out.extend_from_slice(name);
-        out.extend_from_slice(body);
-        out.extend_from_slice(&libimg::crc::crc32_parts(name, body).to_be_bytes());
-    };
-    let mut head = Vec::new();
-    head.extend_from_slice(&w.to_be_bytes());
-    head.extend_from_slice(&h.to_be_bytes());
-    head.extend_from_slice(&[8, 6, 0, 0, 0]);
-    chunk(b"IHDR", &head);
-    chunk(b"IDAT", &data);
-    chunk(b"IEND", &[]);
-    libimg::Decoded::png(&out).ok().and_then(|d| Texture::from_decoded(d).ok())
-}
-
-#[derive(PartialEq, Eq, Hash, Clone)]
-enum Tile {
-    Flat(Color),
-    /// A shape with round corners: its size if it is small, its corners, its line if it has one, and how soft it is.
-    Round { size: Option<(i32, i32)>, radius: [i32; 4], width: Option<[i32; 4]>, blur: i32, color: Color },
-    Shape(Vec<(i32, i32)>, Color),
-}
-/// What all pages share: the fonts of the system, and shapes that were drawn before.
-#[derive(Default)]
+/// What all pages share: the fonts of the system, and shapes of the window's own.
 pub struct Tools {
     fonts: HashMap<u16, Option<Font>>,
-    cached: HashMap<Key, CachedFont>,
-    /// The shapes, and in which frame each was last drawn.
-    tiles: HashMap<Tile, (Option<Texture>, u64)>,
-    frame: u64,
+    /// How many bytes the files of these have.
+    open: usize,
+    faces: HashMap<Key, Face>,
+    shelf: Shelf,
     losses: u64,
+    /// Whether a frame waits for all that it needs, as a picture in a file has to. A window does not.
+    pub patient: bool,
+    /// The steps of the last frame.
+    pub steps: u64,
+}
+impl Default for Tools {
+    fn default() -> Self {
+        let mut shelf = Shelf::default();
+        shelf.at_once = true;
+        Self { fonts: HashMap::new(), open: 0, faces: HashMap::new(), shelf, losses: 0, patient: true, steps: 0 }
+    }
 }
 impl Tools {
+    /// For a window, whose frames show what they have.
+    pub fn in_haste() -> Self {
+        Self { patient: false, ..Self::default() }
+    }
     /// Start anew after the graphics device was lost. Whether it was.
     pub fn check(&mut self) -> bool {
         let losses = libgfx::surface::losses();
@@ -182,26 +236,30 @@ impl Tools {
             return false;
         }
         self.losses = losses;
-        self.tiles.clear();
-        self.cached.clear();
+        self.shelf.rest();
+        self.faces.clear();
         true
     }
-    fn face<'a>(&'a mut self, brush: &'a mut Brush, key: Key) -> Option<&'a mut CachedFont> {
-        if let Some(f) = brush.fonts.get(&key.0) {
-            return Some(brush.cached.entry(key).or_insert_with(|| cached(f, key.1)));
+    fn face<'a>(&'a mut self, brush: &'a mut Brush, key: Key) -> Option<&'a mut Face> {
+        if let Some((f, _)) = brush.fonts.get(&key.0) {
+            return Some(brush.faces.entry(key).or_insert_with(|| Face::new(f, key.1, true)));
         }
         let f = self.fonts.entry(key.0).or_insert_with(|| {
-            bytes(key.0).and_then(|b| font(&b))
+            bytes(key.0).and_then(|b| {
+                self.open += b.len();
+                // With the same kerning as the page measured with.
+                Font::parse(&breener_text::kerned(&b)).ok()
+            })
         });
         let f = f.as_ref()?;
-        Some(self.cached.entry(key).or_insert_with(|| cached(f, key.1)))
+        Some(self.faces.entry(key).or_insert_with(|| Face::new(f, key.1, false)))
     }
 
     /// Where each character of a text begins, and where the last one ends, in pixels of the screen from its start.
     pub fn edges(&mut self, brush: &mut Brush, t: &Text, scale: f32) -> Vec<f32> {
         let mut out = vec![0.0];
         let Ok(size) = Font::size26(t.size * scale) else { return out };
-        let Some(f) = self.face(brush, (t.font, t.slant)) else {
+        let Some(Face { font: f, .. }) = self.face(brush, (t.font, t.slant)) else {
             // Pictures in the place of letters, which are all of one width.
             let count = t.shown.chars().count().max(1);
             out.extend((1..=count).map(|n| t.w * scale * n as f32 / count as f32));
@@ -228,18 +286,6 @@ impl Tools {
         }
         out
     }
-    fn tile(&mut self, key: Tile, make: impl FnOnce() -> Option<Image>) -> Option<&Texture> {
-        if self.tiles.len() >= SHAPES && !self.tiles.contains_key(&key) {
-            let now = self.frame;
-            self.tiles.retain(|_, t| t.1 == now);
-            if self.tiles.len() >= SHAPES {
-                self.tiles.clear();
-            }
-        }
-        let tile = self.tiles.entry(key).or_insert_with(|| (make().and_then(|i| texture(i.w, i.h, i.pixels.as_flattened())), 0));
-        tile.1 = self.frame;
-        tile.0.as_ref()
-    }
 }
 
 /// Where the content of a layer lies on the screen.
@@ -247,37 +293,35 @@ impl Tools {
 pub struct Place {
     pub scale: f32,
     /// What is added to a place on the page, in pixels of the screen.
-    pub off: (i32, i32),
+    off: (Px, Px),
     /// The part that can be seen.
     pub clip: Area,
     /// The part that scrolls by itself around this.
     view: Area,
 }
 impl Place {
+    fn px(&self, v: f32) -> Px {
+        Px::of(v * self.scale)
+    }
     pub fn x(&self, v: f32) -> i32 {
-        whole(v * self.scale).saturating_add(self.off.0)
+        (self.px(v) + self.off.0).get()
     }
     pub fn y(&self, v: f32) -> i32 {
-        whole(v * self.scale).saturating_add(self.off.1)
+        (self.px(v) + self.off.1).get()
     }
     pub fn area(&self, r: &Rect) -> Area {
-        let (x, y) = (self.x(r[0]), self.y(r[1]));
-        Area::new(x, y, self.x(r[0] + r[2]) - x, self.y(r[1] + r[3]) - y)
+        between(self.x(r[0]).into(), self.y(r[1]).into(), self.x(r[0] + r[2]).into(), self.y(r[1] + r[3]).into())
     }
 }
-/// A whole number that later sums cannot break.
 fn whole(v: f32) -> i32 {
-    v.round().clamp(-5e8, 5e8) as i32
-}
-pub fn meet(a: Area, b: Area) -> Area {
-    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
-    Area::new(x, y, ((a.x + a.w).min(b.x + b.w) - x).max(0), ((a.y + a.h).min(b.y + b.h) - y).max(0))
+    Px::of(v).get()
 }
 
 /// Go through a list with the place of each thing in it. PORT is where the page is on the screen, and SCROLL how far
 /// it is scrolled.
 pub fn walk<'s>(scene: &'s Scene, port: Area, scale: f32, scroll: (f32, f32), scrollers: &HashMap<u32, (f32, f32)>, mut each: impl FnMut(usize, &'s Item, &Place)) {
-    let first = Place { scale, off: (port.x - whole(scroll.0 * scale), port.y - whole(scroll.1 * scale)), clip: port, view: port };
+    let (left, top) = (Px::from(port.x), Px::from(port.y));
+    let first = Place { scale, off: (left - Px::of(scroll.0 * scale), top - Px::of(scroll.1 * scale)), clip: port, view: port };
     let mut now = first;
     let mut stack = Vec::new();
     for (n, item) in scene.items.iter().enumerate() {
@@ -292,23 +336,22 @@ pub fn walk<'s>(scene: &'s Scene, port: Area, scale: f32, scroll: (f32, f32), sc
                         let (x, y) = (x.min(size.0 - at[2]).max(0.0), y.min(size.1 - at[3]).max(0.0));
                         now.clip = meet(now.clip, room);
                         now.view = room;
-                        now.off = (now.off.0 - whole(x * scale), now.off.1 - whole(y * scale));
+                        now.off = (now.off.0 - now.px(x), now.off.1 - now.px(y));
                     }
-                    Layer::Fixed => (now.off, now.clip, now.view) = ((port.x, port.y), port, port),
+                    Layer::Fixed => (now.off, now.clip, now.view) = ((left, top), port, port),
                     Layer::Sticky { at, top, bottom, limit } => {
-                        let own = now.area(at);
-                        let limit = now.area(limit);
-                        let mut by = 0;
+                        let (own, limit, zero) = (now.area(at), now.area(limit), Px::default());
+                        let (y, h) = (Px::from(own.y), Px::from(own.h));
+                        let (view, end) = (Px::from(now.view.y), Px::from(now.view.y) + now.view.h.into());
+                        let mut by = zero;
                         if let Some(b) = bottom {
-                            let most = now.view.y + now.view.h - whole(b * scale) - own.h;
-                            by = (most - own.y).min(0).max((limit.y - own.y).min(0));
+                            by = (end - now.px(*b) - h - y).min(zero).max((Px::from(limit.y) - y).min(zero));
                         }
                         if let Some(t) = top {
-                            let least = now.view.y + whole(t * scale);
-                            let down = (least - own.y).max(0).min((limit.y + limit.h - own.y - own.h).max(0));
+                            let down = (view + now.px(*t) - y).max(zero).min((Px::from(limit.y) + limit.h.into() - y - h).max(zero));
                             by = by.max(down);
                         }
-                        now.off.1 += by;
+                        now.off.1 = now.off.1 + by;
                     }
                 }
             }
@@ -330,40 +373,107 @@ pub struct Mark {
     pub color: Color,
 }
 
-struct Waiting<'s> {
-    key: Key,
-    run: TextRun<'s>,
-    room: Area,
+/// Text waits until something would be drawn over it, as all text of one font goes in one go. Where it waits is known
+/// by fields of the screen, so that what comes looks only at what is near to it.
+struct Texts<'s> {
+    runs: Vec<(Key, TextRun<'s>)>,
+    /// A place for each text of the list that waits, and its color.
+    rooms: Vec<(Area, Ink4)>,
+    colors: Vec<Ink4>,
+    port: Area,
+    wide: i32,
+    fields: Vec<Vec<u32>>,
+    touched: Vec<usize>,
+    /// A field has all that it may have.
+    full: bool,
 }
-/// Text waits until something would be drawn over it, as all text of one font goes in one go.
-#[derive(Default)]
-struct Texts<'s>(Vec<Waiting<'s>>);
+const FIELD: i32 = 64;
+const IN_FIELD: usize = 96;
+const RUNS: usize = 8192;
+const COLORS: usize = 64;
 impl<'s> Texts<'s> {
-    fn flush(&mut self, fb: &mut Surface, tools: &mut Tools, brush: &mut Brush) {
-        let mut all = std::mem::take(&mut self.0);
-        all.sort_by_key(|w| w.key);
-        while let Some(key) = all.last().map(|w| w.key) {
-            let at = all.partition_point(|w| w.key < key);
-            let mut runs: Vec<TextRun<'s>> = all.drain(at..).map(|w| w.run).collect();
-            if let Some(f) = tools.face(brush, key) {
-                // The pen is at the top of the line for the one who draws, and a list has the base.
-                runs.iter_mut().for_each(|r| r.y -= (f.metrics(r.size).ascender + 0.5) as i32);
-                draw_runs(fb, f, &runs);
-            }
+    fn new(port: Area) -> Self {
+        let many = |size: i32| (size.max(0) / FIELD + 1) as usize;
+        let fields = vec![Vec::new(); many(port.w) * many(port.h)];
+        Self { runs: Vec::new(), rooms: Vec::new(), colors: Vec::new(), port, wide: many(port.w) as i32, fields, touched: Vec::new(), full: false }
+    }
+    fn of(&self, a: Area) -> impl Iterator<Item = usize> + use<> {
+        let m = meet(a, self.port);
+        let part = |at: i32, from: i32| (at - from) / FIELD;
+        let (x0, x1) = (part(m.x, self.port.x), part(m.x + m.w - 1, self.port.x));
+        let (y0, y1) = (part(m.y, self.port.y), part(m.y + m.h - 1, self.port.y));
+        let (wide, empty) = (self.wide, is_empty(m));
+        (y0..=y1).filter(move |_| !empty).flat_map(move |y| (x0..=x1).map(move |x| (y * wide + x) as usize))
+    }
+    fn room(&mut self, a: Area, fg: Ink4) {
+        let n = self.rooms.len() as u32;
+        self.rooms.push((a, fg));
+        if !self.colors.contains(&fg) {
+            self.colors.push(fg);
         }
+        for f in self.of(a) {
+            if self.fields[f].is_empty() {
+                self.touched.push(f);
+            }
+            self.fields[f].push(n);
+            self.full |= self.fields[f].len() >= IN_FIELD;
+        }
+        self.full |= self.colors.len() >= COLORS;
+    }
+    /// Whether something that waits where this is, is such a one.
+    fn any(&self, a: Area, budget: &mut Budget, is: impl Fn(Area, Ink4) -> bool) -> bool {
+        let test = |n: &u32| self.rooms.get(*n as usize).is_some_and(|r| is(meet(r.0, a), r.1));
+        let many = (i64::from(meet(a, self.port).w / FIELD + 2) * i64::from(meet(a, self.port).h / FIELD + 2)) as usize;
+        if self.rooms.len() <= many {
+            budget.spend(self.rooms.len() as u64);
+            return (0..self.rooms.len() as u32).any(|n| test(&n));
+        }
+        budget.spend(many as u64);
+        self.of(a).any(|f| {
+            budget.spend(self.fields[f].len() as u64);
+            self.fields[f].iter().any(test)
+        })
     }
     /// Whether text of another color waits where this goes. What is drawn at once keeps no order between colors.
-    fn meets(&self, a: Area, fg: Ink4, size: f32) -> bool {
-        self.0.iter().any(|w| w.run.fg != fg && {
-            let m = meet(w.room, a);
-            m.w > 2 && m.h as f32 > size * 0.4
-        })
+    fn meets(&self, a: Area, fg: Ink4, size: f32, budget: &mut Budget) -> bool {
+        self.any(a, budget, |m, own| own != fg && m.w > 2 && m.h as f32 > size * 0.4)
     }
-    fn is_under(&self, a: Area) -> bool {
-        self.0.iter().any(|w| {
-            let m = meet(w.room, a);
-            m.w > 0 && m.h > 0
-        })
+    fn is_under(&self, a: Area, budget: &mut Budget) -> bool {
+        self.any(a, budget, |m, _| !is_empty(m))
+    }
+
+    fn flush(&mut self, fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, budget: &mut Budget) {
+        let mut all = std::mem::take(&mut self.runs);
+        for f in self.touched.drain(..) {
+            self.fields[f].clear();
+        }
+        self.rooms.clear();
+        let colors = self.colors.len() as u64;
+        self.colors.clear();
+        self.full = false;
+        all.sort_by_key(|w| w.0);
+        while let Some(key) = all.last().map(|w| w.0) {
+            let at = all.partition_point(|w| w.0 < key);
+            let mut runs: Vec<TextRun<'s>> = all.drain(at..).map(|w| w.1).collect();
+            // To open one of the system's fonts takes as long as many letters.
+            if !tools.fonts.contains_key(&key.0) && !brush.fonts.contains_key(&key.0) {
+                if budget.any && Instant::now() > budget.letters {
+                    budget.late = true;
+                    continue;
+                }
+                budget.any = true;
+            }
+            let Some(f) = tools.face(brush, key) else { continue };
+            let known = f.font.cache_stats().entries as u64;
+            runs.retain_mut(|r| {
+                // The pen is at the top of the line for the one who draws, and a list has the base.
+                r.y = (Px::from(r.y) - Px::from((f.font.metrics(r.size).ascender + 0.5) as i32)).get();
+                let n = r.bytes.len() as u64;
+                // Each letter is looked for among all, and may meet each other one of its text.
+                budget.spend(n * (16 + known / 4 + colors) + n * n / 4) && std::str::from_utf8(r.bytes).is_ok_and(|t| f.prepare(t, r.size, budget))
+            });
+            draw_runs(fb, &mut f.font, &runs);
+        }
     }
 }
 
@@ -373,38 +483,55 @@ fn ink(c: Color) -> Ink4 {
 
 /// Draw a page into its place on the screen.
 pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scene, port: Area, scale: f32, scroll: (f32, f32), scrollers: &HashMap<u32, (f32, f32)>, marks: &[Mark]) {
-    tools.frame += 1;
+    let mut budget = Budget::new(tools.patient);
+    brush.shelf.begin();
+    let now = (scene.items.as_ptr() as usize, scroll);
+    if brush.last.replace(now) != Some(now) {
+        brush.faces.values_mut().chain(tools.faces.values_mut()).for_each(Face::clean);
+        if tools.open > OPEN {
+            tools.fonts.clear();
+            tools.faces.clear();
+            tools.open = 0;
+        }
+        if letters(brush, tools) > ALL_GLYPHS / 4 * 3 {
+            brush.faces.clear();
+            tools.faces.clear();
+        }
+    }
+    budget.glyphs = ALL_GLYPHS.saturating_sub(letters(brush, tools));
     fb.push_clip(port);
     fb.clear(ink(scene.canvas));
-    let mut texts = Texts::default();
+    let mut texts = Texts::new(port);
     walk(scene, port, scale, scroll, scrollers, |n, item, place| {
         let clip = place.clip;
-        if clip.w <= 0 || clip.h <= 0 {
+        if is_empty(clip) || budget.steps == 0 {
             return;
         }
-        let seen = |a: Area| {
-            let m = meet(a, clip);
-            m.w > 0 && m.h > 0
-        };
+        let seen = |a: Area| !is_empty(meet(a, clip));
         // Everything but text: its place first, as most of a long page is not seen.
         let room = match item {
             Item::Text { text } => {
                 let (x, y) = (place.x(text.x), place.y(text.y));
                 let size = text.size * scale;
                 let (up, down) = (whole(size * 0.95), whole(size * 0.3));
-                let room = Area::new(x, y - up, place.x(text.x + text.w) - x, up + down);
-                let wide = Area::new(room.x - up, room.y - up / 2, room.w + 2 * up, room.h + up);
-                if !seen(wide) || text.color[3] == 0 {
+                let at = |v: i32| Px::from(v);
+                let room = between(at(x), at(y) - at(up), at(place.x(text.x + text.w)), at(y) + at(down));
+                let wide = between(at(room.x) - at(up), at(room.y) - at(up / 2), at(room.x) + at(room.w) + at(up), at(room.y) + at(room.h) + at(up / 2));
+                // The sizes that BreenGL draws. Nothing is seen of a smaller one.
+                if !seen(wide) || text.color[3] == 0 || !(1.0..=1024.0).contains(&size) {
                     return;
                 }
                 let chosen = &marks[marks.partition_point(|m| m.item < n)..];
                 for m in chosen.iter().take_while(|m| m.item == n) {
+                    if !budget.spend(64 * text.shown.len() as u64) {
+                        return;
+                    }
                     let edges = tools.edges(brush, text, scale);
-                    let edge = |i: usize| x + whole(edges.get(i).or(edges.last()).copied().unwrap_or(0.0));
-                    let from = edge(m.from);
-                    let band = Area::new(from, y - whole(size * 0.95), edge(m.to) - from, whole(size * 1.25));
-                    if texts.is_under(band) {
-                        texts.flush(fb, tools, brush);
+                    let edge = |i: usize| at(x) + Px::of(edges.get(i).or(edges.last()).copied().unwrap_or(0.0));
+                    let top = at(y) - Px::of(size * 0.95);
+                    let band = between(edge(m.from), top, edge(m.to), top + Px::of(size * 1.25));
+                    if texts.is_under(band, &mut budget) {
+                        texts.flush(fb, tools, brush, &mut budget);
                     }
                     fb.push_clip(clip);
                     libgfx::shapes::fill_rect(fb, band.x, band.y, band.w, band.h, ink(m.color));
@@ -412,39 +539,46 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
                 }
                 let key = (text.font, text.slant);
                 let fg = ink(text.color);
-                if texts.meets(room, fg, size) {
-                    texts.flush(fb, tools, brush);
+                if texts.full || texts.runs.len() > RUNS || texts.meets(room, fg, size, &mut budget) {
+                    texts.flush(fb, tools, brush, &mut budget);
                 }
-                let mut add = |bytes: &'_ [u8], x: i32, y: i32| {
+                if !budget.spend(64 * (1 + text.pinned.len() as u64)) {
+                    return;
+                }
+                texts.room(room, fg);
+                let mut add = |bytes: &'_ [u8], x: Px, y: Px| {
                     for by in 0..=i32::from(text.bold) {
                         // The lifetime is that of the list.
-                        texts.0.push(Waiting { key, run: TextRun { bytes: shorten(text, bytes), x: x + by, y, size, fg, clip }, room });
+                        texts.runs.push((key, TextRun { bytes: shorten(text, bytes), x: (x + by.into()).get(), y: y.get(), size, fg, clip }));
                     }
                 };
                 if text.spacing == 0.0 && text.pinned.is_empty() {
-                    add(text.shown.as_bytes(), x, y);
+                    add(text.shown.as_bytes(), at(x), at(y));
                 } else {
+                    if !budget.spend(128 * text.shown.len() as u64) {
+                        return;
+                    }
                     let edges = tools.edges(brush, text, scale);
                     let mut pinned = text.pinned.iter().peekable();
                     // Letters without room between them go together as far as the next mark.
                     let mut open: Option<(usize, usize, f32)> = None;
-                    for (n, ((at, c), e)) in text.shown.char_indices().zip(edges).enumerate() {
-                        let end = at + c.len_utf8();
+                    for (n, ((from, c), e)) in text.shown.char_indices().zip(edges).enumerate() {
+                        let end = from + c.len_utf8();
                         let pin = pinned.next_if(|p| p.0 as usize == n);
                         if let Some(o) = open.as_mut().filter(|_| pin.is_none() && text.spacing == 0.0) {
                             o.1 = end;
                             continue;
                         }
                         if let Some((a, b, e)) = open.take() {
-                            add(&text.shown.as_bytes()[a..b], x + whole(e), y);
+                            add(&text.shown.as_bytes()[a..b], at(x) + Px::of(e), at(y));
                         }
                         match pin {
-                            Some(p) => add(&text.shown.as_bytes()[at..end], x + whole(p.1.0 * scale), y + whole(p.1.1 * scale)),
-                            None => open = Some((at, end, e)),
+                            Some(p) => add(&text.shown.as_bytes()[from..end], at(x) + place.px(p.1.0), at(y) + place.px(p.1.1)),
+                            None => open = Some((from, end, e)),
                         }
                     }
                     if let Some((a, b, e)) = open {
-                        add(&text.shown.as_bytes()[a..b], x + whole(e), y);
+                        add(&text.shown.as_bytes()[a..b], at(x) + Px::of(e), at(y));
                     }
                 }
                 return;
@@ -452,11 +586,14 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
             Item::Rect { at, .. } | Item::Round { at, .. } | Item::Ring { at, .. } => place.area(at),
             Item::Picture { area, .. } => place.area(area),
             Item::Shadow { at, blur, .. } => {
-                let (a, b) = (place.area(at), whole(blur * scale) + 1);
-                Area::new(a.x - b, a.y - b, a.w + 2 * b, a.h + 2 * b)
+                let b = Px::from(soft(*blur, scale) + 1);
+                around(place.area(at), b, b)
             }
             Item::Shape { points, .. } => {
                 let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                if !budget.spend(points.len() as u64) {
+                    return;
+                }
                 for p in points {
                     (x0, y0, x1, y1) = (x0.min(p.0), y0.min(p.1), x1.max(p.0), y1.max(p.1));
                 }
@@ -467,52 +604,46 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
             }
             Item::Link { .. } | Item::Press { .. } | Item::Begin { .. } | Item::End => return,
         };
-        if !seen(room) {
+        let over = meet(room, clip);
+        if is_empty(over) {
             return;
         }
-        if texts.is_under(room) {
-            texts.flush(fb, tools, brush);
+        // The device has to go over each pixel of it.
+        if !budget.spend(64 + over.w as u64 * over.h as u64 / 8) {
+            return;
+        }
+        if texts.is_under(room, &mut budget) {
+            texts.flush(fb, tools, brush, &mut budget);
         }
         fb.push_clip(clip);
+        let mut shapes = Shapes { shelf: &mut brush.shelf, budget: &mut budget };
+        let corners = |radius: &[f32; 4]| radius.map(|r| whole(r * scale));
         match item {
-            Item::Rect { color, .. } => fill(fb, tools, room, *color),
-            Item::Round { radius, color, .. } => round(fb, tools, room, radius.map(|r| whole(r * scale)), None, 0, *color),
-            Item::Ring { radius, width, color, .. } => round(fb, tools, room, radius.map(|r| whole(r * scale)), Some(width.map(|w| whole(w * scale))), 0, *color),
-            Item::Shadow { at, radius, blur, color } => {
-                let r = whole(radius * scale);
-                let b = whole(blur * scale).clamp(0, 120);
-                round(fb, tools, place.area(at), [r; 4], None, b, *color);
-            }
+            Item::Rect { color, .. } => fill(fb, &mut shapes, room, *color),
+            Item::Round { radius, color, .. } => rounded(fb, &mut shapes, room, corners(radius), None, 0, *color),
+            Item::Ring { radius, width, color, .. } => rounded(fb, &mut shapes, room, corners(radius), Some(corners(width)), 0, *color),
+            Item::Shadow { at, radius, blur, color } => rounded(fb, &mut shapes, place.area(at), [whole(radius * scale); 4], None, soft(*blur, scale), *color),
             Item::Shape { points, color } => {
-                let own: Vec<(i32, i32)> = points.iter().map(|p| (whole((p.0 * scale + place.off.0 as f32 - room.x as f32) * 8.0), whole((p.1 * scale + place.off.1 as f32 - room.y as f32) * 8.0))).collect();
+                let eighths = |v: f32, off: Px, from: i32| whole((v * scale + off.get() as f32 - from as f32) * 8.0);
+                let own: Vec<(i32, i32)> = points.iter().map(|p| (eighths(p.0, place.off.0, room.x), eighths(p.1, place.off.1, room.y))).collect();
                 let size = (room.w.clamp(1, 4000), room.h.clamp(1, 4000));
-                let tile = tools.tile(Tile::Shape(own.clone(), *color), || {
-                    let mut c = Canvas::new(size.0 as usize, size.1 as usize);
-                    let mut path = Path::default();
-                    for (n, p) in own.iter().enumerate() {
-                        let p = (p.0 as f32 / 8.0, p.1 as f32 / 8.0);
-                        if n == 0 { path.go(p) } else { path.to(p) }
-                    }
-                    path.close();
-                    c.fill(&path, Rule::Winding, &Ink::Flat(breener_picture::Rgba(*color)));
-                    Some(c.image())
-                });
-                if let Some(t) = tile {
+                if let Some(t) = shapes.get(Tile::Shape(own, size, *color), 8 * points.len()) {
                     blit_over(fb, t, room.x, room.y);
                 }
             }
             Item::Picture { id, first, step, .. } => {
-                if let Some((t, size)) = brush.ready(*id) {
-                    let origin = (place.x(first[0]), place.y(first[1]));
+                let origin = (place.x(first[0]), place.y(first[1]));
+                let one = step.0 <= 0.0 && step.1 <= 0.0;
+                let Shapes { shelf, budget } = shapes;
+                if let Some(t) = shelf.picture(*id, &mut |bytes| budget.upload(bytes)) {
                     fb.push_clip(room);
-                    let one = step.0 <= 0.0 && step.1 <= 0.0;
                     if one {
                         blit_over(fb, t, origin.0, origin.1);
                     } else {
-                        let over = meet(room, clip);
+                        let size = (t.width() as i32, t.height() as i32);
                         // Steps are whole pixels of the screen, or the seams would show.
                         let (sx, sy) = (whole(step.0 * scale).max(1), whole(step.1 * scale).max(1));
-                        let start = |from: i32, origin: i32, step: i32| origin + (from - origin).div_euclid(step) * step;
+                        let start = |from: i32, origin: i32, step: i32| (Px::from(origin) + Px::from((Px::from(from) - origin.into()).get().div_euclid(step) * step)).get();
                         let mut parts = Vec::new();
                         let mut y = if step.1 > 0.0 { start(over.y, origin.1, sy) } else { origin.1 };
                         while y < over.y + over.h && parts.len() < 20_000 {
@@ -529,7 +660,9 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
                             }
                             y += sy;
                         }
-                        blit_over_parts(fb, t, &parts);
+                        if budget.spend(64 * parts.len() as u64) {
+                            blit_over_parts(fb, t, &parts);
+                        }
                     }
                     fb.pop_clip();
                 }
@@ -538,8 +671,22 @@ pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scen
         }
         fb.pop_clip();
     });
-    texts.flush(fb, tools, brush);
+    texts.flush(fb, tools, brush, &mut budget);
     fb.pop_clip();
+    tools.steps = budget.used();
+    if !brush.shelf.end() && budget.late {
+        if let Some(wake) = &brush.shelf.wake {
+            wake();
+        }
+    }
+}
+/// The bytes of all letters that the device has.
+fn letters(brush: &Brush, tools: &Tools) -> usize {
+    brush.faces.values().chain(tools.faces.values()).map(|f| f.font.cache_stats().bytes).sum()
+}
+/// How far a shadow goes beyond its box.
+fn soft(blur: f32, scale: f32) -> i32 {
+    whole(blur * scale).clamp(0, 120)
 }
 /// The bytes of a text again, for as long as the text itself is there.
 fn shorten<'s>(text: &'s Text, part: &[u8]) -> &'s [u8] {
@@ -548,32 +695,48 @@ fn shorten<'s>(text: &'s Text, part: &[u8]) -> &'s [u8] {
     all.get(at..at + part.len()).unwrap_or_default()
 }
 
-const SIDE: i32 = 128;
+/// Where the shapes of a frame come from, and what it can still do.
+struct Shapes<'a> {
+    shelf: &'a mut Shelf,
+    budget: &'a mut Budget,
+}
+impl Shapes<'_> {
+    /// A shape that is drawn, which takes so many steps more than others.
+    fn get(&mut self, tile: Tile, steps: usize) -> Option<&libgfx::blit::Texture> {
+        if !self.budget.spend(64 + steps as u64) {
+            return None;
+        }
+        let (until, budget) = (self.budget.shapes, &mut *self.budget);
+        self.shelf.shape(tile, until, &mut |bytes| budget.upload(bytes))
+    }
+}
+
 /// A rectangle in a color that things can shine through.
-pub fn fill(fb: &mut Surface, tools: &mut Tools, a: Area, color: Color) {
+fn fill(fb: &mut Surface, shapes: &mut Shapes, a: Area, color: Color) {
     match color[3] {
         0 => {}
         255 => libgfx::shapes::fill_rect(fb, a.x, a.y, a.w, a.h, ink(color)),
         _ => {
-            let tile = tools.tile(Tile::Flat(color), || Some(Image { w: SIDE as u32, h: SIDE as u32, pixels: vec![color; (SIDE * SIDE) as usize], opaque: false }));
-            if let Some(t) = tile {
-                let clip = fb.clip();
-                let mut parts = Vec::new();
-                spread(&mut parts, meet(a, clip), (0, 0), (SIDE, SIDE));
+            let mut parts = Vec::new();
+            let clip = fb.clip();
+            spread(&mut parts, meet(a, clip), (0, 0), (SIDE, SIDE), clip);
+            if let Some(t) = shapes.get(Tile::Flat(color), 64 * parts.len()) {
                 blit_over_parts(fb, t, &parts);
             }
         }
     }
 }
-/// Fill an area with copies of a part of a tile.
-fn spread(parts: &mut Vec<(Area, (i32, i32))>, a: Area, from: (i32, i32), size: (i32, i32)) {
-    if size.0 <= 0 || size.1 <= 0 {
+/// Fill an area with copies of a part of a tile, where CLIP shows it.
+fn spread(parts: &mut Vec<(Area, (i32, i32))>, a: Area, from: (i32, i32), size: (i32, i32), clip: Area) {
+    let over = meet(a, clip);
+    if size.0 <= 0 || size.1 <= 0 || is_empty(over) {
         return;
     }
-    let mut y = 0;
-    while y < a.h {
-        let mut x = 0;
-        while x < a.w {
+    let first = |at: i32, start: i32, size: i32| (at - start) / size * size;
+    let mut y = first(over.y, a.y, size.1);
+    while a.y + y < over.y + over.h {
+        let mut x = first(over.x, a.x, size.0);
+        while a.x + x < over.x + over.w {
             parts.push((Area::new(a.x + x, a.y + y, size.0.min(a.w - x), size.1.min(a.h - y)), from));
             x += size.0;
         }
@@ -581,51 +744,39 @@ fn spread(parts: &mut Vec<(Area, (i32, i32))>, a: Area, from: (i32, i32), size: 
     }
 }
 
+/// A shape with round corners of the window's own.
+pub fn round(fb: &mut Surface, tools: &mut Tools, a: Area, radius: [i32; 4], width: Option<[i32; 4]>, blur: i32, color: Color) {
+    rounded(fb, &mut Shapes { shelf: &mut tools.shelf, budget: &mut Budget::new(true) }, a, radius, width, blur, color);
+}
 /// A shape with round corners, its line alone, or its shadow. A tile has the corners and a bit of each side between
 /// them, and the sides are as many copies of that bit as it takes.
-pub fn round(fb: &mut Surface, tools: &mut Tools, a: Area, mut radius: [i32; 4], width: Option<[i32; 4]>, blur: i32, color: Color) {
-    if a.w <= 0 || a.h <= 0 || color[3] == 0 {
+fn rounded(fb: &mut Surface, shapes: &mut Shapes, a: Area, mut radius: [i32; 4], width: Option<[i32; 4]>, blur: i32, color: Color) {
+    if is_empty(a) || color[3] == 0 {
         return;
     }
     let most = a.w.min(a.h) / 2;
     radius = radius.map(|r| r.clamp(0, most));
     const MIDDLE: i32 = 64;
-    let line = width.map_or(0, |w| w.into_iter().max().unwrap_or(0));
+    let line = width.map_or(0, |w| w.into_iter().max().unwrap_or(0).clamp(0, 1 << 20));
     let corner = radius.into_iter().max().unwrap_or(0).max(line) + blur + 1;
-    let small = a.w < 2 * corner + MIDDLE || a.h < 2 * corner + MIDDLE;
-    let (w, h) = if small { (a.w, a.h) } else { (2 * corner + MIDDLE, 2 * corner + MIDDLE) };
+    let wide = (Px::from(corner) + Px::from(corner) + Px::from(MIDDLE)).get();
+    let small = a.w < wide || a.h < wide;
+    let (w, h) = if small { (a.w, a.h) } else { (wide, wide) };
     if w > 4000 || h > 4000 {
-        return fill(fb, tools, a, color);
+        return fill(fb, shapes, a, color);
     }
-    let key = Tile::Round { size: small.then_some((w, h)), radius, width, blur, color };
-    let tile = tools.tile(key, || {
-        let (tw, th) = ((w + 2 * blur) as usize, (h + 2 * blur) as usize);
-        let mut c = Canvas::new(tw, th);
-        let b = blur as f32;
-        let r = |n: usize, x: i32, y: i32| ((radius[n] - x).max(0) as f32, (radius[n] - y).max(0) as f32);
-        let mut path = Path::default();
-        path.rect((b, b, w as f32, h as f32), [r(0, 0, 0), r(1, 0, 0), r(2, 0, 0), r(3, 0, 0)]);
-        if let Some([top, right, bottom, left]) = width {
-            let inner = (b + left as f32, b + top as f32, (w - left - right) as f32, (h - top - bottom) as f32);
-            if inner.2 > 0.0 && inner.3 > 0.0 {
-                path.rect(inner, [r(0, left, top), r(1, right, top), r(2, right, bottom), r(3, left, bottom)]);
-            }
-        }
-        c.fill(&path, Rule::Even, &Ink::Flat(breener_picture::Rgba(color)));
-        let mut image = c.image();
-        if blur > 0 {
-            soften(&mut image, blur, color);
-        }
-        Some(image)
-    });
-    let Some(t) = tile else { return };
+    let key = Tile::Round { size: (w, h), radius, width, blur, color };
+    let out = around(a, blur.into(), blur.into());
     if small {
-        return blit_over(fb, t, a.x - blur, a.y - blur);
+        if let Some(t) = shapes.get(key, 0) {
+            blit_over(fb, t, out.x, out.y);
+        }
+        return;
     }
     let c = corner + blur;
-    let (x0, y0) = (a.x - blur, a.y - blur);
+    let (x0, y0) = (out.x, out.y);
     let (x1, y1) = (x0 + c, y0 + c);
-    let (x2, y2) = (a.x + a.w + blur - c, a.y + a.h + blur - c);
+    let (x2, y2) = (x0 + out.w - c, y0 + out.h - c);
     let far = c + MIDDLE;
     let mut parts = vec![
         (Area::new(x0, y0, c, c), (0, 0)),
@@ -633,49 +784,21 @@ pub fn round(fb: &mut Surface, tools: &mut Tools, a: Area, mut radius: [i32; 4],
         (Area::new(x0, y2, c, c), (0, far)),
         (Area::new(x2, y2, c, c), (far, far)),
     ];
-    spread(&mut parts, Area::new(x1, y0, x2 - x1, c), (c, 0), (MIDDLE, c));
-    spread(&mut parts, Area::new(x1, y2, x2 - x1, c), (c, far), (MIDDLE, c));
-    spread(&mut parts, Area::new(x0, y1, c, y2 - y1), (0, c), (c, MIDDLE));
-    spread(&mut parts, Area::new(x2, y1, c, y2 - y1), (far, c), (c, MIDDLE));
-    if width.is_none() && color[3] < 255 {
-        spread(&mut parts, Area::new(x1, y1, x2 - x1, y2 - y1), (c, c), (MIDDLE, MIDDLE));
-    }
     // Only what is seen: the middle of a large shadow has very many parts.
     let clip = fb.clip();
-    parts.retain(|p| {
-        let m = meet(p.0, clip);
-        m.w > 0 && m.h > 0
-    });
-    blit_over_parts(fb, t, &parts);
+    parts.retain(|p| !is_empty(meet(p.0, clip)));
+    let mut add = |x, y, w, h, from, size| spread(&mut parts, Area::new(x, y, w, h), from, size, clip);
+    add(x1, y0, x2 - x1, c, (c, 0), (MIDDLE, c));
+    add(x1, y2, x2 - x1, c, (c, far), (MIDDLE, c));
+    add(x0, y1, c, y2 - y1, (0, c), (c, MIDDLE));
+    add(x2, y1, c, y2 - y1, (far, c), (c, MIDDLE));
+    if width.is_none() && color[3] < 255 {
+        add(x1, y1, x2 - x1, y2 - y1, (c, c), (MIDDLE, MIDDLE));
+    }
+    if let Some(t) = shapes.get(key, 64 * parts.len()) {
+        blit_over_parts(fb, t, &parts);
+    }
     if width.is_none() && color[3] == 255 {
         libgfx::shapes::fill_rect(fb, x1, y1, x2 - x1, y2 - y1, ink(color));
-    }
-}
-/// Spread how much is hidden as a normal distribution does. Half of BLUR is its deviation, as CSS has it.
-fn soften(image: &mut Image, blur: i32, color: Color) {
-    let sigma = blur as f32 / 2.0;
-    let weights: Vec<f32> = (-blur..=blur).map(|d| (-(d * d) as f32 / (2.0 * sigma * sigma)).exp()).collect();
-    let sum: f32 = weights.iter().sum();
-    let (w, h) = (image.w as usize, image.h as usize);
-    let mut a: Vec<f32> = image.pixels.iter().map(|p| f32::from(p[3])).collect();
-    for (count, length, step, next) in [(h, w, 1, w), (w, h, w, 1)] {
-        let mut row = vec![0.0; length];
-        for n in 0..count {
-            for (i, v) in row.iter_mut().enumerate() {
-                *v = a[n * next + i * step];
-            }
-            for i in 0..length {
-                let mut total = 0.0;
-                for (k, weight) in weights.iter().enumerate() {
-                    if let Some(v) = (i + k).checked_sub(blur as usize).and_then(|j| row.get(j)) {
-                        total += v * weight;
-                    }
-                }
-                a[n * next + i * step] = total / sum;
-            }
-        }
-    }
-    for (p, v) in image.pixels.iter_mut().zip(a) {
-        *p = [color[0], color[1], color[2], v.round().clamp(0.0, 255.0) as u8];
     }
 }

@@ -3,6 +3,12 @@
 
 
 pub use breener_wire as wire;
+
+/// How many bytes one picture can have on its way to the window.
+pub const PICTURE: usize = 96 << 20;
+/// How much memory the list of a page can take in the window. What is more is left out at its end.
+const LIST: usize = 96 << 20;
+
 pub use breener_text::{font, PICTURES};
 mod after;
 mod gallery;
@@ -251,7 +257,8 @@ impl Page {
             ToPage::Scroll { y } => {
                 self.scroll = y;
                 let (top, bottom) = self.pictures.near;
-                if y - self.view.h * 0.75 < top.max(0.0) && top > 0.0 || y + self.view.h * 1.75 > bottom {
+                let moved = self.pictures.tight && (y - self.pictures.seen.0).abs() > self.view.h * 0.5;
+                if moved || y - self.view.h * 0.75 < top.max(0.0) && top > 0.0 || y + self.view.h * 1.75 > bottom {
                     self.near();
                     self.repaint = true;
                 }
@@ -293,6 +300,7 @@ impl Page {
         }
     }
     fn near(&mut self) {
+        self.pictures.seen = (self.scroll, self.scroll + self.view.h);
         self.pictures.near = (self.scroll - self.view.h * 1.5, self.scroll + self.view.h * 3.0);
     }
 
@@ -701,7 +709,7 @@ impl Page {
         let base = self.base.clone();
         let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
         self.pictures.start();
-        let (items, links, canvas) = paint::paint(tree, doc, &self.fonts, &mut self.pictures, self.view.scale, self.view.dark, root, &resolve);
+        let (mut items, mut links, canvas) = paint::paint(tree, doc, &self.fonts, &mut self.pictures, self.view.scale, self.view.dark, root, &resolve);
         let (mut w, h) = paint::size(tree, root, 0.0, 0.0);
         // A page that hides what goes over its right edge is not scrolled there.
         let hides = |n: usize| tree.boxes.get(n).map(|b| b.style.overflow[0]).filter(|o| *o != Overflow::Visible);
@@ -710,13 +718,15 @@ impl Page {
         }
         let boxes = tree.boxes.len() as u32;
         let took = start.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
-        let mut made: Vec<FromPage> = Vec::new();
-        self.pictures.settle(doc, &self.fonts, |id, image| made.push(match image {
+        scene::shorten(&mut items, &mut links, LIST);
+        let line = &self.line;
+        self.pictures.settle(doc, &self.fonts, |id, image| (line.borrow_mut().to)(match image {
             Some(i) => FromPage::Picture { id, w: i.w, h: i.h, opaque: i.opaque, pixels: Bytes(i.pixels.into_flattened()) },
             None => FromPage::Forget { id },
         }));
-        made.extend(self.fonts.fresh().into_iter().map(|(number, bytes)| FromPage::OwnFont { number, bytes: Bytes(bytes) }));
-        made.into_iter().for_each(|m| self.say(m));
+        for (number, bytes) in self.fonts.fresh() {
+            self.say(FromPage::OwnFont { number, bytes: Bytes(bytes) });
+        }
         let done = complete && self.requests.is_empty() && self.pictures.wanted.borrow().is_empty();
         let scene = Scene { w: w.max(self.view.w), h: h.max(self.view.h), canvas, items, links, done, boxes, nodes: doc.count() as u32 };
         self.say(FromPage::Scene { scene });

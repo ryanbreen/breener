@@ -67,6 +67,8 @@ struct Web {
 }
 /// More fonts than this are not made from those of a page that have axes.
 const MOST_MADE: usize = 256;
+/// How large the fonts are together that a page brings, and those that are made of them. The window holds them too.
+const MOST_BYTES: usize = 48 << 20;
 /// The fonts for one kind of text, in the order in which they are asked for a character.
 struct Chain {
     /// Each with the characters that it is for, if the page says so.
@@ -109,6 +111,8 @@ pub struct Fonts {
     /// The forms of letters that the fonts of the page offer.
     forms: RefCell<HashMap<u16, Rc<crate::Forms>>>,
     last: Cell<usize>,
+    /// The bytes of the fonts of the page.
+    held: Cell<usize>,
     chains: RefCell<HashMap<ChainKey, Rc<Chain>>>,
     /// The same by the address of a list of families, which nearly all elements share.
     near: RefCell<HashMap<(*const Family, u16, bool, Script), (Rc<[Family]>, Rc<Chain>)>>,
@@ -131,6 +135,7 @@ impl Fonts {
             fresh: RefCell::default(),
             forms: RefCell::default(),
             last: Cell::new(system::COUNT),
+            held: Cell::new(0),
             chains: RefCell::default(),
             near: RefCell::default(),
             sized: RefCell::default(),
@@ -179,9 +184,14 @@ impl Fonts {
     /// Give a font the next number.
     fn keep(&self, tables: Vec<Table>) -> Option<u16> {
         let bytes = kerned(&build(tables.into_iter().filter(|t| system::kept(&t.0)).collect())?).into_owned();
+        let all = self.held.get() + bytes.len();
+        if all > MOST_BYTES {
+            return None;
+        }
         let font = Font::parse(&bytes).ok()?;
         let number = u16::try_from(self.last.get()).ok().filter(|n| *n != COLOR)?;
         self.last.set(self.last.get() + 1);
+        self.held.set(all);
         self.known.borrow_mut().insert(number, Some(Rc::new(font)));
         self.fresh.borrow_mut().push((number, bytes));
         Some(number)

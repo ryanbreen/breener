@@ -13,6 +13,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+/// How many bytes of pixels the window has of one page. What is farthest from the seen part goes first.
+const TOGETHER: usize = 192 << 20;
 /// No picture has more pixels than this, whatever its file says.
 const MOST: u64 = 1 << 27;
 
@@ -36,6 +38,7 @@ enum Key {
     /// A filter or words by what they say.
     Filtered(Box<Key>, String),
     Words(String),
+    Rows(Box<Key>, (u32, u32), u32),
 }
 struct Slot {
     id: u32,
@@ -62,6 +65,10 @@ pub struct Pictures {
     pub styles: HashMap<NodeId, Rc<Style>>,
     /// The part of the page that is seen, and a bit around it.
     pub near: (f32, f32),
+    /// The part that is seen alone.
+    pub seen: (f32, f32),
+    /// Some that are near had no room, so others have to go as soon as the page is scrolled.
+    pub tight: bool,
 }
 
 impl Pictures {
@@ -103,24 +110,51 @@ impl Pictures {
     }
     /// Give the window what it needs now, and take back what is far away or gone.
     pub fn settle(&mut self, doc: &Document, fonts: &Fonts, mut send: impl FnMut(u32, Option<Image>)) {
-        let (top, bottom) = self.near;
+        let ((top, bottom), seen) = (self.near, self.seen);
         let high = bottom - top;
         let files = (&self.files, &self.styles);
-        self.slots.retain(|_, s| {
+        let mut all: Vec<(f32, &mut Slot)> = Vec::new();
+        for s in self.slots.values_mut() {
             let tall = s.size.1 as f32;
             let is_near = s.used && (s.always || s.y < bottom && s.y + tall > top);
             let is_far = !s.used || !s.always && (s.y > bottom + high || s.y + tall < top - high);
-            if is_near && !s.sent {
-                if let Some(image) = make(files, &s.art, s.size, doc, fonts) {
-                    send(s.id, Some(image));
-                }
-                s.sent = true;
-            } else if is_far && s.sent {
+            if is_near || s.sent && !is_far {
+                let away = if s.always { 0.0 } else { (s.y - seen.1).max(seen.0 - s.y - tall).max(0.0) };
+                all.push((away, s));
+            } else if s.sent {
                 send(s.id, None);
                 s.sent = false;
             }
-            s.used
-        });
+        }
+        all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+        let mut room = TOGETHER;
+        self.tight = false;
+        let mut new = Vec::new();
+        for (_, s) in all {
+            let bytes = s.size.0 as usize * s.size.1 as usize * 4;
+            match room.checked_sub(bytes) {
+                Some(rest) => {
+                    room = rest;
+                    if !s.sent {
+                        new.push(s);
+                    }
+                }
+                None => {
+                    self.tight = true;
+                    if std::mem::take(&mut s.sent) {
+                        send(s.id, None);
+                    }
+                }
+            }
+        }
+        // What is far went away before, so that there is room for these.
+        for s in new {
+            if let Some(image) = make(files, &s.art, s.size, doc, fonts) {
+                send(s.id, Some(image));
+            }
+            s.sent = true;
+        }
+        self.slots.retain(|_, s| s.used);
     }
 }
 
@@ -164,6 +198,14 @@ fn make(files: Known, art: &Art, size: (u32, u32), doc: &Document, fonts: &Fonts
                 *p = last.1;
             }
             Some(image)
+        }
+        Art::Rows(of, own, from) => {
+            let mut image = make(files, of, *own, doc, fonts)?;
+            let (from, count) = (*from as usize * own.0 as usize, size.0 as usize * size.1 as usize);
+            image.pixels.truncate(from + count);
+            image.pixels.drain(..from.min(image.pixels.len()));
+            (image.w, image.h) = size;
+            (image.pixels.len() == count).then_some(image)
         }
         Art::Words(w) => match &**w {
             Change::Words { shown, font, slant, bold, size: own, spacing, color, m } => Some(svg::words(fonts, *font, shown, (*own, *spacing), (*slant, *bold), Rgba(*color), *m, size)),
@@ -240,6 +282,7 @@ impl Pictures {
             Art::Turned(of, own, m, cut, step) => Key::Turned(Box::new(self.key(of, y)?), *own, m.map(f32::to_bits), cut.map(f32::to_bits), *step),
             Art::Filtered(of, f) => Key::Filtered(Box::new(self.key(of, y)?), format!("{f:?}")),
             Art::Words(w) => Key::Words(format!("{w:?}")),
+            Art::Rows(of, own, from) => Key::Rows(Box::new(self.key(of, y)?), *own, *from),
         })
     }
 }

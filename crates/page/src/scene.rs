@@ -137,3 +137,50 @@ wire! {
         Places { text: String } = 9,
     }
 }
+
+/// Leave out what comes after so many bytes, as they are in the window's memory.
+pub fn shorten(items: &mut Vec<Item>, links: &mut Vec<Arc<str>>, most: usize) {
+    let mut left = most;
+    let mut open = 0usize;
+    let mut take = |n: usize| {
+        left = left.saturating_sub(n);
+        left > 0
+    };
+    let kept = links.iter().take_while(|l| take(32 + l.len())).count();
+    links.truncate(kept);
+    let end = items.iter().position(|i| {
+        match i {
+            Item::Begin { .. } => open += 1,
+            Item::End => open = open.saturating_sub(1),
+            _ => {}
+        }
+        let more = match i {
+            Item::Text { text } => 32 + text.shown.len() + text.says.as_ref().map_or(0, |s| 16 + s.len()) + text.pinned.len() * 12,
+            Item::Shape { points, .. } => points.len() * 8,
+            _ => 0,
+        };
+        !take(size_of::<Item>() + more)
+    });
+    if let Some(end) = end {
+        // The one at the end is left out, and what is open is closed.
+        match items.get(end) {
+            Some(Item::Begin { .. }) => open -= 1,
+            Some(Item::End) => open += 1,
+            _ => {}
+        }
+        items.truncate(end);
+        items.extend(std::iter::repeat_n(Item::End, open));
+    }
+}
+
+#[test]
+fn a_list_that_is_too_long_ends_well() {
+    let begin = || Item::Begin { layer: Layer::Fixed };
+    let rect = || Item::Rect { at: [0.0; 4], color: [0; 4] };
+    let mut items = vec![begin(), rect(), begin(), rect(), rect(), Item::End, Item::End];
+    let whole = items.clone();
+    shorten(&mut items, &mut Vec::new(), 1 << 20);
+    assert_eq!(items, whole);
+    shorten(&mut items, &mut Vec::new(), 4 * size_of::<Item>() + 1);
+    assert_eq!(items, [begin(), rect(), begin(), rect(), Item::End, Item::End]);
+}

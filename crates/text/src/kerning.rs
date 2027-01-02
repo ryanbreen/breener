@@ -158,7 +158,9 @@ fn pairs(bytes: &[u8], font: &Font) -> Option<Vec<(u16, u16, i16)>> {
     glyphs.sort_unstable();
     glyphs.dedup();
     let mut all = vec![0i32; glyphs.len() * glyphs.len()];
-    for lookup in lookups(b)? {
+    // A font that wants to be looked through for ever is heard only for a while.
+    let mut left = 20_000_000usize;
+    for lookup in lookups(b)?.into_iter().take(100) {
         // Where each first glyph stands in the parts of this lookup. The first part that knows a pair has the word.
         let mut parts = Vec::new();
         for n in 0..u16_at(b, lookup + 4)? as usize {
@@ -169,7 +171,7 @@ fn pairs(bytes: &[u8], font: &Font) -> Option<Vec<(u16, u16, i16)>> {
                 at += u32_at(b, at + 4)?;
             }
             // Only what moves the pen after the first glyph, and nothing else, is kerning that libfont can do.
-            if kind == 2 && u16_at(b, at + 4)? & 4 != 0 {
+            if kind == 2 && u16_at(b, at + 4)? & 4 != 0 && parts.len() < 1000 {
                 parts.extend(Part::new(b, at, &glyphs));
             }
         }
@@ -177,7 +179,12 @@ fn pairs(bytes: &[u8], font: &Font) -> Option<Vec<(u16, u16, i16)>> {
             let row = row * glyphs.len();
             let mut known = vec![false; glyphs.len()];
             for p in &parts {
+                left = left.saturating_sub(16);
+                if left == 0 {
+                    break;
+                }
                 if let Some(at) = covered(b, p.cover, first) {
+                    left = left.saturating_sub(p.size(b, at));
                     p.values(b, more.as_ref(), first, at, &glyphs, |n, v| {
                         if !std::mem::replace(&mut known[n], true) {
                             all[row + n] += i32::from(v);
@@ -260,6 +267,13 @@ impl Part {
         };
         let record = 2 * (one.count_ones() + two.count_ones()) as usize + if by_class { 0 } else { 2 };
         Some(Self { at, cover: at + u16_at(b, at + 2)? as usize, by_class, record, skip: 2 * (one & 3).count_ones() as usize, change: (one & 0x40 != 0).then(|| 2 * (one & 0x3f).count_ones() as usize), classes })
+    }
+    /// How many numbers `values` looks at.
+    fn size(&self, b: &[u8], covered: usize) -> usize {
+        if self.by_class {
+            return self.classes.len();
+        }
+        u16_at(b, self.at + 10 + 2 * covered).and_then(|s| u16_at(b, self.at + s as usize)).unwrap_or(0) as usize
     }
     /// What it says of this glyph, which stands at this place of its coverage, with each of these after it, by their numbers.
     fn values(&self, b: &[u8], more: Option<&More>, first: u16, covered: usize, glyphs: &[u16], mut each: impl FnMut(usize, i16)) -> Option<()> {
