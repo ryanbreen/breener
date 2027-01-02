@@ -68,6 +68,13 @@ impl Play {
         surface.wait().map_err(|e| format!("a frame: {e}"))?;
         Ok(())
     }
+    /// How long the device takes for a frame with nothing in it, which is how busy others keep it.
+    pub fn nothing(&mut self) -> Duration {
+        let start = Instant::now();
+        self.surface.batch(|fb| fb.clear(libgfx::color::Color::rgb(0, 0, 0)));
+        let _ = self.surface.wait();
+        start.elapsed()
+    }
     fn send(&mut self, e: &UiEvent<'_>) {
         self.window.event(e, &mut self.ui);
     }

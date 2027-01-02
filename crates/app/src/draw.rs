@@ -23,7 +23,7 @@ pub fn read_font(bytes: &[u8]) -> Option<Font> {
 }
 
 /// How many steps a frame has. One is about what it takes to compare two places. The busiest of the pages that
-/// docs/tests.md names takes a twentieth of them.
+/// docs/tests.md names takes less than a tenth of them.
 pub const STEPS: u64 = 60_000_000;
 /// How long a frame waits for shapes that are being made, and how long it draws letters that it has not drawn before.
 /// What is late comes with the next frame.
@@ -466,6 +466,7 @@ impl<'s> Texts<'s> {
         }
         self.rooms.clear();
         let colors = self.colors.len() as u64;
+        let screen = fb.width() as u64 * fb.height() as u64;
         self.colors.clear();
         self.full = false;
         all.sort_by_key(|w| w.0);
@@ -486,8 +487,11 @@ impl<'s> Texts<'s> {
                 // The pen is at the top of the line for the one who draws, and a list has the base.
                 r.y = (Px::from(r.y) - Px::from((f.font.metrics(r.size).ascender + 0.5) as i32)).get();
                 let n = r.bytes.len() as u64;
-                // Each letter is looked for among all, and may meet each other one of its text.
-                std::str::from_utf8(r.bytes).is_ok() && budget.spend(n * (16 + known / 4 + colors) + n * n / 4)
+                // Each letter is looked for among all, may meet each other one of its text, and has pixels.
+                // A text by itself takes as long as some thirty letters.
+                let area = (f64::from(r.size).powi(2).max(0.0) as u64).min(screen);
+                let one = 16 + known / 4 + colors + area / 2;
+                std::str::from_utf8(r.bytes).is_ok() && budget.spend(n.saturating_mul(one).saturating_add(n * n / 4 + 512))
             });
             f.ready(&mut runs, budget);
             draw_runs(fb, &mut f.font, &runs);
