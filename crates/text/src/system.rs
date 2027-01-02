@@ -9,7 +9,7 @@ pub type Member = (&'static str, u32, u16, bool);
 
 #[cfg(target_os = "macos")]
 mod own {
-    use super::Member;
+    use super::{Like, Member};
     use breener_css::style::Script;
     pub const FOLDERS: &[&str] = &["/System/Library/Fonts/", "/System/Library/Fonts/Supplemental/"];
     #[rustfmt::skip]
@@ -147,6 +147,91 @@ mod own {
         (".han", &[("Hiragino Sans GB.ttc", 0, 400, false), ("Hiragino Sans GB.ttc", 2, 700, false)]),
         ("hiragino kaku gothic pron", &[("ヒラギノ角ゴシック W3.ttc", 2, 400, false), ("ヒラギノ角ゴシック W6.ttc", 2, 700, false)]),
         ("kefa", &[("KefaIII.ttf", 0, 400, false)]),
+        ("noto sans samaritan", &[("NotoSansSamaritan-Regular.ttf", 0, 400, false)]),
+        ("noto sans mandaic", &[("NotoSansMandaic-Regular.ttf", 0, 400, false)]), ("noto sans nko", &[("NotoSansNKo-Regular.ttf", 0, 400, false)]),
+        ("noto sans tagalog", &[("NotoSansTagalog-Regular.ttf", 0, 400, false)]),
+        ("noto sans hanunoo", &[("NotoSansHanunoo-Regular.ttf", 0, 400, false)]),
+        ("noto sans buhid", &[("NotoSansBuhid-Regular.ttf", 0, 400, false)]),
+        ("noto sans tagbanwa", &[("NotoSansTagbanwa-Regular.ttf", 0, 400, false)]),
+        ("noto sans limbu", &[("NotoSansLimbu-Regular.ttf", 0, 400, false)]), ("noto sans tai le", &[("NotoSansTaiLe-Regular.ttf", 0, 400, false)]),
+        ("noto sans new tai lue", &[("NotoSansNewTaiLue-Regular.ttf", 0, 400, false)]),
+        ("noto sans buginese", &[("NotoSansBuginese-Regular.ttf", 0, 400, false)]),
+        ("noto sans tai tham", &[("NotoSansTaiTham-Regular.ttf", 0, 400, false)]),
+        ("noto serif balinese", &[("NotoSerifBalinese-Regular.ttf", 0, 400, false)]),
+        ("noto sans sundanese", &[("NotoSansSundanese-Regular.ttf", 0, 400, false)]),
+        ("noto sans batak", &[("NotoSansBatak-Regular.ttf", 0, 400, false)]), ("noto sans lepcha", &[("NotoSansLepcha-Regular.ttf", 0, 400, false)]),
+        ("noto sans ol chiki", &[("NotoSansOlChiki-Regular.ttf", 0, 400, false)]),
+        ("noto sans glagolitic", &[("NotoSansGlagolitic-Regular.ttf", 0, 400, false)]),
+        ("noto sans tifinagh", &[("NotoSansTifinagh-Regular.otf", 0, 400, false)]), ("noto sans yi", &[("NotoSansYi-Regular.ttf", 0, 400, false)]),
+        ("noto sans lisu", &[("NotoSansLisu-Regular.ttf", 0, 400, false)]), ("noto sans vai", &[("NotoSansVai-Regular.ttf", 0, 400, false)]),
+        ("noto sans bamum", &[("NotoSansBamum-Regular.ttf", 0, 400, false)]),
+        ("noto sans syloti nagri", &[("NotoSansSylotiNagri-Regular.ttf", 0, 400, false)]),
+        ("noto sans phags pa", &[("NotoSansPhagsPa-Regular.ttf", 0, 400, false)]),
+        ("noto sans saurashtra", &[("NotoSansSaurashtra-Regular.ttf", 0, 400, false)]),
+        ("noto sans kayah li", &[("NotoSansKayahLi-Regular.ttf", 0, 400, false)]),
+        ("noto sans rejang", &[("NotoSansRejang-Regular.ttf", 0, 400, false)]),
+        ("noto sans javanese", &[("NotoSansJavanese-Regular.otf", 0, 400, false)]),
+        ("noto sans cham", &[("NotoSansCham-Regular.ttf", 0, 400, false)]), ("noto sans tai viet", &[("NotoSansTaiViet-Regular.ttf", 0, 400, false)]),
+        ("noto sans meetei mayek", &[("NotoSansMeeteiMayek-Regular.ttf", 0, 400, false)]),
+        ("noto sans linear b", &[("NotoSansLinearB-Regular.ttf", 0, 400, false)]),
+        ("noto sans lycian", &[("NotoSansLycian-Regular.ttf", 0, 400, false)]),
+        ("noto sans carian", &[("NotoSansCarian-Regular.ttf", 0, 400, false)]),
+        ("noto sans old italic", &[("NotoSansOldItalic-Regular.ttf", 0, 400, false)]),
+        ("noto sans old permic", &[("NotoSansOldPermic-Regular.ttf", 0, 400, false)]),
+        ("noto sans ugaritic", &[("NotoSansUgaritic-Regular.ttf", 0, 400, false)]),
+        ("noto sans old persian", &[("NotoSansOldPersian-Regular.ttf", 0, 400, false)]),
+        ("noto sans osmanya", &[("NotoSansOsmanya-Regular.ttf", 0, 400, false)]),
+        ("noto sans osage", &[("NotoSansOsage-Regular.ttf", 0, 400, false)]),
+        ("noto sans elbasan", &[("NotoSansElbasan-Regular.ttf", 0, 400, false)]),
+        ("noto sans caucasian albanian", &[("NotoSansCaucasianAlbanian-Regular.ttf", 0, 400, false)]),
+        ("noto sans linear a", &[("NotoSansLinearA-Regular.ttf", 0, 400, false)]),
+        ("noto sans cypriot", &[("NotoSansCypriot-Regular.ttf", 0, 400, false)]),
+        ("noto sans imperial aramaic", &[("NotoSansImperialAramaic-Regular.ttf", 0, 400, false)]),
+        ("noto sans palmyrene", &[("NotoSansPalmyrene-Regular.ttf", 0, 400, false)]),
+        ("noto sans nabataean", &[("NotoSansNabataean-Regular.ttf", 0, 400, false)]),
+        ("noto sans hatran", &[("NotoSansHatran-Regular.ttf", 0, 400, false)]),
+        ("noto sans phoenician", &[("NotoSansPhoenician-Regular.ttf", 0, 400, false)]),
+        ("noto sans lydian", &[("NotoSansLydian-Regular.ttf", 0, 400, false)]),
+        ("noto sans meroitic", &[("NotoSansMeroitic-Regular.ttf", 0, 400, false)]),
+        ("noto sans kharoshthi", &[("NotoSansKharoshthi-Regular.ttf", 0, 400, false)]),
+        ("noto sans old south arabian", &[("NotoSansOldSouthArabian-Regular.ttf", 0, 400, false)]),
+        ("noto sans old north arabian", &[("NotoSansOldNorthArabian-Regular.ttf", 0, 400, false)]),
+        ("noto sans manichaean", &[("NotoSansManichaean-Regular.ttf", 0, 400, false)]),
+        ("noto sans avestan", &[("NotoSansAvestan-Regular.ttf", 0, 400, false)]),
+        ("noto sans inscriptional parthian", &[("NotoSansInscriptionalParthian-Regular.ttf", 0, 400, false)]),
+        ("noto sans inscriptional pahlavi", &[("NotoSansInscriptionalPahlavi-Regular.ttf", 0, 400, false)]),
+        ("noto sans psalter pahlavi", &[("NotoSansPsalterPahlavi-Regular.ttf", 0, 400, false)]),
+        ("noto sans old turkic", &[("NotoSansOldTurkic-Regular.ttf", 0, 400, false)]),
+        ("noto sans old hungarian", &[("NotoSansOldHungarian-Regular.ttf", 0, 400, false)]),
+        ("noto sans hanifi rohingya", &[("NotoSansHanifiRohingya-Regular.ttf", 0, 400, false)]),
+        ("noto serif yezidi", &[("NotoSerifYezidi-Regular.otf", 0, 400, false)]),
+        ("noto sans kaithi", &[("NotoSansKaithi-Regular.ttf", 0, 400, false)]),
+        ("noto sans sora sompeng", &[("NotoSansSoraSompeng-Regular.ttf", 0, 400, false)]),
+        ("noto sans chakma", &[("NotoSansChakma-Regular.ttf", 0, 400, false)]),
+        ("noto sans mahajani", &[("NotoSansMahajani-Regular.ttf", 0, 400, false)]),
+        ("noto sans sharada", &[("NotoSansSharada-Regular.ttf", 0, 400, false)]),
+        ("noto sans khojki", &[("NotoSansKhojki-Regular.ttf", 0, 400, false)]),
+        ("noto sans multani", &[("NotoSansMultani-Regular.ttf", 0, 400, false)]),
+        ("noto sans khudawadi", &[("NotoSansKhudawadi-Regular.ttf", 0, 400, false)]),
+        ("noto sans newa", &[("NotoSansNewa-Regular.ttf", 0, 400, false)]), ("noto sans tirhuta", &[("NotoSansTirhuta-Regular.ttf", 0, 400, false)]),
+        ("noto sans siddham", &[("NotoSansSiddham-Regular.otf", 0, 400, false)]), ("noto sans modi", &[("NotoSansModi-Regular.ttf", 0, 400, false)]),
+        ("noto sans takri", &[("NotoSansTakri-Regular.ttf", 0, 400, false)]), ("noto serif ahom", &[("NotoSerifAhom-Regular.ttf", 0, 400, false)]),
+        ("noto sans warang citi", &[("NotoSansWarangCiti-Regular.ttf", 0, 400, false)]),
+        ("noto sans pau cin hau", &[("NotoSansPauCinHau-Regular.ttf", 0, 400, false)]),
+        ("noto sans sunuwar", &[("NotoSansSunuwar-Regular.otf", 0, 400, false)]),
+        ("noto sans bhaiksuki", &[("NotoSansBhaiksuki-Regular.ttf", 0, 400, false)]),
+        ("noto sans marchen", &[("NotoSansMarchen-Regular.ttf", 0, 400, false)]),
+        ("noto sans masaram gondi", &[("NotoSansMasaramGondi-Regular.otf", 0, 400, false)]),
+        ("noto sans gunjala gondi", &[("NotoSansGunjalaGondi-Regular.otf", 0, 400, false)]),
+        ("noto sans mro", &[("NotoSansMro-Regular.ttf", 0, 400, false)]), ("noto sans bassa vah", &[("NotoSansBassaVah-Regular.ttf", 0, 400, false)]),
+        ("noto sans pahawh hmong", &[("NotoSansPahawhHmong-Regular.ttf", 0, 400, false)]),
+        ("noto sans miao", &[("NotoSansMiao-Regular.ttf", 0, 400, false)]),
+        ("noto sans duployan", &[("NotoSansDuployan-Regular.ttf", 0, 400, false)]),
+        ("noto serif nyiakeng puachue hmong", &[("NotoSerifNyiakengPuachueHmong-Regular.ttf", 0, 400, false)]),
+        ("noto sans wancho", &[("NotoSansWancho-Regular.ttf", 0, 400, false)]),
+        ("noto sans nag mundari", &[("NotoSansNagMundari-Regular.ttf", 0, 400, false)]),
+        ("noto sans mende kikakui", &[("NotoSansMendeKikakui-Regular.ttf", 0, 400, false)]),
+        ("noto sans adlam", &[("NotoSansAdlam-Regular.ttf", 0, 400, false)]),
     ];
     /// Fonts that hold all weights, and some all sizes. A name with a dot is for the system, and no page can say it.
     pub const VARIABLE: &[(&str, &str, bool)] = &[
@@ -182,9 +267,57 @@ mod own {
             Script::Other => ["times", "helvetica"],
         }
     }
+    /// Writing that one font alone is for.
+    const RARE: &[(u32, u32, &str)] = &[
+        (0x7c0, 0x7ff, "noto sans nko"), (0x800, 0x83f, "noto sans samaritan"), (0x840, 0x85f, "noto sans mandaic"),
+        (0x1700, 0x171f, "noto sans tagalog"), (0x1720, 0x173f, "noto sans hanunoo"), (0x1740, 0x175f, "noto sans buhid"),
+        (0x1760, 0x177f, "noto sans tagbanwa"), (0x1900, 0x194f, "noto sans limbu"), (0x1950, 0x197f, "noto sans tai le"),
+        (0x1980, 0x19df, "noto sans new tai lue"), (0x1a00, 0x1a1f, "noto sans buginese"), (0x1a20, 0x1aaf, "noto sans tai tham"),
+        (0x1b00, 0x1b7f, "noto serif balinese"), (0x1b80, 0x1bbf, "noto sans sundanese"), (0x1bc0, 0x1bff, "noto sans batak"),
+        (0x1c00, 0x1c4f, "noto sans lepcha"), (0x1c50, 0x1c7f, "noto sans ol chiki"), (0x1cc0, 0x1ccf, "noto sans sundanese"),
+        (0x2c00, 0x2c5f, "noto sans glagolitic"), (0x2d30, 0x2d7f, "noto sans tifinagh"), (0xa000, 0xa4cf, "noto sans yi"),
+        (0xa4d0, 0xa4ff, "noto sans lisu"), (0xa500, 0xa63f, "noto sans vai"), (0xa6a0, 0xa6ff, "noto sans bamum"),
+        (0xa800, 0xa82f, "noto sans syloti nagri"), (0xa840, 0xa87f, "noto sans phags pa"), (0xa880, 0xa8df, "noto sans saurashtra"),
+        (0xa900, 0xa92f, "noto sans kayah li"), (0xa930, 0xa95f, "noto sans rejang"), (0xa980, 0xa9df, "noto sans javanese"),
+        (0xaa00, 0xaa5f, "noto sans cham"), (0xaa80, 0xaadf, "noto sans tai viet"), (0xaae0, 0xaaff, "noto sans meetei mayek"),
+        (0xabc0, 0xabff, "noto sans meetei mayek"), (0x10000, 0x100ff, "noto sans linear b"), (0x10280, 0x1029f, "noto sans lycian"),
+        (0x102a0, 0x102df, "noto sans carian"), (0x10300, 0x1032f, "noto sans old italic"), (0x10350, 0x1037f, "noto sans old permic"),
+        (0x10380, 0x1039f, "noto sans ugaritic"), (0x103a0, 0x103df, "noto sans old persian"), (0x10480, 0x104af, "noto sans osmanya"),
+        (0x104b0, 0x104ff, "noto sans osage"), (0x10500, 0x1052f, "noto sans elbasan"), (0x10530, 0x1056f, "noto sans caucasian albanian"),
+        (0x10600, 0x1077f, "noto sans linear a"), (0x10800, 0x1083f, "noto sans cypriot"), (0x10840, 0x1085f, "noto sans imperial aramaic"),
+        (0x10860, 0x1087f, "noto sans palmyrene"), (0x10880, 0x108af, "noto sans nabataean"), (0x108e0, 0x108ff, "noto sans hatran"),
+        (0x10900, 0x1091f, "noto sans phoenician"), (0x10920, 0x1093f, "noto sans lydian"), (0x10980, 0x109ff, "noto sans meroitic"),
+        (0x10a00, 0x10a5f, "noto sans kharoshthi"), (0x10a60, 0x10a7f, "noto sans old south arabian"),
+        (0x10a80, 0x10a9f, "noto sans old north arabian"), (0x10ac0, 0x10aff, "noto sans manichaean"), (0x10b00, 0x10b3f, "noto sans avestan"),
+        (0x10b40, 0x10b5f, "noto sans inscriptional parthian"), (0x10b60, 0x10b7f, "noto sans inscriptional pahlavi"),
+        (0x10b80, 0x10baf, "noto sans psalter pahlavi"), (0x10c00, 0x10c4f, "noto sans old turkic"), (0x10c80, 0x10cff, "noto sans old hungarian"),
+        (0x10d00, 0x10d3f, "noto sans hanifi rohingya"), (0x10e80, 0x10ebf, "noto serif yezidi"), (0x11080, 0x110cf, "noto sans kaithi"),
+        (0x110d0, 0x110ff, "noto sans sora sompeng"), (0x11100, 0x1114f, "noto sans chakma"), (0x11150, 0x1117f, "noto sans mahajani"),
+        (0x11180, 0x111df, "noto sans sharada"), (0x11200, 0x1124f, "noto sans khojki"), (0x11280, 0x112af, "noto sans multani"),
+        (0x112b0, 0x112ff, "noto sans khudawadi"), (0x11400, 0x1147f, "noto sans newa"), (0x11480, 0x114df, "noto sans tirhuta"),
+        (0x11580, 0x115ff, "noto sans siddham"), (0x11600, 0x1165f, "noto sans modi"), (0x11680, 0x116cf, "noto sans takri"),
+        (0x11700, 0x1174f, "noto serif ahom"), (0x118a0, 0x118ff, "noto sans warang citi"), (0x11ac0, 0x11aff, "noto sans pau cin hau"),
+        (0x11bc0, 0x11bff, "noto sans sunuwar"), (0x11c00, 0x11c6f, "noto sans bhaiksuki"), (0x11c70, 0x11cbf, "noto sans marchen"),
+        (0x11d00, 0x11d5f, "noto sans masaram gondi"), (0x11d60, 0x11daf, "noto sans gunjala gondi"), (0x16800, 0x16a3f, "noto sans bamum"),
+        (0x16a40, 0x16a6f, "noto sans mro"), (0x16ad0, 0x16aff, "noto sans bassa vah"), (0x16b00, 0x16b8f, "noto sans pahawh hmong"),
+        (0x16f00, 0x16f9f, "noto sans miao"), (0x1bc00, 0x1bc9f, "noto sans duployan"), (0x1e000, 0x1e02f, "noto sans glagolitic"),
+        (0x1e100, 0x1e14f, "noto serif nyiakeng puachue hmong"), (0x1e2c0, 0x1e2ff, "noto sans wancho"), (0x1e4d0, 0x1e4ff, "noto sans nag mundari"),
+        (0x1e800, 0x1e8df, "noto sans mende kikakui"), (0x1e900, 0x1e95f, "noto sans adlam"),
+    ];
     /// Who is asked for a character of this kind that no font of the page has, before all others.
-    pub fn first_for(c: char, serif: bool) -> &'static [&'static str] {
-        match (c, serif) {
+    pub fn first_for(c: char, like: Like) -> &'static [&'static str] {
+        let n = RARE.partition_point(|r| r.1 < c as u32);
+        if let Some(r) = RARE.get(n).filter(|r| r.0 <= c as u32) {
+            return std::slice::from_ref(&r.2);
+        }
+        match (c, like) {
+            ('\u{590}'..='\u{5ff}', Like::System) => return &[".hebrew"],
+            ('\u{530}'..='\u{58f}', Like::System) => return &[".armenian"],
+            ('\u{10a0}'..='\u{10ff}' | '\u{1c90}'..='\u{1cbf}', Like::System) => return &[".georgian"],
+            ('\u{590}'..='\u{5ff}', Like::Mono) => return &["courier new"],
+            _ => {}
+        }
+        match (c, like == Like::Serif) {
             ('\u{2e80}'..='\u{303f}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{fe30}'..='\u{fe4f}' | '\u{ff00}'..='\u{ff60}', false) => &[".han"],
             ('\u{2e80}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{fe30}'..='\u{fe4f}' | '\u{ff00}'..='\u{ff60}', true) => &["songti sc"],
             ('\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7af}', false) => &["apple sd gothic neo"],
@@ -213,7 +346,7 @@ mod own {
 }
 #[cfg(not(target_os = "macos"))]
 mod own {
-    use super::Member;
+    use super::{Like, Member};
     use breener_css::style::Script;
     pub const FOLDERS: &[&str] = &["/usr/share/fonts/"];
     pub const FAMILIES: &[(&str, &[Member])] = &[
@@ -229,7 +362,7 @@ mod own {
     pub fn plain(_: Script) -> [&'static str; 2] {
         ["noto serif", "noto sans"]
     }
-    pub fn first_for(_: char, _: bool) -> &'static [&'static str] {
+    pub fn first_for(_: char, _: Like) -> &'static [&'static str] {
         &[]
     }
     pub const MONO: &str = "dejavu sans mono";
@@ -252,11 +385,24 @@ mod own {
 }
 pub use own::*;
 
-/// Whether the letters of a family have feet. None if the system does not have it.
-pub fn is_serif(family: &str) -> Option<bool> {
+/// What the letters of a font are like, for the choice of others beside it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Like {
+    Serif,
+    Sans,
+    Mono,
+    /// The system's own.
+    System,
+}
+/// None if the system does not have this family.
+pub fn like(family: &str) -> Option<Like> {
     const FEET: &[&str] = &["times", "times new roman", "georgia", "palatino", "baskerville", "didot", "hoefler text", "charter", "cochin", "american typewriter", "rockwell", "big caslon", "bodoni 72", "iowan old style", "courier", "courier new"];
     let there = FAMILIES.iter().any(|f| f.0 == family) || SAME.iter().any(|f| f.0 == family);
-    there.then(|| FEET.contains(&family))
+    there.then(|| match family {
+        "menlo" | "monaco" | "courier" | "courier new" => Like::Mono,
+        _ if FEET.contains(&family) => Like::Serif,
+        _ => Like::Sans,
+    })
 }
 
 const WEIGHTS: usize = 10;

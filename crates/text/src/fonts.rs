@@ -2,6 +2,7 @@
 
 use crate::vary::{letters, vary, Want};
 use crate::woff::{build, Table};
+use crate::system::Like;
 use crate::{color, kerned, system};
 use breener_css::style::{Family, Script};
 use breener_css::{FontFace, NamedForms, Style};
@@ -402,17 +403,16 @@ impl Fonts {
         let inside = |r: &[(u32, u32)]| r.is_empty() || r.iter().any(|r| r.0 <= c as u32 && c as u32 <= r.1);
         let own = chain.faces.iter().find(|(f, r)| inside(r) && self.has(*f, c, spec.size)).map(|f| f.0);
         let found = own.or_else(|| {
-            let serif = spec.families.iter().rev().find_map(|f| match f {
-                Family::Serif | Family::SystemSerif => Some(true),
-                Family::Name(_) => None,
-                _ => Some(false),
-            }).or_else(|| spec.families.iter().find_map(|f| match f {
-                // A list without such a word goes on as its first font looks.
-                Family::Name(n) => system::is_serif(&n.to_lowercase()),
-                _ => None,
-            })).unwrap_or(true);
-            let own = if spec.script == Script::Other { None } else { Some(system::plain(spec.script)[usize::from(!serif)]) };
-            own.iter().chain(system::first_for(c, serif)).chain(system::FALLBACK).find_map(|f| self.system(f, spec.weight, spec.italic, spec.size).filter(|f| self.has(*f, c, spec.size)))
+            // The first font that is there decides what the others are like.
+            let like = spec.families.iter().find_map(|f| match f {
+                Family::Serif | Family::SystemSerif | Family::Cursive => Some(Like::Serif),
+                Family::Name(n) => system::like(&n.to_lowercase()),
+                Family::System | Family::Rounded => Some(Like::System),
+                Family::Mono | Family::Code => Some(Like::Mono),
+                _ => Some(Like::Sans),
+            }).unwrap_or(Like::Serif);
+            let own = if spec.script == Script::Other { None } else { Some(system::plain(spec.script)[usize::from(like != Like::Serif)]) };
+            own.iter().chain(system::first_for(c, like)).chain(system::FALLBACK).find_map(|f| self.system(f, spec.weight, spec.italic, spec.size).filter(|f| self.has(*f, c, spec.size)))
         }).or_else(|| {
             let is_picture = c as u32 >= 0x2000 && self.colored().is_some_and(|f| f.has(c));
             is_picture.then_some(Face { number: COLOR, ..Face::default() })

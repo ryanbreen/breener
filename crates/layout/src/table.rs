@@ -576,6 +576,20 @@ fn grow(columns: &mut [Column], want: f32, get: impl Fn(&Column) -> f32, set: im
         }
         return grow_by(columns, want - have, get, set);
     }
+    if parts > 0.0 {
+        // Each takes its part, but for those that are wider already.
+        let mut wide = vec![false; columns.len()];
+        loop {
+            let of = |is: bool, f: &dyn Fn(&Column) -> f32| columns.iter().zip(&wide).filter(|c| *c.1 == is).map(|c| f(c.0)).sum::<f32>();
+            let scale = (want - of(true, &get)) / of(false, &|c| c.part);
+            let more: Vec<usize> = (0..columns.len()).filter(|n| !wide[*n] && get(&columns[*n]) > columns[*n].part * scale).collect();
+            if more.is_empty() {
+                columns.iter_mut().zip(&wide).filter(|c| !*c.1).for_each(|(c, _)| set(c, c.part * scale));
+                return;
+            }
+            more.into_iter().for_each(|n| wide[n] = true);
+        }
+    }
     grow_by(columns, add, get, set)
 }
 
