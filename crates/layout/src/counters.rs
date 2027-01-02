@@ -5,26 +5,109 @@ use std::rc::Rc;
 struct Counter {
     name: Rc<str>,
     value: i32,
-    /// How deep the element that made it is.
+    /// How deep the element that made it is, and the number of that element in the order of the text.
     depth: usize,
+    made: u32,
+    /// Nobody made it, and an element before this one could have.
+    alone: bool,
+}
+/// A counter that somebody read: its name, whether all of that name were read, and the values.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Read {
+    pub name: Rc<str>,
+    pub all: bool,
+    pub values: Vec<i32>,
+    /// The element that made the outermost one of them.
+    made: u32,
+}
+impl Read {
+    /// Whether it was read from an element that came before the one with this number.
+    pub fn is_from_before(&self, number: u32) -> bool {
+        self.made < number
+    }
 }
 #[derive(Default)]
-pub struct Counters(Vec<Counter>);
+pub struct Counters {
+    all: Vec<Counter>,
+    /// The number of the element that is at work.
+    pub now: u32,
+    /// The lowest number of an element whose counter was changed, and what was read.
+    pub wrote: u32,
+    pub reads: Vec<Read>,
+}
 
 impl Counters {
     /// Make a counter at an element. One that a sibling made is used again.
     pub fn reset(&mut self, name: &Rc<str>, value: i32, depth: usize) {
-        match self.0.iter_mut().rev().find(|c| c.name == *name) {
-            Some(c) if c.depth == depth => c.value = value,
-            _ => self.0.push(Counter { name: name.clone(), value, depth }),
+        match self.all.iter_mut().rev().find(|c| c.name == *name) {
+            Some(c) if c.depth == depth => {
+                (c.value, c.alone) = (value, false);
+                // The element that did this last is the one that the counter begins at.
+                if c.made != self.now {
+                    self.wrote = self.wrote.min(c.made);
+                    c.made = self.now;
+                }
+            }
+            _ => self.all.push(Counter { name: name.clone(), value, depth, made: self.now, alone: false }),
         }
     }
     fn own(&mut self, name: &Rc<str>, depth: usize) -> &mut i32 {
-        let at = self.0.iter().rposition(|c| c.name == *name).unwrap_or_else(|| {
-            self.0.push(Counter { name: name.clone(), value: 0, depth });
-            self.0.len() - 1
+        let at = self.all.iter().rposition(|c| c.name == *name).unwrap_or_else(|| {
+            // That there was none before is something that was read.
+            self.wrote = 0;
+            self.all.push(Counter { name: name.clone(), value: 0, depth, made: self.now, alone: true });
+            self.all.len() - 1
         });
-        &mut self.0[at].value
+        self.wrote = self.wrote.min(self.all[at].made);
+        &mut self.all[at].value
+    }
+    fn look(&self, name: &str, all: bool) -> Read {
+        let mut read = Read { name: name.into(), all, values: vec![], made: 0 };
+        for c in self.all.iter().rev().filter(|c| &*c.name == name) {
+            read.values.push(c.value);
+            read.made = if c.alone { 0 } else { c.made };
+            if !all {
+                break;
+            }
+        }
+        // One outside of them all would change this as well.
+        if all || read.values.is_empty() {
+            read.made = 0;
+        }
+        read.values.reverse();
+        read
+    }
+    /// Whether these were read as they are now. If so, they count as read.
+    pub fn same(&mut self, reads: &[Read]) -> bool {
+        let now: Vec<Read> = reads.iter().map(|r| self.look(&r.name, r.all)).collect();
+        let same = now.iter().zip(reads).all(|(n, r)| n.values == r.values);
+        if same {
+            self.reads.extend(now);
+        }
+        same
+    }
+    /// What was read that an element with this number did not make, or anything in it.
+    pub fn outer_reads(&self, number: u32) -> Vec<Read> {
+        let mut out: Vec<Read> = vec![];
+        for r in self.reads.iter().filter(|r| r.made < number) {
+            if !out.contains(r) {
+                out.push(r.clone());
+            }
+        }
+        out
+    }
+    /// The counters that an element made, as they are now.
+    pub fn made_by(&self, number: u32) -> Vec<(Rc<str>, i32)> {
+        self.all.iter().filter(|c| c.made == number).map(|c| (c.name.clone(), c.value)).collect()
+    }
+    /// The values that the counters of the element at work had when it ended.
+    pub fn ended(&mut self, values: &[(Rc<str>, i32)]) {
+        let now = self.now;
+        for (name, value) in values {
+            if let Some(c) = self.all.iter_mut().rev().find(|c| c.made == now && c.name == *name) {
+                c.value = *value;
+            }
+        }
     }
     pub fn add(&mut self, name: &Rc<str>, by: i32, depth: usize) {
         let own = self.own(name, depth);
@@ -33,18 +116,23 @@ impl Counters {
     pub fn set(&mut self, name: &Rc<str>, value: i32, depth: usize) {
         *self.own(name, depth) = value;
     }
-    pub fn get(&self, name: &str) -> i32 {
-        self.0.iter().rev().find(|c| &*c.name == name).map_or(0, |c| c.value)
+    pub fn get(&mut self, name: &str) -> i32 {
+        let read = self.look(name, false);
+        let value = read.values.last().copied().unwrap_or(0);
+        self.reads.push(read);
+        value
     }
     /// The values of all counters of a name, from the outer one on. There is always one.
-    pub fn all(&self, name: &str) -> Vec<i32> {
-        let all: Vec<i32> = self.0.iter().filter(|c| &*c.name == name).map(|c| c.value).collect();
+    pub fn all(&mut self, name: &str) -> Vec<i32> {
+        let read = self.look(name, true);
+        let all = read.values.clone();
+        self.reads.push(read);
         if all.is_empty() { vec![0] } else { all }
     }
     /// An element with children of this depth ends: their counters go.
     pub fn leave(&mut self, depth: usize) {
-        while self.0.last().is_some_and(|c| c.depth > depth) {
-            self.0.pop();
+        while self.all.last().is_some_and(|c| c.depth > depth) {
+            self.all.pop();
         }
     }
 }

@@ -164,6 +164,15 @@ fn block_of(t: &[Token], at: usize) -> (&[Token], usize) {
     (&t[at + 1..if closed { end - 1 } else { end }.max(at + 1)], end)
 }
 
+/// Each declaration of a text that has nothing else.
+pub(crate) fn each_declaration(t: &[Token], f: &mut dyn FnMut(&[Token])) {
+    items(t, &mut |item| {
+        if let Item::Decl(t) = item {
+            f(t);
+        }
+    });
+}
+
 /// The declarations and rules in a block (section 5.5.4 of CSS Syntax).
 fn items<'a>(t: &'a [Token], each: &mut dyn FnMut(Item<'a>)) {
     let mut n = 0;
@@ -495,6 +504,11 @@ fn ranges(t: &[Token]) -> Vec<(u32, u32)> {
     }).collect()
 }
 
+/// Whether the cascade knows what a condition of `@supports`, or what `CSS.supports` was asked, names.
+pub fn knows(text: &str) -> bool {
+    let (t, reader) = (crate::syntax::tokens(text), Reader::default());
+    Cond::read(&t, true).and_then(|c| c.holds(&|t| supports(t, &reader))) == Some(true)
+}
 fn supports(t: &[Token], reader: &Reader) -> Option<bool> {
     match t {
         [Token::Function(f), inside @ ..] => {

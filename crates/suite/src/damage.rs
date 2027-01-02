@@ -129,7 +129,7 @@ const SELECTORS: &[&str] = &[
     ":where(.a)", "a:hover", ":nth-last-of-type(99999999999)", "&", ":host", "..", "div,", "*|*", "svg|g", "::-webkit-thing", "table *", "tr:nth-child(odd) td",
 ];
 
-fn declarations(c: &mut Chance, most: usize) -> String {
+pub fn declarations(c: &mut Chance, most: usize) -> String {
     let mut out = String::new();
     for _ in 0..1 + c.below(most) {
         let (name, value) = match c.below(10) {
@@ -167,7 +167,7 @@ fn sheet(c: &mut Chance) -> String {
     }
     out
 }
-fn attributes(c: &mut Chance) -> String {
+pub fn attributes(c: &mut Chance) -> String {
     let mut out = String::new();
     while c.is(45) {
         match c.below(8) {
@@ -213,7 +213,7 @@ pub fn page(seed: u64) -> String {
 fn show(text: Vec<u8>, kind: &str) -> usize {
     let (to, from) = channel();
     let view = View { w: 800.0, h: 600.0, scale: 1.0, dark: false };
-    for m in [ToPage::Open { url: "http://wpt.test/x".into(), view }, ToPage::Head { id: 0, url: "http://wpt.test/x".into(), status: 200, kind: kind.into() }, ToPage::Body { id: 0, part: Bytes(text) }, ToPage::End { id: 0, error: None }] {
+    for m in [ToPage::Open { url: "http://wpt.test/x".into(), view }, ToPage::Head { id: 0, url: "http://wpt.test/x".into(), status: 200, kind: kind.into(), headers: vec![] }, ToPage::Body { id: 0, part: Bytes(text) }, ToPage::End { id: 0, error: None }] {
         let _ = to.send(m);
     }
     let count = Rc::new(Cell::new(0));
@@ -229,7 +229,7 @@ fn show(text: Vec<u8>, kind: &str) -> usize {
             }
             _ => {}
         }
-    }));
+    }), breener_page::Options::default());
     count.get()
 }
 
@@ -242,7 +242,7 @@ struct Work {
 }
 
 /// Do EACH for the numbers from FIRST to END on all processors. A panic is noted, and an endless loop ends it all.
-fn many(most: usize, first: u64, end: u64, each: impl Fn(u64) + Send + Sync + 'static) -> bool {
+pub fn many(most: usize, first: u64, end: u64, each: impl Fn(u64) + Send + Sync + 'static) -> bool {
     thread_local! { static PLACE: Cell<Option<String>> = const { Cell::new(None) } }
     std::panic::set_hook(Box::new(|i| PLACE.set(i.location().map(|l| format!("{l}: {}", i.payload().downcast_ref::<String>().map(String::as_str).or(i.payload().downcast_ref::<&str>().copied()).unwrap_or(""))))));
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(most));

@@ -36,11 +36,11 @@ pub fn matrix(s: &Style, (x, y): (f32, f32), (w, h): (f32, f32)) -> Option<Matri
     (all.iter().all(|n| n.is_finite() && n.abs() < 1e6) && all != SAME).then_some(all)
 }
 
-fn go(m: &Matrix, (x, y): (f32, f32)) -> (f32, f32) {
+pub fn go(m: &Matrix, (x, y): (f32, f32)) -> (f32, f32) {
     (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
 }
 /// The box around a rectangle that was turned.
-fn around(m: &Matrix, r: &Rect) -> Rect {
+pub fn around(m: &Matrix, r: &Rect) -> Rect {
     let all = corners(r).map(|p| go(m, p));
     let low = all.iter().fold((f32::MAX, f32::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
     let high = all.iter().fold((f32::MIN, f32::MIN), |a, p| (a.0.max(p.0), a.1.max(p.1)));

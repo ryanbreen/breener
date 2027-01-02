@@ -32,7 +32,7 @@ wire! {
     }
 }
 
-/// The fields that are kept. All others say nothing about a later use.
+/// The fields that a server says anew when its file is still the same.
 const FIELDS: [&str; 10] = ["content-type", "location", "cache-control", "expires", "date", "age", "last-modified", "etag", "vary", "pragma"];
 
 /// The name of a file for an address, as one site uses it.
@@ -51,7 +51,7 @@ fn parts(field: &str) -> impl Iterator<Item = (String, Option<&str>)> {
 
 impl Kept {
     pub fn new(url: &str, answer: &Answer, asked: i64, came: i64) -> Self {
-        let mut headers: Vec<(String, String)> = answer.headers.iter().filter(|h| FIELDS.contains(&&*h.0)).cloned().collect();
+        let mut headers: Vec<(String, String)> = answer.headers.iter().filter(|h| !matches!(&*h.0, SPACE | "set-cookie" | "set-cookie2" | "connection" | "keep-alive" | "transfer-encoding")).cloned().collect();
         let space = match answer.space {
             Space::Public => "public",
             Space::Private => "private",

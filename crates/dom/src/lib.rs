@@ -3,9 +3,13 @@
 //! docs/design.md says what hangs on this.
 
 mod atom;
+mod change;
 mod print;
 
+use std::collections::HashMap;
+
 pub use atom::{a, Atom};
+pub use change::{Change, Shadow};
 pub use print::tree;
 
 /// The name of a node.
@@ -20,6 +24,13 @@ impl NodeId {
     pub fn index(self) -> usize {
         self.place as usize
     }
+    /// The name as one number, for whoever keeps names as numbers.
+    pub fn number(self) -> u64 {
+        u64::from(self.turn) << 32 | u64::from(self.place)
+    }
+    pub fn from_number(n: u64) -> Self {
+        Self { place: n as u32, turn: (n >> 32) as u32 }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -27,6 +38,27 @@ pub enum Ns {
     Html,
     Svg,
     MathMl,
+    /// One that a script named, or none at all, which is the empty name.
+    Other(Atom),
+}
+impl Ns {
+    pub fn of(url: &str) -> Self {
+        match url {
+            "http://www.w3.org/1999/xhtml" => Ns::Html,
+            "http://www.w3.org/2000/svg" => Ns::Svg,
+            "http://www.w3.org/1998/Math/MathML" => Ns::MathMl,
+            other => Ns::Other(Atom::new(other)),
+        }
+    }
+    /// The address that names it, or None for no namespace.
+    pub fn url(self) -> Option<&'static str> {
+        match self {
+            Ns::Html => Some("http://www.w3.org/1999/xhtml"),
+            Ns::Svg => Some("http://www.w3.org/2000/svg"),
+            Ns::MathMl => Some("http://www.w3.org/1998/Math/MathML"),
+            Ns::Other(name) => Some(name.as_str()).filter(|n| !n.is_empty()),
+        }
+    }
 }
 
 /// The namespace of an attribute, which only some of SVG's and MathML's have.
@@ -36,25 +68,117 @@ pub enum AttrNs {
     Xlink,
     Xml,
     Xmlns,
+    Other(Atom),
+}
+impl AttrNs {
+    pub fn of(url: &str) -> Self {
+        match url {
+            "" => AttrNs::None,
+            "http://www.w3.org/1999/xlink" => AttrNs::Xlink,
+            "http://www.w3.org/XML/1998/namespace" => AttrNs::Xml,
+            "http://www.w3.org/2000/xmlns/" => AttrNs::Xmlns,
+            other => AttrNs::Other(Atom::new(other)),
+        }
+    }
+    pub fn url(self) -> Option<&'static str> {
+        match self {
+            AttrNs::None => None,
+            AttrNs::Xlink => Some("http://www.w3.org/1999/xlink"),
+            AttrNs::Xml => Some("http://www.w3.org/XML/1998/namespace"),
+            AttrNs::Xmlns => Some("http://www.w3.org/2000/xmlns/"),
+            AttrNs::Other(name) => Some(name.as_str()),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Attr {
     pub ns: AttrNs,
+    /// Empty when there is none.
+    pub prefix: Atom,
     /// The name without a prefix.
     pub name: Atom,
     pub value: Box<str>,
+}
+impl Attr {
+    pub fn plain(name: Atom, value: &str) -> Self {
+        Self { ns: AttrNs::None, prefix: a::EMPTY, name, value: value.into() }
+    }
+    /// The name with its prefix.
+    pub fn full_name(&self) -> String {
+        joined(self.prefix, self.name)
+    }
+    fn is_called(&self, name: &str) -> bool {
+        if self.prefix == a::EMPTY { self.name.as_str() == name } else { self.full_name() == name }
+    }
+}
+fn joined(prefix: Atom, name: Atom) -> String {
+    if prefix == a::EMPTY { name.as_str().to_owned() } else { format!("{prefix}:{name}") }
+}
+
+/// How far a custom element has come (HTML, section 4.13).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Custom {
+    /// An element of the standard, or one without a name that a class could have.
+    #[default]
+    No,
+    /// It waits for its class.
+    Undefined,
+    Failed,
+    /// The number of its definition.
+    Defined(u32),
+}
+
+/// What an element has besides its attributes, once a person or a script gave it that.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct State {
+    /// What a field says now.
+    pub value: Option<Box<str>>,
+    pub checked: Option<bool>,
+    pub indeterminate: bool,
+    /// Where the text of a field is chosen, in characters.
+    pub chosen: Option<(u32, u32)>,
+    /// What `is` said when the element was made.
+    pub is: Option<Box<str>>,
+    /// A dialog that is open above everything, and a popover that is shown.
+    pub modal: bool,
+    pub popover: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Element {
     pub ns: Ns,
+    pub prefix: Atom,
     pub name: Atom,
     pub attrs: Vec<Attr>,
     /// The fragment that holds what a `template` has.
     pub contents: Option<NodeId>,
+    /// The root of the tree that is shown in the place of what the element has.
+    pub shadow: Option<NodeId>,
+    pub custom: Custom,
+    pub state: Option<Box<State>>,
 }
 impl Element {
+    pub fn new(ns: Ns, name: Atom, attrs: Vec<Attr>) -> Self {
+        Self { ns, prefix: a::EMPTY, name, attrs, contents: None, shadow: None, custom: Custom::No, state: None }
+    }
+    pub fn full_name(&self) -> String {
+        joined(self.prefix, self.name)
+    }
+    /// An attribute by its whole name, as most functions for scripts take it.
+    pub fn named(&self, name: &str) -> Option<&Attr> {
+        self.attrs.iter().find(|at| at.is_called(name))
+    }
+    pub fn in_space(&self, ns: AttrNs, name: &str) -> Option<&Attr> {
+        self.attrs.iter().find(|at| at.ns == ns && at.name.as_str() == name)
+    }
+    pub fn state(&mut self) -> &mut State {
+        self.state.get_or_insert_with(Box::default)
+    }
+    /// Whether a box or a round button is ticked, by hand or as the page said at first.
+    pub fn is_checked(&self) -> bool {
+        self.state.as_ref().and_then(|s| s.checked).unwrap_or_else(|| self.attr(a::CHECKED).is_some())
+    }
     pub fn attr(&self, name: Atom) -> Option<&str> {
         self.attrs.iter().find(|at| at.name == name && at.ns == AttrNs::None).map(|at| &*at.value)
     }
@@ -95,6 +219,8 @@ struct Node {
     next: u32,
     first: u32,
     last: u32,
+    /// The place of the document that it belongs to.
+    doc: u32,
     kind: Kind,
 }
 const NONE: u32 = u32::MAX;
@@ -114,6 +240,11 @@ pub struct Document {
     /// Places whose nodes went away.
     free: Vec<u32>,
     pub quirks: Quirks,
+    /// It counts up with everything that changes.
+    version: u64,
+    /// What changed since somebody took the list, or None when nobody wants it.
+    log: Option<Vec<Change>>,
+    shadows: HashMap<NodeId, Shadow>,
 }
 
 impl Default for Document {
@@ -124,7 +255,7 @@ impl Default for Document {
 
 impl Document {
     pub fn new() -> Self {
-        let mut own = Self { nodes: Vec::new(), free: Vec::new(), quirks: Quirks::No };
+        let mut own = Self { nodes: Vec::new(), free: Vec::new(), quirks: Quirks::No, version: 1, log: None, shadows: HashMap::new() };
         own.create(Kind::Document);
         own
     }
@@ -142,18 +273,22 @@ impl Document {
 
     /// A node that is in no tree yet.
     pub fn create(&mut self, kind: Kind) -> NodeId {
-        let empty = |turn| Node { turn, parent: NONE, prev: NONE, next: NONE, first: NONE, last: NONE, kind: Kind::Fragment };
+        let is_document = matches!(kind, Kind::Document);
+        let empty = |turn| Node { turn, parent: NONE, prev: NONE, next: NONE, first: NONE, last: NONE, doc: 0, kind: Kind::Fragment };
         let place = self.free.pop().unwrap_or_else(|| {
             self.nodes.push(empty(0));
             (self.nodes.len() - 1) as u32
         });
         let node = &mut self.nodes[place as usize];
         *node = Node { kind, ..empty(node.turn) };
+        if is_document {
+            node.doc = place;
+        }
         NodeId { place, turn: node.turn }
     }
     pub fn element(&mut self, ns: Ns, name: Atom, attrs: Vec<Attr>) -> NodeId {
         let contents = (ns == Ns::Html && name == a::TEMPLATE).then(|| self.create(Kind::Fragment));
-        self.create(Kind::Element(Box::new(Element { ns, name, attrs, contents })))
+        self.create(Kind::Element(Box::new(Element { contents, ..Element::new(ns, name, attrs) })))
     }
 
     fn at(&self, id: NodeId) -> &Node {
@@ -241,6 +376,7 @@ impl Document {
     pub fn insert(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>) {
         debug_assert!(parent != child && self.ancestors(parent).all(|n| n != child));
         self.detach(child);
+        self.note_insert(parent, child);
         let next = before.map_or(NONE, |b| b.place);
         let prev = if next == NONE { self.nodes[parent.index()].last } else { self.nodes[next as usize].prev };
         let node = &mut self.nodes[child.index()];
@@ -263,6 +399,7 @@ impl Document {
         if parent == NONE {
             return;
         }
+        self.note_remove(id);
         match prev {
             NONE => self.nodes[parent as usize].first = next,
             p => self.nodes[p as usize].next = next,
@@ -284,9 +421,11 @@ impl Document {
             let children: Vec<NodeId> = self.children(here).collect();
             gone.extend(children);
             gone.extend(self.el(here).and_then(|e| e.contents));
+            gone.extend(self.el(here).and_then(|e| e.shadow));
             n += 1;
         }
         for id in gone {
+            self.shadows.remove(&id);
             let node = &mut self.nodes[id.index()];
             node.turn = node.turn.wrapping_add(1);
             node.kind = Kind::Fragment;
@@ -299,9 +438,12 @@ impl Document {
             Some(b) => self.prev(b),
             None => self.last(parent),
         };
-        if let Some(Kind::Text(own)) = prev.map(|p| &mut self.nodes[p.index()].kind) {
-            own.push_str(text);
-            return;
+        if let Some(p) = prev {
+            if let Kind::Text(own) = &mut self.nodes[p.index()].kind {
+                own.push_str(text);
+                self.note(Change::Text(p));
+                return;
+            }
         }
         let node = self.create(Kind::Text(text.into()));
         self.insert(parent, node, before);
@@ -315,6 +457,10 @@ impl Document {
             }
         }
         out
+    }
+    /// The text of an element itself, without that of the elements in it.
+    pub fn own_text(&self, id: NodeId) -> String {
+        self.children(id).filter_map(|n| if let Kind::Text(t) = self.kind(n) { Some(t.as_str()) } else { None }).collect()
     }
     /// The element at the top.
     pub fn html(&self) -> Option<NodeId> {

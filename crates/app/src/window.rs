@@ -1,10 +1,10 @@
 //! The window: the address line, the tabs, and the page between them and the pointer.
 
-use crate::browser::{Browser, Options};
+use crate::browser::{Browser, Options, Said};
 use crate::draw::{self, Mark, Place, Tools};
 use crate::icons;
 use crate::words::Words;
-use breener_page::scene::{Item, Layer, Scene};
+use breener_page::scene::{Held, Item, Layer, Move, Scene, ToPage};
 use breener_url::Url;
 use breengel::app::{self, App, Ui, UiEvent};
 use breengel::tree::{Flag, Node, Role, Tree};
@@ -97,6 +97,76 @@ enum Action {
     Travel(isize),
     Reload,
     All,
+    Choose(u32),
+}
+
+/// A key that the page was asked about.
+struct Asked {
+    key: Key,
+    held: [bool; 4],
+    text: String,
+}
+impl Asked {
+    fn of(k: &KeyInput<'_>) -> Self {
+        Self { key: k.key, held: [k.shift, k.ctrl, k.alt, k.logo], text: k.text.to_owned() }
+    }
+    fn input(&self) -> KeyInput<'_> {
+        let [shift, ctrl, alt, logo] = self.held;
+        KeyInput { text: &self.text, ..KeyInput::new(self.key).with_modifiers(shift, ctrl, alt, logo) }
+    }
+}
+/// A key as scripts know it: what it says, and where it is.
+fn named(k: &KeyInput<'_>) -> (String, String) {
+    let same = |n: &str| (n.to_owned(), n.to_owned());
+    match k.key {
+        Key::Left => same("ArrowLeft"),
+        Key::Right => same("ArrowRight"),
+        Key::Up => same("ArrowUp"),
+        Key::Down => same("ArrowDown"),
+        Key::Home => same("Home"),
+        Key::End => same("End"),
+        Key::Enter => same("Enter"),
+        Key::Escape => same("Escape"),
+        Key::Tab => same("Tab"),
+        Key::Space => (" ".into(), "Space".into()),
+        Key::Backspace => same("Backspace"),
+        Key::Insert => same("Insert"),
+        Key::Delete => same("Delete"),
+        Key::PageUp => same("PageUp"),
+        Key::PageDown => same("PageDown"),
+        Key::F(n) => same(&format!("F{n}")),
+        Key::Char => {
+            let c = k.text.chars().next().unwrap_or('\0');
+            // The places are those of an American keyboard, as the window does not know others.
+            const SIGNS: [(&str, &str); 11] = [
+                ("-_", "Minus"), ("=+", "Equal"), ("[{", "BracketLeft"), ("]}", "BracketRight"), ("\\|", "Backslash"), (";:", "Semicolon"),
+                ("'\"", "Quote"), ("`~", "Backquote"), (",<", "Comma"), (".>", "Period"), ("/?", "Slash"),
+            ];
+            let code = if c.is_ascii_alphabetic() {
+                format!("Key{}", c.to_ascii_uppercase())
+            } else if c.is_ascii_digit() {
+                format!("Digit{c}")
+            } else if let Some(n) = ")!@#$%^&*(".find(c) {
+                format!("Digit{n}")
+            } else {
+                SIGNS.iter().find(|s| s.0.contains(c)).map_or(String::new(), |s| s.1.to_owned())
+            };
+            (k.text.to_owned(), code)
+        }
+    }
+}
+/// The shape of the pointer for a word of CSS.
+fn shape_of(name: &str) -> Shape {
+    match name {
+        "pointer" => Shape::Hand,
+        "text" | "vertical-text" => Shape::Text,
+        "ew-resize" | "col-resize" | "e-resize" | "w-resize" => Shape::ResizeColumns,
+        "ns-resize" | "row-resize" | "n-resize" | "s-resize" => Shape::ResizeRows,
+        "nwse-resize" | "nw-resize" | "se-resize" => Shape::ResizeFalling,
+        "nesw-resize" | "ne-resize" | "sw-resize" => Shape::ResizeRising,
+        "none" => Shape::Hidden,
+        _ => Shape::Arrow,
+    }
 }
 
 pub struct Window {
@@ -121,6 +191,13 @@ pub struct Window {
     find: Option<Find>,
     focus: Focus,
     menu: Option<(ContextMenu, Vec<Action>)>,
+    /// The keys and the turns of the wheel that the page has not answered yet.
+    keys: std::collections::VecDeque<Asked>,
+    wheels: std::collections::VecDeque<(f32, f32, Phase)>,
+    /// Where a menu opens if the page does not mind.
+    menu_at: Option<(i32, i32)>,
+    /// Whether the pointer was over the page the last time.
+    over: bool,
     tooltip: Tooltip,
     hover: Option<String>,
     press: Option<Press>,
@@ -230,6 +307,10 @@ impl Window {
             find: None,
             focus,
             menu: None,
+            keys: std::collections::VecDeque::new(),
+            wheels: std::collections::VecDeque::new(),
+            menu_at: None,
+            over: false,
             tooltip: Tooltip::new(none),
             hover: None,
             press: None,
@@ -324,9 +405,11 @@ impl Window {
             }
         }
         self.bar.set_selected(self.b.shown);
+        self.b.tell_seen();
         let Some(t) = self.b.tab() else { return };
         if self.seen.0 != t.number {
             self.goal = None;
+            (self.keys.clear(), self.wheels.clear());
             (self.chosen, self.press, self.hover) = (None, None, None);
             self.shown.push('\0');
         }
@@ -703,6 +786,7 @@ impl Window {
             Action::Travel(by) => self.b.travel(self.b.shown, by),
             Action::Reload => self.b.reload(self.b.shown),
             Action::All => self.choose_all(),
+            Action::Choose(n) => self.b.act(ToPage::Chose { option: Some(n) }),
         }
     }
     fn choose_all(&mut self) {
@@ -713,7 +797,7 @@ impl Window {
 
     /// Scroll by this much, softly.
     fn glide(&mut self, by: f32) {
-        let Some(t) = self.b.tab() else { return };
+        let Some(t) = self.b.tab().filter(|t| !t.scene.still[1]) else { return };
         let most = (t.scene.h - self.b.room(self.b.shown).1).max(0.0);
         self.goal = Some((self.goal.unwrap_or(t.scroll.1) + by).clamp(0.0, most));
     }
@@ -721,13 +805,13 @@ impl Window {
         let hit = self.hit(self.at.0, self.at.1);
         let at = self.b.shown;
         let Some(t) = self.b.tab_mut() else { return false };
-        let (dx, dy) = (dx / t.zoom, dy / t.zoom);
+        let (dx, dy, still) = (dx / t.zoom, dy / t.zoom, t.scene.still);
         // A part that scrolls by itself takes what it can.
         if let Some((id, most)) = hit.scroller {
-            let now = t.scrollers.entry(id).or_default();
+            let now = t.scrollers.get(&id).copied().unwrap_or_default();
             let next = ((now.0 - dx).clamp(0.0, most.0.max(0.0)), (now.1 - dy).clamp(0.0, most.1.max(0.0)));
             if (next.1 - now.1).abs() > 0.01 || dy == 0.0 && (next.0 - now.0).abs() > 0.01 {
-                *now = next;
+                self.b.scroll_part(at, id, next);
                 return true;
             }
         }
@@ -738,8 +822,8 @@ impl Window {
         }
         self.goal = None;
         // Fingers that go down are not meant to go across.
-        let across = dx.abs() > dy.abs() && self.b.scroll_across(at, sx - dx);
-        let down = dy != 0.0 && self.b.scroll_to(at, sy - dy);
+        let across = dx.abs() > dy.abs() && !still[0] && self.b.scroll_across(at, sx - dx);
+        let down = dy != 0.0 && !still[1] && self.b.scroll_to(at, sy - dy);
         across || down
     }
 
@@ -749,7 +833,7 @@ impl Window {
     fn bar_rect(&self) -> Option<Rect> {
         let t = self.b.tab()?;
         let (room, page) = (self.b.room(self.b.shown).1, self.page());
-        if t.scene.h <= room + 0.5 {
+        if t.scene.h <= room + 0.5 || t.scene.still[1] {
             return None;
         }
         let high = (page.h as f32 * room / t.scene.h).max(36.0).min(page.h as f32 - 4.0);
@@ -897,7 +981,11 @@ impl Window {
         }
         let hit = self.hit(at.0, at.1);
         let link = self.link(&hit);
-        if inside && self.press.as_ref().is_none_or(|p| !p.moved) {
+        let hears = self.b.tab().map(|t| t.hears()).unwrap_or_default();
+        let own = self.b.tab().filter(|_| hears.pointer).map(|t| t.cursor().to_owned()).filter(|c| !matches!(&**c, "" | "auto"));
+        if let Some(own) = own.filter(|_| inside && self.press.as_ref().is_none_or(|p| !p.moved)) {
+            pointer::want(shape_of(&own));
+        } else if inside && self.press.as_ref().is_none_or(|p| !p.moved) {
             pointer::want(if link.is_some() || hit.press.is_some() { Shape::Hand } else if hit.text { Shape::Text } else { Shape::Arrow });
         } else if self.press.is_some() {
             pointer::want(Shape::Text);
@@ -910,7 +998,13 @@ impl Window {
             let near = (at.0 - self.clicks.2.0).abs() < 4 && (at.1 - self.clicks.2.1).abs() < 4;
             let many = if near && i.time_ms.saturating_sub(self.clicks.1) < 450 { self.clicks.0 % 3 + 1 } else { 1 };
             self.clicks = (many, i.time_ms, at);
-            if let Some(n) = self.nearest(at.0, at.1) {
+            self.tell_pointer(Move::Down, at, 0, 1, ui);
+            if hears.pointer && self.b.tab().is_some_and(|t| t.cursor() == "text") {
+                // The text of a field is the page's own.
+                changed |= self.chosen.take().is_some();
+                self.mark();
+                self.press = None;
+            } else if let Some(n) = self.nearest(at.0, at.1) {
                 let words = self.words();
                 let held = ui.modifiers();
                 let from = match (many, self.chosen) {
@@ -938,6 +1032,14 @@ impl Window {
                 }
             }
         }
+        if !i.mouse_pressed && !i.mouse_released && (inside || self.over || i.mouse_down) {
+            self.tell_pointer(if inside || i.mouse_down { Move::Move } else { Move::Leave }, at, 0, i.mouse_down.into(), ui);
+        }
+        self.over = inside;
+        if i.mouse_released && hears.pointer {
+            self.tell_pointer(Move::Up, at, 0, 0, ui);
+            self.press = None;
+        }
         if i.mouse_released {
             if let Some(p) = self.press.take() {
                 if let Some(what) = p.what.filter(|w| Some(*w) == hit.press && !p.moved && self.clicks.0 == 1) {
@@ -962,6 +1064,55 @@ impl Window {
         }
         changed
     }
+    /// Tell the page what the pointer does, if it wants to know.
+    fn tell_pointer(&mut self, what: Move, at: (i32, i32), button: u8, buttons: u8, ui: &Ui) {
+        let Some(t) = self.b.tab().filter(|t| t.hears().pointer) else { return };
+        let (page, zoom) = (self.page(), t.zoom);
+        let m = ui.modifiers();
+        let held = Held { shift: m.shift, ctrl: m.ctrl, alt: m.alt, logo: m.logo };
+        let at = ((at.0 - page.x) as f32 / zoom, (at.1 - page.y) as f32 / zoom);
+        let many = if matches!(what, Move::Down | Move::Up) { self.clicks.0 as u8 } else { 0 };
+        self.b.act(ToPage::Pointer { what, at, button, buttons, many, held });
+    }
+    /// What the page said that is for the window to do.
+    fn hear(&mut self, ui: &mut Ui) {
+        while let Some(said) = self.b.said.pop_front() {
+            match said {
+                Said::Key(taken) => {
+                    if let Some(k) = self.keys.pop_front().filter(|_| !taken) {
+                        self.page_key(&k.input(), ui);
+                    }
+                }
+                Said::Wheel(taken) => {
+                    if let Some((dx, dy, phase)) = self.wheels.pop_front().filter(|_| !taken) {
+                        self.scroll(dx, dy, phase);
+                    }
+                }
+                Said::Menu(taken) => {
+                    if let Some((x, y)) = self.menu_at.take().filter(|_| !taken) {
+                        self.open_menu(x, y);
+                    }
+                }
+                Said::Copy(text) => self.act(Action::Copy(text), ui),
+                Said::Choose(at, options) => {
+                    let (page, zoom) = (self.page(), self.b.tab().map_or(1.0, |t| t.zoom));
+                    // The page can say any place.
+                    let inside = |n: f32, most: i32| ((n * zoom) as i32).clamp(0, most.max(0));
+                    let place = Rect::new(page.x + inside(at[0], page.w), page.y + inside(at[1], page.h), inside(at[2], page.w), inside(at[3], page.h));
+                    let mut items = Vec::new();
+                    let mut actions = Vec::new();
+                    for (n, (text, (is, can))) in options.into_iter().enumerate().take(2000) {
+                        actions.push(Action::Choose(n as u32));
+                        let label = text.into_bytes();
+                        items.push(if can { MenuItem::checkable(label, actions.len() as _, Shortcut::NONE, is) } else { MenuItem::disabled(label, actions.len() as _, Shortcut::NONE) });
+                    }
+                    if !items.is_empty() {
+                        self.menu = Some((ContextMenu::open_under(items, place, 2, Rect::new(0, 0, self.size.0, self.size.1), Theme::active()), actions));
+                    }
+                }
+            }
+        }
+    }
     /// Choose the text from where the press began to here.
     fn stretch(&mut self, at: (i32, i32)) -> bool {
         let Some(n) = self.nearest(at.0, at.1) else { return false };
@@ -985,7 +1136,9 @@ impl Window {
         match event {
             MenuEvent::None => false,
             MenuEvent::Closed => {
-                self.menu = None;
+                if self.menu.take().is_some_and(|m| m.1.iter().any(|a| matches!(a, Action::Choose(_)))) {
+                    self.b.act(ToPage::Chose { option: None });
+                }
                 true
             }
             MenuEvent::Activated(n) => {
@@ -1145,6 +1298,29 @@ impl Window {
             }
             Focus::Page => {}
         }
+        let hears = self.b.tab().map(|t| t.hears()).unwrap_or_default();
+        if hears.pointer {
+            if hears.field && standard::PASTE.matches(k) {
+                if let Some(text) = libbui::clipboard::connected().and_then(|c| c.get()) {
+                    self.b.act(ToPage::Insert { text });
+                }
+                return false;
+            }
+            let own = !hears.field && (standard::COPY.matches(k) || standard::SELECT_ALL.matches(k));
+            if !own {
+                let (key, code) = named(k);
+                let held = || Held { shift: k.shift, ctrl: k.ctrl, alt: k.alt, logo: k.logo };
+                self.keys.push_back(Asked::of(k));
+                self.b.act(ToPage::Key { down: true, key: key.clone(), code: code.clone(), held: held(), again: false });
+                // The desktop does not say when a key comes up.
+                self.b.act(ToPage::Key { down: false, key, code, held: held(), again: false });
+                return false;
+            }
+        }
+        self.page_key(k, ui)
+    }
+    /// What a key does to a page that did nothing with it itself.
+    fn page_key(&mut self, k: &KeyInput<'_>, ui: &mut Ui) -> bool {
         let room = self.b.room(self.b.shown).1;
         let line = k.logo || k.ctrl;
         match k.key {
@@ -1165,8 +1341,8 @@ impl Window {
             Key::PageUp => self.glide(-room * 0.9),
             Key::PageDown => self.glide(room * 0.9),
             Key::Space if types_text(k) => self.glide(room * if k.shift { -0.9 } else { 0.9 }),
-            Key::Left => return self.b.tab().map(|t| t.scroll.0).is_some_and(|x| self.b.scroll_across(self.b.shown, x - 60.0)),
-            Key::Right => return self.b.tab().map(|t| t.scroll.0).is_some_and(|x| self.b.scroll_across(self.b.shown, x + 60.0)),
+            Key::Left => return self.b.tab().filter(|t| !t.scene.still[0]).map(|t| t.scroll.0).is_some_and(|x| self.b.scroll_across(self.b.shown, x - 60.0)),
+            Key::Right => return self.b.tab().filter(|t| !t.scene.still[0]).map(|t| t.scroll.0).is_some_and(|x| self.b.scroll_across(self.b.shown, x + 60.0)),
             Key::Tab => self.next_link(if k.shift { -1 } else { 1 }),
             Key::Enter if self.stop.is_some() => {
                 let what = self.stop.and_then(|n| stop_of(self.scene()?.items.get(n)?)?.1.err());
@@ -1231,9 +1407,21 @@ impl Window {
                 ui.poll_on(vec![breengel::system::io::PollFd::new(bell, breengel::system::io::poll_events::POLLIN)]);
                 true
             }
-            UiEvent::Poll => self.b.listen(),
+            UiEvent::Poll => {
+                let changed = self.b.listen();
+                self.hear(ui);
+                changed
+            }
             UiEvent::Pointer(i) => self.pointer(&i, ui),
-            UiEvent::SecondaryPress { x, y } => self.open_menu(x, y),
+            UiEvent::SecondaryPress { x, y } => {
+                if self.menu.is_none() && self.page().contains(x, y) && self.b.tab().is_some_and(|t| t.hears().menu) {
+                    self.menu_at = Some((x, y));
+                    self.tell_pointer(Move::Down, (x, y), 2, 2, ui);
+                    self.tell_pointer(Move::Up, (x, y), 2, 0, ui);
+                    return false;
+                }
+                self.open_menu(x, y)
+            }
             UiEvent::OtherButton { button, pressed: false, x, y } if button == breengel::buttons::MIDDLE => {
                 if let Some(url) = self.link(&self.hit(x, y)) {
                     self.open(&url, true, ui);
@@ -1241,9 +1429,18 @@ impl Window {
                 }
                 false
             }
+            UiEvent::ScrollBy { dx, dy, phase } if self.menu.is_none() && self.b.tab().is_some_and(|t| t.hears().wheel) && self.page().contains(self.at.0, self.at.1) => {
+                let (page, zoom) = (self.page(), self.b.tab().map_or(1.0, |t| t.zoom));
+                let m = ui.modifiers();
+                self.wheels.push_back((dx, dy, phase));
+                let at = ((self.at.0 - page.x) as f32 / zoom, (self.at.1 - page.y) as f32 / zoom);
+                self.b.act(ToPage::Wheel { at, by: (-dx / zoom, -dy / zoom), held: Held { shift: m.shift, ctrl: m.ctrl, alt: m.alt, logo: m.logo } });
+                false
+            }
             UiEvent::Key(k) => self.key(&k, ui),
             UiEvent::WindowFocus(has) => {
                 self.focused = has;
+                self.b.set_focused(has);
                 true
             }
             UiEvent::Marked { text, selected } => {

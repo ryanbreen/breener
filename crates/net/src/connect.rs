@@ -340,15 +340,26 @@ impl Drop for Parts {
     }
 }
 
+/// What somebody asks a server.
+pub struct Ask<'a> {
+    pub method: &'a str,
+    pub extra: &'a [(&'a str, String)],
+    pub body: Option<&'a [u8]>,
+    pub tab: u32,
+    pub who: &'a Who,
+    pub stop: &'a Stop,
+}
+
 impl Pool {
     pub fn new(dir: Option<&Path>, limits: Limits) -> Self {
         Self { ways: Mutex::default(), making: Mutex::default(), change: Condvar::new(), limits, loose: Arc::default(), known: Arc::new(Known::new(dir)) }
     }
 
     /// Ask for an address, for a tab and as WHO, until STOP.
-    pub fn ask(self: &Arc<Self>, url: &Url, extra: &[(&str, String)], tab: u32, who: &Who, stop: &Stop) -> Result<Answer, Broken> {
+    pub fn ask(self: &Arc<Self>, url: &Url, what: &Ask) -> Result<Answer, Broken> {
+        let Ask { method, extra, body, tab, who, stop } = *what;
         let bad = |_| Broken::new("This address makes no sense", "It has signs in it that no server could read.");
-        let mut r = Request::new(b"GET", url.authority().as_bytes(), url.target().as_bytes()).map_err(bad)?;
+        let mut r = Request::new(method.as_bytes(), url.authority().as_bytes(), url.target().as_bytes()).map_err(bad)?;
         let usual: [(&[u8], &[u8]); 3] = [(b"User-Agent", AGENT), (b"Accept", ACCEPT), (b"Accept-Encoding", b"gzip, deflate, br, zstd")];
         for (name, value) in usual {
             r.set(name, value).map_err(bad)?;
@@ -357,7 +368,17 @@ impl Pool {
             r.set(name.as_bytes(), value.as_bytes()).map_err(bad)?;
         }
         let mut head = Vec::new();
-        r.send(&mut head, None).map_err(bad)?;
+        r.send(&mut head, body).map_err(bad)?;
+        let bare = method == "HEAD";
+        if body.is_some() {
+            // What a server takes in is sent once, and over a connection of its own.
+            let broke = |e: io::Error| Broken::new("The server did not answer", &format!("{} took the question, and then: {e}.", url.shown_host()));
+            let way = match self.connect(url, who, false, true)? {
+                Made::One(line, clock, space) => Carrier::One(One { line, clock, space, _seat: Seat::take(&Arc::default()) }, (false, String::new(), 0, tab)),
+                Made::Many(hub) => Carrier::Many(hub),
+            };
+            return self.try_once(way, &head, bare, stop).map_err(broke);
+        }
         let mut last = io::Error::from(ErrorKind::ConnectionReset);
         // A connection can end just as a question goes out. To ask for a file twice does no harm.
         for turn in 0..4 {
@@ -367,7 +388,7 @@ impl Pool {
                 Carrier::Many(hub) => &hub.space,
             };
             may(who, &url.scheme, Some(space)).map_err(|why| Broken(why.into()))?;
-            match self.try_once(way, &head, stop) {
+            match self.try_once(way, &head, bare, stop) {
                 Ok(a) => return Ok(a),
                 Err(e) => last = e,
             }
@@ -383,7 +404,7 @@ impl Pool {
         }
         Err(Broken::new("The server did not answer", &format!("{} took the question, and then: {last}.", url.shown_host())))
     }
-    fn try_once(self: &Arc<Self>, way: Carrier, head: &[u8], stop: &Stop) -> io::Result<Answer> {
+    fn try_once(self: &Arc<Self>, way: Carrier, head: &[u8], bare: bool, stop: &Stop) -> io::Result<Answer> {
         let mut raw = Vec::new();
         let clock = Clock::new(stop.clone(), self.limits.head, self.limits.step);
         let (response, body, space) = match way {
@@ -393,7 +414,7 @@ impl Pool {
                 let sent = to.write_all(head).and_then(|()| to.flush());
                 // A server that closed the connection meanwhile says nothing at all, and is asked again.
                 let begun = sent.and_then(|()| if one.line.fill_buf()?.is_empty() { Err(ErrorKind::ConnectionReset.into()) } else { Ok(()) });
-                let read = begun.and_then(|()| Response::read_raw(&mut one.line, false, &mut raw));
+                let read = begun.and_then(|()| Response::read_raw(&mut one.line, bare, &mut raw));
                 let response = match read {
                     Ok(r) => r,
                     Err(e) => {
@@ -415,7 +436,7 @@ impl Pool {
                 hub.ask.send(Question { head: head.to_vec(), answer: To { parts: to, flow: flow.clone() } }).map_err(|_| gone())?;
                 let mut parts = Parts { from, flow, clock, part: Vec::new(), at: 0, ended: false };
                 let read = if hub.third { Response::read_three } else { Response::read_two };
-                let response = read(&mut parts, false, &mut raw)?;
+                let response = read(&mut parts, bare, &mut raw)?;
                 parts.clock.body();
                 (response, Body::Many(parts), hub.space)
             }
@@ -509,7 +530,7 @@ impl Pool {
     /// Connect, and tell whoever waits. SEAT is the place of one more connection to a server that has some already.
     fn make(self: &Arc<Self>, key: Key, url: &Url, who: &Who, seat: Option<Seat>, third: bool, tell: &Sender<Result<Carrier, Broken>>) {
         let first = seat.is_none();
-        let made = self.connect(url, who, third);
+        let made = self.connect(url, who, third, false);
         let now = Instant::now();
         let mut ways = lock(&self.ways);
         let out = match made {
@@ -569,7 +590,8 @@ impl Pool {
         self.change.notify_all();
     }
 
-    fn connect(&self, url: &Url, who: &Who, over_udp: bool) -> Result<Made, Broken> {
+    /// SINGLE asks for the oldest way, which carries one question at a time.
+    fn connect(&self, url: &Url, who: &Who, over_udp: bool, single: bool) -> Result<Made, Broken> {
         let host = url.host.trim_matches(['[', ']']);
         let shown = url.shown_host();
         let start = Instant::now();
@@ -609,7 +631,8 @@ impl Pool {
             return Ok(Made::One(BufReader::new(Box::new(line)), clock, space));
         }
         *lock(&clock) = Some(Clock::new(Stop::default(), limit.saturating_sub(start.elapsed()).max(limit / 4), self.limits.step));
-        let settings = Settings { protocols: &[b"h2", b"http/1.1"], ..Settings::default() };
+        let protocols: &[&[u8]] = if single { &[b"http/1.1"] } else { &[b"h2", b"http/1.1"] };
+        let settings = Settings { protocols, ..Settings::default() };
         let tls = Client::connect(line, host.as_bytes(), &settings).map_err(|e| if pause(&e) { silent() } else { untrusted(&shown, &e) })?;
         *lock(&clock) = None;
         if tls.protocol() == Some(b"h2") {

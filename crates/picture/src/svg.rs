@@ -673,7 +673,7 @@ pub fn words(fonts: &Fonts, font: u16, text: &str, (size, spacing): (f32, f32), 
 }
 
 /// The lines of one letter, which the pen begins at X and Y, and where it goes from there.
-fn glyph(font: &breener_text::Font, c: char, size: f32, (x, y): (f32, f32), out: &mut Path) -> f32 {
+pub(crate) fn glyph(font: &breener_text::Font, c: char, size: f32, (x, y): (f32, f32), out: &mut Path) -> f32 {
     let g = font.glyph_for(c as u32);
     let scale = size / f32::from(font.units_per_em());
     if let Ok(outline) = font.glyph_outline(g) {

@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 pub enum Heard {
     Say(FromPage),
     Scene(Box<Scene>, Hold),
+    /// A part of the scene before: from where, how many items go, and whether the addresses are new.
+    Change(Box<Scene>, (u32, u32, bool), Hold),
     Picture(u32, Option<Decoded<'static>>, Hold),
     Font(u16, Option<Font>, Hold),
 }
@@ -124,7 +126,8 @@ impl Process<ToPage> {
         let size = 64 + match &m {
             ToPage::Body { part, .. } => part.0.len(),
             ToPage::Font { bytes: Some(b), .. } => b.0.len(),
-            ToPage::Open { url: s, .. } | ToPage::Head { url: s, .. } | ToPage::Anchor { name: s } => s.len(),
+            ToPage::Head { url, headers, .. } => url.len() + headers.iter().map(|h| 48 + h.0.len() + h.1.len()).sum::<usize>(),
+            ToPage::Open { url: s, .. } | ToPage::Anchor { name: s } | ToPage::Insert { text: s } => s.len(),
             _ => 0,
         };
         match self.account.take(size) {
@@ -162,8 +165,20 @@ fn write<T: Wire>(told: Receiver<Out<T>>, mut to: impl Write) {
     }
 }
 
-pub fn page(number: u64, inbox: &Inbox) -> io::Result<Process<ToPage>> {
-    let (child, to, from) = spawn(&["--page".into()])?;
+/// How the scripts of pages run.
+#[derive(Clone, Copy, Default)]
+pub struct PageOptions {
+    /// Not at all.
+    pub quiet: bool,
+    /// Write down which names they ask for in vain.
+    pub missing: bool,
+}
+
+pub fn page(number: u64, options: PageOptions, inbox: &Inbox) -> io::Result<Process<ToPage>> {
+    let mut a = vec!["--page".to_owned()];
+    a.extend(options.quiet.then(|| "--no-scripts".to_owned()));
+    a.extend(options.missing.then(|| "--missing".to_owned()));
+    let (child, to, from) = spawn(&a)?;
     Ok(talk(number, inbox, Some(child), to, from))
 }
 /// Talk to a page through these two ends.
@@ -229,6 +244,7 @@ fn hear(from: &mut impl Read, account: &Account) -> Result<Option<Heard>, &'stat
         }
         FromPage::OwnFont { number, bytes } => Heard::Font(number, draw::read_font(&bytes.0), hold),
         FromPage::Scene { scene } => Heard::Scene(Box::new(scene), hold),
+        FromPage::Change { scene, from, gone, links } => Heard::Change(Box::new(scene), (from, gone, links), hold),
         FromPage::Title { text } => Heard::Say(FromPage::Title { text: text.chars().take(1000).collect() }),
         other => Heard::Say(other),
     }))
@@ -289,7 +305,8 @@ pub fn read(path: PathBuf, page: u64, id: u32, inbox: &Inbox) {
 }
 
 /// What the process of a page does.
-pub fn be_page() {
+pub fn be_page(options: PageOptions) {
+    let options = breener_page::Options { quiet: options.quiet, missing: options.missing };
     // The window waits when a page is slow to read, and it makes the network wait.
     let (to, from) = sync_channel(64);
     std::thread::spawn(move || {
@@ -307,7 +324,7 @@ pub fn be_page() {
             if send(&mut out, &m).is_err() {
                 std::process::exit(0);
             }
-        }));
+        }), options);
     });
     if run.map(std::thread::JoinHandle::join).is_err() {
         std::process::exit(1);

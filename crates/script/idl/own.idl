@@ -1,0 +1,5 @@
+// What browsers also have on a shadow tree, and CSSOM View names for documents alone.
+partial interface ShadowRoot {
+  Element? elementFromPoint(double x, double y);
+  sequence<Element> elementsFromPoint(double x, double y);
+};

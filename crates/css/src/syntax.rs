@@ -84,6 +84,18 @@ fn blank(c: char) -> bool {
 }
 
 /// The tokens of a sheet or of a part of one.
+/// The tokens of a text, and where in it each one begins. The text has no carriage returns.
+pub(crate) fn tokens_at(text: &str) -> (Vec<Token>, Vec<usize>) {
+    let mut scanner = Scanner { text, at: 0 };
+    let (mut out, mut places) = (vec![], vec![]);
+    loop {
+        places.push(scanner.at);
+        match scanner.token() {
+            Some(t) => out.push(t),
+            None => return (out, places),
+        }
+    }
+}
 pub fn tokens(text: &str) -> Vec<Token> {
     let clean;
     let text = if text.contains(['\r', '\x0c', '\0']) {

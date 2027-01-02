@@ -1,6 +1,7 @@
 //! From boxes with their places to a list of things to draw, in the order of CSS 2.1, appendix E.
 
 use crate::after;
+use crate::easel::{Easel, Pass};
 use crate::scene::{Color, Item, Layer, Rect, Text};
 use breener_css::style::*;
 use breener_css::{Len, Rgba, Style};
@@ -23,6 +24,8 @@ const LONG: usize = 512;
 pub enum Art {
     Url(Rc<str>),
     Svg(NodeId, Rc<Style>),
+    /// What a script drew on a canvas.
+    Canvas(NodeId),
     /// A sign of a formula, with lines so thick in pixels.
     Sign(char, f32, Rgba),
     Gradient(Rc<Gradient>, Rgba),
@@ -53,14 +56,18 @@ pub enum Change {
 /// Who has the pictures. Sizes are in pixels of the screen, and places in those of CSS.
 pub trait Gallery {
     fn natural(&self, url: &str) -> Option<Natural>;
+    /// Whether a script draws on this canvas.
+    fn has_canvas(&self, n: NodeId) -> bool;
     /// The number of a picture in this size, which is so far down the page or always to be seen. None if it is not
     /// there yet or never will be.
     fn number(&mut self, art: &Art, size: (u32, u32), y: Option<f32>) -> Option<u32>;
     /// The number of what becomes of a picture that has a number, in its new size.
     fn changed(&mut self, id: u32, change: Change, size: (u32, u32), y: Option<f32>) -> Option<u32>;
+    /// A picture that has a number is in the list once more. Whether it is there as it was.
+    fn again(&mut self, id: u32, y: Option<f32>) -> bool;
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Line {
     /// 0 is under the text, 1 over it, and 2 through it.
     which: u8,
@@ -70,8 +77,8 @@ struct Line {
     /// How far under the base it is.
     down: f32,
 }
-#[derive(Clone)]
-struct Env {
+#[derive(Clone, PartialEq)]
+pub(crate) struct Env {
     fade: f32,
     /// The nearest color behind this that nothing shines through.
     behind: Rgba,
@@ -96,6 +103,15 @@ enum Phase {
     Floats,
     Lines,
 }
+impl Phase {
+    fn pass(self) -> Pass {
+        match self {
+            Self::Blocks => Pass::Blocks,
+            Self::Floats => Pass::Floats,
+            Self::Lines => Pass::Lines,
+        }
+    }
+}
 
 pub struct Painter<'a> {
     pub tree: &'a Tree,
@@ -103,11 +119,9 @@ pub struct Painter<'a> {
     pub fonts: &'a Fonts,
     pub art: &'a mut dyn Gallery,
     pub scale: f32,
-    pub items: Vec<Item>,
-    pub links: Vec<Arc<str>>,
+    pub easel: &'a mut Easel,
     /// A whole address from one in the page.
     pub resolve: &'a dyn Fn(&str) -> String,
-    numbers: HashMap<NodeId, u32>,
     /// What a click on these elements changes.
     presses: HashMap<NodeId, Option<NodeId>>,
     /// The element whose background is that of the whole page.
@@ -117,6 +131,8 @@ pub struct Painter<'a> {
     round: Vec<(Rect, [f32; 4])>,
     /// In how many parts that do not scroll away with the page this is.
     staying: u32,
+    /// In how many parts that are turned or filtered when they are drawn.
+    bent: u32,
     /// What the pictures of a background are drawn in, if they are a mask.
     tint: Option<Rgba>,
 }
@@ -125,9 +141,9 @@ fn rgba(c: Rgba, fade: f32) -> Color {
     c.faded(fade).0
 }
 
-/// Everything there is to draw, and the color behind all of it.
-pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a mut dyn Gallery, scale: f32, dark: bool, root: &Frag, resolve: &'a dyn Fn(&str) -> String) -> (Vec<Item>, Vec<Arc<str>>, Color) {
-    let mut p = Painter { tree, doc, fonts, art, scale, items: Vec::new(), links: Vec::new(), resolve, numbers: HashMap::new(), presses: HashMap::new(), root_look: None, scrollers: 0, round: Vec::new(), staying: 0, tint: None };
+/// Put everything there is to draw on the easel, and the color behind all of it. WHOLE is the size of all.
+#[allow(clippy::too_many_arguments)]
+pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a mut dyn Gallery, scale: f32, dark: bool, root: &Frag, whole: (f32, f32), resolve: &'a dyn Fn(&str) -> String, easel: &'a mut Easel) {
     let first = |f: &Frag, name| f.children.iter().find(|c| tree[c.id].node.is_some_and(|n| doc.is(n, name))).cloned();
     let seen = |id: BoxId| {
         let s = &tree[id].style;
@@ -135,9 +151,10 @@ pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a m
     };
     let html = first(root, a::HTML);
     let look = html.as_ref().and_then(|h| if seen(h.id) { Some(h.id) } else { first(h, a::BODY).map(|b| b.id).filter(|b| seen(*b)) });
-    let plain = if dark && tree.boxes.get(1).is_some_and(|b| b.style.dark_scheme.0) { Rgba([28, 28, 30, 255]) } else { Rgba::WHITE };
+    let plain = if dark && tree.tops().next().is_some_and(|b| b.style.dark_scheme.0) { Rgba([28, 28, 30, 255]) } else { Rgba::WHITE };
     let mut canvas = plain;
-    let whole = size(tree, root, 0.0, 0.0);
+    easel.begin(tree.boxes.len(), scale, dark, look);
+    let mut p = Painter { tree, doc, fonts, art, scale, easel, resolve, presses: HashMap::new(), root_look: None, scrollers: 0, round: Vec::new(), staying: 0, bent: 0, tint: None };
     if let Some(id) = look {
         let s = &tree[id].style;
         canvas = s.bg_color.with(s.color).over(plain);
@@ -155,7 +172,7 @@ pub fn paint<'a>(tree: &'a Tree, doc: &'a Document, fonts: &'a Fonts, art: &'a m
     }
     let env = Env { fade: 1.0, behind: canvas, lines: Rc::default(), shine: None };
     p.one(root, 0.0, 0.0, &env, true);
-    (p.items, p.links, canvas.0)
+    p.easel.canvas = canvas.0;
 }
 
 /// Whether a shadow that is this soft reaches a place.
@@ -172,7 +189,7 @@ pub fn size(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
     let mut far = (x + f.w, y + f.h);
     let is_box = matches!(f.piece, Piece::Box) && s.display != Display::Inline;
     // What the page's own elements cut off is cut off by the window, which scrolls.
-    let top = f.id <= 2;
+    let top = tree.is_top(f.id);
     if is_box && !top && s.overflow[0] != Overflow::Visible && s.overflow[1] != Overflow::Visible {
         return far;
     }
@@ -191,7 +208,7 @@ pub fn size(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
 }
 
 /// The place of a fragment inside one at X and Y, with all that moves it.
-fn corner(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
+pub fn corner(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
     let (mut x, mut y) = (x + f.x + f.shift.0, y + f.y + f.shift.1);
     if matches!(f.piece, Piece::Box) {
         let s = &tree[f.id].style;
@@ -209,7 +226,7 @@ fn corner(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
     (x, y)
 }
 
-fn is_context(s: &Style) -> bool {
+pub fn is_context(s: &Style) -> bool {
     s.opacity < 1.0 || !s.transform.is_empty() || s.translate.is_some() || s.rotate != 0.0 || s.scale != (1.0, 1.0) || !s.filter.is_empty() || s.isolation == Isolation::Isolate || matches!(s.position, Position::Fixed | Position::Sticky)
         || s.z_index.is_some()
 }
@@ -239,26 +256,26 @@ impl<'a> Painter<'a> {
                 let own = [left && high, right && high, right && low, left && low];
                 let radius = [0, 1, 2, 3].map(|n: usize| if own[n] { r[n] } else { 0.0 });
                 if radius != [0.0; 4] && x1 > x0 && y1 > y0 {
-                    return self.items.push(Item::Round { at: [x0, y0, x1 - x0, y1 - y0], radius, color });
+                    return self.easel.items.push(Item::Round { at: [x0, y0, x1 - x0, y1 - y0], radius, color });
                 }
             }
-            self.items.push(Item::Rect { at, color });
+            self.easel.items.push(Item::Rect { at, color });
         }
     }
     /// Draw what EACH draws inside some layers, and leave them out if that was nothing.
     fn inside(&mut self, layers: &[Layer], each: impl FnOnce(&mut Self)) {
-        let (first, round) = (self.items.len(), self.round.len());
+        let (first, round) = (self.easel.items.len(), self.round.len());
         self.round.extend(layers.iter().filter_map(|l| match l {
             Layer::Clip { at, radius } if *radius != [0.0; 4] => Some((*at, *radius)),
             _ => None,
         }));
-        self.items.extend(layers.iter().cloned().map(|layer| Item::Begin { layer }));
+        self.easel.items.extend(layers.iter().cloned().map(|layer| Item::Begin { layer }));
         each(self);
         self.round.truncate(round);
-        if self.items.len() == first + layers.len() {
-            self.items.truncate(first);
+        if self.easel.items.len() == first + layers.len() {
+            self.easel.items.truncate(first);
         } else {
-            self.items.extend(layers.iter().map(|_| Item::End));
+            self.easel.items.extend(layers.iter().map(|_| Item::End));
         }
     }
 
@@ -272,7 +289,7 @@ impl<'a> Painter<'a> {
             return None;
         }
         let at = self.snapped(x + f.border[3], y + f.border[0], f.w - f.border[1] - f.border[3], f.h - f.border[0] - f.border[2]);
-        if s.overflow.iter().any(|o| matches!(o, Overflow::Auto | Overflow::Scroll)) && f.id > 2 {
+        if s.overflow.iter().any(|o| matches!(o, Overflow::Auto | Overflow::Scroll)) && !self.tree.is_top(f.id) {
             let (mut w, mut h) = (0.0f32, 0.0f32);
             for c in &f.children {
                 let (cw, ch) = size(self.tree, c, x, y);
@@ -280,11 +297,12 @@ impl<'a> Painter<'a> {
             }
             if w > at[2] + 1.0 || h > at[3] + 1.0 {
                 self.scrollers += 1;
-                return Some(Layer::Scroll { id: f.id, at, size: (w.max(at[2]), h.max(at[3])) });
+                let id = self.tree[f.id].node.map_or(f.id | 1 << 31, |n| n.index() as u32);
+                return Some(Layer::Scroll { id, at, size: (w.max(at[2]), h.max(at[3])) });
             }
         }
         // The window cuts the page off by itself.
-        if f.id <= 2 && self.tree[f.id].node.is_some_and(|n| self.doc.is(n, a::HTML) || self.doc.is(n, a::BODY)) {
+        if self.tree.is_top(f.id) {
             return None;
         }
         let r = self.radii(s, f.w, f.h);
@@ -323,7 +341,8 @@ impl<'a> Painter<'a> {
     /// what is behind it in the text.
     fn one(&mut self, f: &Frag, x: f32, y: f32, env: &Env, real: bool) {
         // The rest would be cut off.
-        if self.items.len() > crate::LIST / size_of::<Item>() {
+        if self.easel.items.len() > crate::LIST / size_of::<Item>() {
+            self.easel.loose += 1;
             return;
         }
         let s = self.style(f.id);
@@ -335,6 +354,9 @@ impl<'a> Painter<'a> {
         if real && (s.opacity <= 0.0 || s.transform.iter().any(|t| matches!(t, Transform::Scale(a, b) if *a == 0.0 || *b == 0.0)) || s.scale.0 == 0.0 || s.scale.1 == 0.0) {
             return;
         }
+        if let Some(c) = s.backdrop.filter(|_| real && matches!(f.piece, Piece::Box) && s.visibility == Visibility::Visible) {
+            self.easel.items.push(Item::Rect { at: [0.0, 0.0, 32_000.0, 32_000.0], color: c.0 });
+        }
         let (cut, gone) = self.cut(f, x, y);
         if gone {
             return;
@@ -344,7 +366,9 @@ impl<'a> Painter<'a> {
             env.fade *= s.opacity * s.filter.iter().map(|f| if let Filter::Opacity(n) = f { *n } else { 1.0 }).product::<f32>();
         }
         let env = self.look(f, &env);
-        let first = self.items.len();
+        let first = self.easel.items.len();
+        let bent = u32::from(real && (!s.filter.is_empty() || after::matrix(s, (x, y), (f.w, f.h)).is_some()));
+        self.bent += bent;
         self.inside(cut.as_slice(), |p| {
             p.decorate(f, x, y, &env);
             p.replaced(f, x, y, &env);
@@ -353,7 +377,10 @@ impl<'a> Painter<'a> {
                 let mut later: Vec<Later> = Vec::new();
                 if real {
                     p.gather(f, x, y, &[], &env, &mut later);
-                    later.sort_by_key(|l| (l.z, l.frag.id));
+                    if later.len() > 1 {
+                        let order = p.tree.order();
+                        later.sort_by_key(|l| (l.z, order.get(l.frag.id as usize).copied()));
+                    }
                 }
                 let below = later.iter().position(|l| l.z >= 0).unwrap_or(later.len());
                 later[..below].iter().for_each(|l| p.late(l));
@@ -369,10 +396,11 @@ impl<'a> Painter<'a> {
                 later[below..].iter().for_each(|l| p.late(l));
             });
         });
-        if real && matches!(f.piece, Piece::Box) && first < self.items.len() {
-            after::filter(&mut self.items[first..], &s.filter, self.art, self.scale);
+        self.bent -= bent;
+        if real && matches!(f.piece, Piece::Box) && first < self.easel.items.len() {
+            after::filter(&mut self.easel.items[first..], &s.filter, self.art, self.scale);
             if let Some(m) = after::matrix(s, (x, y), (f.w, f.h)) {
-                after::turn(&mut self.items[first..], &m, self.art, self.fonts, self.scale);
+                after::turn(&mut self.easel.items[first..], &m, self.art, self.fonts, self.scale);
             }
         }
     }
@@ -381,6 +409,35 @@ impl<'a> Painter<'a> {
         self.staying += u32::from(stays);
         self.inside(&l.layers, |p| p.one(l.frag, l.x, l.y, &l.env, l.whole));
         self.staying -= u32::from(stays);
+    }
+
+    /// Whether a box can be taken from the list before, or kept for the next one.
+    fn can_keep(&self, f: &Frag) -> bool {
+        self.easel.keeps && self.round.is_empty() && self.staying == 0 && self.bent == 0 && self.tint.is_none() && matches!(f.piece, Piece::Box) && f.edges.is_none() && !f.children.is_empty()
+    }
+    /// Draw a part of a box with EACH, unless it is there from the last time.
+    fn kept(&mut self, f: &Frag, x: f32, y: f32, env: &Env, pass: Pass, each: impl FnOnce(&mut Self)) {
+        if !self.can_keep(f) {
+            return each(self);
+        }
+        let at = self.corner(f, x, y);
+        if self.easel.again(f, at, env, pass, self.art) {
+            return;
+        }
+        let (from, loose) = ((self.easel.items.len(), self.easel.uses.len()), self.easel.loose);
+        each(self);
+        if self.easel.loose == loose {
+            self.easel.keep(f, at, env, pass, from);
+        }
+    }
+    /// The number of a picture, as `Gallery` has it.
+    fn number(&mut self, art: &Art, size: (u32, u32), y: Option<f32>) -> Option<u32> {
+        let id = self.art.number(art, size, y);
+        match id {
+            Some(n) => self.easel.uses.push((n, y)),
+            None => self.easel.loose += 1,
+        }
+        id
     }
 
     /// What goes down from a box to those in it.
@@ -451,6 +508,11 @@ impl<'a> Painter<'a> {
                 out.push(Later { frag: c, x, y, z: s.z_index.unwrap_or(0), whole, layers, env: env.clone() });
             }
             if !whole {
+                let plain = self.easel.keeps && matches!(c.piece, Piece::Box) && !c.children.is_empty();
+                if plain && self.easel.is_flat(c, (cx, cy), env) {
+                    continue;
+                }
+                let before = out.len();
                 let (cut, gone) = self.cut(c, cx, cy);
                 if gone {
                     continue;
@@ -460,6 +522,9 @@ impl<'a> Painter<'a> {
                 all.extend(cut);
                 all.extend(layer);
                 self.gather(c, cx, cy, &all, &own, out);
+                if plain && out.len() == before {
+                    self.easel.set_flat(c, (cx, cy), env);
+                }
             }
         }
     }
@@ -479,7 +544,7 @@ impl<'a> Painter<'a> {
             }
             if whole {
                 if phase == Phase::Lines {
-                    self.one(c, x, y, env, false);
+                    self.kept(c, x, y, env, Pass::Whole, |p| p.one(c, x, y, env, false));
                 }
                 continue;
             }
@@ -523,17 +588,23 @@ impl<'a> Painter<'a> {
             }
             if s.float != Float::None {
                 if phase == Phase::Floats {
-                    self.one(c, x, y, env, false);
+                    self.kept(c, x, y, env, Pass::Whole, |p| p.one(c, x, y, env, false));
                 }
                 continue;
             }
-            let (cx, cy) = self.corner(c, x, y);
-            let (cut, gone) = self.cut(c, cx, cy);
-            if gone {
-                continue;
-            }
-            let own = self.look(c, env);
-            self.inside(cut.as_slice(), |p| {
+            self.kept(c, x, y, env, phase.pass(), |p| p.block(c, x, y, phase, env));
+        }
+    }
+    /// One pass over a box that stands in the text or the page around it.
+    fn block(&mut self, c: &Frag, x: f32, y: f32, phase: Phase, env: &Env) {
+        let s = self.style(c.id);
+        let (cx, cy) = self.corner(c, x, y);
+        let (cut, gone) = self.cut(c, cx, cy);
+        if gone {
+            return;
+        }
+        let own = self.look(c, env);
+        self.inside(cut.as_slice(), |p| {
                 match phase {
                     Phase::Blocks => p.decorate(c, cx, cy, &own),
                     Phase::Lines => p.replaced(c, cx, cy, &own),
@@ -544,8 +615,7 @@ impl<'a> Painter<'a> {
                 if phase == Phase::Blocks && matches!(s.display, Display::Table | Display::InlineTable) {
                     p.cell_edges(c, cx, cy, own.fade);
                 }
-            });
-        }
+        });
     }
 
     /// What stands in a line: inline boxes with what is in them, text, and boxes that are one.
@@ -562,7 +632,7 @@ impl<'a> Painter<'a> {
                 self.decorate(c, x + c.x, y + c.y, &env);
                 self.line(c, x, y, &env);
             } else {
-                self.one(c, x, y, env, false);
+                self.kept(c, x, y, env, Pass::Whole, |p| p.one(c, x, y, env, false));
             }
         }
     }
@@ -578,24 +648,27 @@ impl<'a> Painter<'a> {
                 // From here on the elements are enough.
                 let own = std::iter::once(n).chain(doc.ancestors(n)).find(|n| doc.el(*n).is_some_and(|e| match e.name {
                     a::A | a::AREA => e.attr(a::HREF).is_some(),
-                    a::SUMMARY | a::LABEL | a::INPUT => self.presses.entry(*n).or_insert_with(|| target(doc, *n)).is_some(),
+                    a::SUMMARY | a::LABEL | a::INPUT => {
+                        self.easel.loose += 1;
+                        self.presses.entry(*n).or_insert_with(|| target(doc, *n)).is_some()
+                    }
                     _ => false,
                 }));
                 let Some(link) = own else { return };
                 if let Some(Some(n)) = self.presses.get(&link) {
-                    return self.items.push(Item::Press { at, what: n.index() as u32 });
+                    return self.easel.items.push(Item::Press { at, what: n.index() as u32 });
                 }
-                let to = match self.numbers.get(&link) {
+                let to = match self.easel.numbers.get(&link) {
                     Some(n) => *n,
                     None => {
                         let href = doc.el(link).and_then(|e| e.attr(a::HREF)).unwrap_or("");
-                        let n = self.links.len() as u32;
-                        self.links.push((self.resolve)(href).into());
-                        self.numbers.insert(link, n);
+                        let n = self.easel.links.len() as u32;
+                        self.easel.links.push((self.resolve)(href).into());
+                        self.easel.numbers.insert(link, n);
                         n
                     }
                 };
-                self.items.push(Item::Link { at, to });
+                self.easel.items.push(Item::Link { at, to });
                 return;
             }
             if b.parent == here {
@@ -616,8 +689,8 @@ impl<'a> Painter<'a> {
         let most = crate::PICTURE as f32 / 4.0;
         let high = self.height(y);
         if pw * ph <= most && ph <= SIDE {
-            if let Some(id) = self.art.number(art, (pw as u32, ph as u32), high) {
-                self.items.push(Item::Picture { id, area, first, step });
+            if let Some(id) = self.number(art, (pw as u32, ph as u32), high) {
+                self.easel.items.push(Item::Picture { id, area, first, step });
             }
             return;
         }
@@ -634,8 +707,8 @@ impl<'a> Painter<'a> {
             let part = Art::Rows(Box::new(art.clone()), (pw as u32, ph as u32), from as u32);
             if y1 > y0 {
                 let at = self.height(y + from / self.scale);
-                if let Some(id) = self.art.number(&part, (pw as u32, own as u32), at) {
-                    self.items.push(Item::Picture { id, area: [area[0], y0, area[2], y1 - y0], first: [first[0], top, first[2], high], step: (0.0, 0.0) });
+                if let Some(id) = self.number(&part, (pw as u32, own as u32), at) {
+                    self.easel.items.push(Item::Picture { id, area: [area[0], y0, area[2], y1 - y0], first: [first[0], top, first[2], high], step: (0.0, 0.0) });
                 }
             }
             from += own;
@@ -677,7 +750,7 @@ impl<'a> Painter<'a> {
             if t.shown.len() > LONG {
                 self.long(whole, t.face);
             } else {
-                self.items.push(Item::Text { text: whole });
+                self.easel.items.push(Item::Text { text: whole });
             }
         }
         if t.face.number == COLOR && env.fade > 0.0 {
@@ -690,8 +763,8 @@ impl<'a> Painter<'a> {
                     let side = self.snap(t.size * 1.25).max(1.0);
                     let at = [self.snap(pen + (w - side) / 2.0), self.snap(base - t.size * 1.02), side, side];
                     let px = (side * self.scale).round() as u32;
-                    if let Some(id) = self.art.number(&Art::Letter(c), (px, px), self.height(y)) {
-                        self.items.push(Item::Picture { id, area: at, first: at, step: (side, side) });
+                    if let Some(id) = self.number(&Art::Letter(c), (px, px), self.height(y)) {
+                        self.easel.items.push(Item::Picture { id, area: at, first: at, step: (side, side) });
                     }
                 }
                 pen += w + t.spacing;
@@ -722,7 +795,7 @@ impl<'a> Painter<'a> {
                 blank: whole.blank && from + part.len() == chars.len(),
                 ..whole.clone()
             };
-            self.items.push(Item::Text { text });
+            self.easel.items.push(Item::Text { text });
             pen += w;
         }
     }
@@ -745,8 +818,8 @@ impl<'a> Painter<'a> {
             return;
         }
         let art = Art::Sign(what, (thick * self.scale).max(1.0), Rgba(rgba(s.color, env.fade)));
-        if let Some(id) = self.art.number(&art, size, self.height(y)) {
-            self.items.push(Item::Picture { id, area: at, first: at, step: (at[2], at[3]) });
+        if let Some(id) = self.number(&art, size, self.height(y)) {
+            self.easel.items.push(Item::Picture { id, area: at, first: at, step: (at[2], at[3]) });
         }
         self.link(f.id, at);
     }
@@ -812,7 +885,7 @@ impl<'a> Painter<'a> {
             if width == [0.0; 4] {
                 continue;
             }
-            self.items.push(if width[0] + width[2] >= at[3] || width[1] + width[3] >= at[2] {
+            self.easel.items.push(if width[0] + width[2] >= at[3] || width[1] + width[3] >= at[2] {
                 Item::Round { at, radius, color }
             } else {
                 Item::Ring { at, radius, width, color }
@@ -852,7 +925,7 @@ impl<'a> Painter<'a> {
                     Item::Rect { at, color }
                 };
                 if s.bg_color.with(s.color).alpha() == 255 {
-                    self.items.push(item);
+                    self.easel.items.push(item);
                     continue;
                 }
                 // A box that can be looked through shows nothing of its own shadow.
@@ -862,7 +935,7 @@ impl<'a> Painter<'a> {
                 let (bx, by) = (own[0] + own[2], own[1] + own[3]);
                 for part in [[x0, y0, x1 - x0, own[1] - y0], [x0, by, x1 - x0, y1 - by], [x0, own[1], own[0] - x0, own[3]], [bx, own[1], x1 - bx, own[3]]] {
                     if part[2] > far.fract() && part[3] > 0.0 && meets(part, at, sh.blur) {
-                        self.inside(&[Layer::Clip { at: part, radius: [0.0; 4] }], |p| p.items.push(item.clone()));
+                        self.inside(&[Layer::Clip { at: part, radius: [0.0; 4] }], |p| p.easel.items.push(item.clone()));
                     }
                 }
             }
@@ -893,7 +966,7 @@ impl<'a> Painter<'a> {
                     let inset = b[0] - at[0];
                     let r = r.map(|n| (n - inset).max(0.0));
                     let color = rgba(bg, env.fade);
-                    if r == [0.0; 4] { self.rect(b, bg, env.fade) } else if b[2] > 0.0 && b[3] > 0.0 { self.items.push(Item::Round { at: b, radius: r, color }) }
+                    if r == [0.0; 4] { self.rect(b, bg, env.fade) } else if b[2] > 0.0 && b[3] > 0.0 { self.easel.items.push(Item::Round { at: b, radius: r, color }) }
                 } else if bg.alpha() > 0 && clip != BoxPart::Text {
                     self.rect(at, bg, env.fade);
                 }
@@ -994,7 +1067,7 @@ impl<'a> Painter<'a> {
                     Some(n) => n,
                     None => {
                         // Say that it is wanted.
-                        self.art.number(&art, (0, 0), self.height(at[1]));
+                        self.number(&art, (0, 0), self.height(at[1]));
                         continue;
                     }
                 },
@@ -1053,7 +1126,7 @@ impl<'a> Painter<'a> {
         if r != [0.0; 4] && same && (solid || there.len() == 4) {
             let color = rgba(colors[one], fade);
             if color[3] > 0 {
-                self.items.push(Item::Ring { at, radius: r, width: w, color });
+                self.easel.items.push(Item::Ring { at, radius: r, width: w, color });
             }
             return;
         }
@@ -1068,7 +1141,7 @@ impl<'a> Painter<'a> {
             if slanted {
                 let (o, i) = ([(x, y), (x + bw, y), (x + bw, y + bh), (x, y + bh)], [(x + w[3], y + w[0]), (x + bw - w[1], y + w[0]), (x + bw - w[1], y + bh - w[2]), (x + w[3], y + bh - w[2])]);
                 let m = (n + 1) % 4;
-                self.items.push(Item::Shape { points: vec![o[n], o[m], i[m], i[n]], color: rgba(color, fade) });
+                self.easel.items.push(Item::Shape { points: vec![o[n], o[m], i[m], i[n]], color: rgba(color, fade) });
                 continue;
             }
             let side = match n {
@@ -1111,7 +1184,7 @@ impl<'a> Painter<'a> {
                     let d = self.snap(k as f32 * step);
                     let r = if across { [at[0] + d, at[1], own, thick] } else { [at[0], at[1] + d, thick, own] };
                     if style == BorderStyle::Dotted && thick * self.scale >= 3.0 {
-                        self.items.push(Item::Round { at: r, radius: [thick / 2.0; 4], color: rgba(color, fade) });
+                        self.easel.items.push(Item::Round { at: r, radius: [thick / 2.0; 4], color: rgba(color, fade) });
                     } else {
                         self.rect(r, color, fade);
                     }
@@ -1172,34 +1245,31 @@ impl<'a> Painter<'a> {
             What::Image(u) => Art::Url(u.clone()),
             What::Svg(n) => Art::Svg(*n, tree[f.id].style.clone()),
             What::Frame { .. } => {
-                // One that would show something says that it does not.
-                let doc: &'a Document = self.doc;
-                let has = |n: &str| tree[f.id].node.and_then(|k| doc.el(k)).is_some_and(|e| e.attr(breener_dom::Atom::new(n)).is_some_and(|v| !v.is_empty()));
-                if has("src") || has("srcdoc") || has("data") {
-                    self.rect(room, Rgba([128, 128, 128, 40]), env.fade);
+                match tree[f.id].node.filter(|n| self.art.has_canvas(*n)) {
+                    Some(n) => Art::Canvas(n),
+                    None => return self.frame(f.id, room, env),
                 }
-                return;
             }
             What::Check { round, on } => {
                 let side = room[2].min(room[3]);
                 let radius = [if *round { side / 2.0 } else { side / 5.0 }; 4];
                 let at = [room[0], room[1], side, side];
                 if *on {
-                    self.items.push(Item::Round { at, radius, color: [0, 110, 230, 255] });
+                    self.easel.items.push(Item::Round { at, radius, color: [0, 110, 230, 255] });
                     let d = side * 0.3;
-                    self.items.push(Item::Round { at: [at[0] + d, at[1] + d, side - 2.0 * d, side - 2.0 * d], radius: radius.map(|r| r * 0.4), color: [255; 4] });
+                    self.easel.items.push(Item::Round { at: [at[0] + d, at[1] + d, side - 2.0 * d, side - 2.0 * d], radius: radius.map(|r| r * 0.4), color: [255; 4] });
                 } else {
-                    self.items.push(Item::Round { at, radius, color: [255; 4] });
-                    self.items.push(Item::Ring { at, radius, width: [1.0; 4], color: [128, 128, 128, 255] });
+                    self.easel.items.push(Item::Round { at, radius, color: [255; 4] });
+                    self.easel.items.push(Item::Ring { at, radius, width: [1.0; 4], color: [128, 128, 128, 255] });
                 }
                 return self.link(f.id, at);
             }
             What::Bar(part) => {
                 let high = room[3].min(8.0);
                 let at = [room[0], room[1] + (room[3] - high) / 2.0, room[2], high];
-                self.items.push(Item::Round { at, radius: [high / 2.0; 4], color: [128, 128, 128, 90] });
+                self.easel.items.push(Item::Round { at, radius: [high / 2.0; 4], color: [128, 128, 128, 90] });
                 if *part > 0.0 {
-                    self.items.push(Item::Round { at: [at[0], at[1], at[2] * part, high], radius: [high / 2.0; 4], color: [0, 110, 230, 255] });
+                    self.easel.items.push(Item::Round { at: [at[0], at[1], at[2] * part, high], radius: [high / 2.0; 4], color: [0, 110, 230, 255] });
                 }
                 return;
             }
@@ -1230,6 +1300,18 @@ impl<'a> Painter<'a> {
             });
         }
         self.link(f.id, [x, y, f.w, f.h]);
+    }
+}
+
+impl<'a> Painter<'a> {
+    /// A frame whose page is not shown. One that would show something says that it does not.
+    fn frame(&mut self, id: BoxId, room: Rect, env: &Env) {
+        self.easel.loose += 1;
+        let doc: &'a Document = self.doc;
+        let has = |n: &str| self.tree[id].node.and_then(|k| doc.el(k)).is_some_and(|e| e.attr(breener_dom::Atom::new(n)).is_some_and(|v| !v.is_empty()));
+        if has("src") || has("srcdoc") || has("data") {
+            self.rect(room, Rgba([128, 128, 128, 40]), env.fade);
+        }
     }
 }
 

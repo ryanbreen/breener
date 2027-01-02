@@ -1,15 +1,15 @@
 # How Breener is built
 
 Breener is one program that runs as several processes. This text says what each of them may do, how a page is stored, where the
-parts that are still missing will go, and what is measured. What is real today and what is only planned is always said.
+parts that are still missing will go, how scripts run, and what is measured. What is real today and what is only planned is always said.
 
 ## Processes
 
 | Process | What it does | What it can reach |
 | --- | --- | --- |
 | The window | Controls, tabs, history, scrolling, drawing, copied text, and font files | The screen, the keyboard, files that it opens itself |
-| One for each page load | HTML, styles, layout, and pictures of one page | Its two pipes, and nothing else by what its code does |
-| The network | HTTP, TLS, redirects, and the cache in memory and on disk | The network and the folder of the cache, and no address that `may` refuses |
+| One for each page load | HTML, styles, layout, scripts, and pictures of one page | Its two pipes, and nothing else by what its code does |
+| The network | HTTP, TLS, redirects, who may read what, and the cache in memory and on disk | The network and the folder of the cache, and no address that `may` refuses |
 
 All three are the same file, started again with `--page` or `--net`, with an empty environment and two pipes. A page starts in a
 process that was made ready before, so a new page does not wait for one. Going to another page always means another process, so
@@ -80,10 +80,10 @@ A document is a table of nodes (`breener-dom`). A node's name is its place in th
 so a name that somebody still holds after the node went away finds nothing, and never another node. Parents, siblings, and
 first and last children are places too. Nothing in the table points at memory, and nothing counts references.
 
-That is what scripts will need. An object of bu-js for a node holds the name alone, and a table on the side leads from a node to its
-object for as long as the script has one. The engine's collector can throw the object away without asking the document, and the
-document can drop a subtree without asking the engine, except for subtrees outside of the page, which live as long as an object
-for any node in them. There is no cycle across the border, so nothing leaks.
+An object of bu-js for a node holds that name alone, and a table on the side leads from a node to its object for as long as a script has
+one. The engine's collector throws an object away without asking the document, and then the page hears of it. A node outside of the page
+lives as long as a script holds any node of its tree: the collector asks which objects live because others do, and gets the answer from the
+document. There is no cycle across the border, so nothing leaks.
 
 Next to the table stand lists with one entry for each place:
 
@@ -93,13 +93,23 @@ Next to the table stand lists with one entry for each place:
   the boxes that CSS adds.
 - **Fragments.** Where each box stands, as a tree with places that count from the parent. Lines and words are fragments as well.
 
-**One change.** Today a change makes styles, boxes, and places anew for the whole page, which takes between 3 ms and
-250 ms on the twenty pages of [tests.md](tests.md) on Breenix, and only what arrives from the network, or a part that is opened, causes one. The next step has three marks on each node: *style* (its own or one below), *boxes* (its
-children must be made again), and *places*. A changed class marks the elements that a rule with that class can reach, which the
-cascade already knows from its index by class, name, and tag. Layout asks each box with the same room again and gets the old
-fragment back; flex and grid boxes already work with such a memory (`Layout::again`), whose copies share their fragments, and blocks will. Fragments count from their
-parent, so what only moves costs one addition and not a walk. The list for the window is then cut in pieces, one for each box that
-scrolls or stays, and only changed ones travel.
+**One change costs one change.** What happens to the document is written down as a list of changes. When somebody wants to know where things
+stand, which is the window or a script that reads a size, `sight.rs` works off that list, once:
+
+1. *Styles.* An index of the sheets says which classes, names, attributes, and states any rule asks for, and how far such a rule reaches: the
+   element, its children, its siblings, or all below it. Only elements that one of them can reach get a new style, and one that comes out the same
+   ends it there.
+2. *Boxes.* An element whose boxes can be others is made again in its place in the table of boxes. Everything beside it stays.
+3. *Places.* A box that nothing touched, asked for its size in the same room, gives back the fragment that it gave before. Fragments count
+   from their parent, so what only moves costs one addition and no walk. In a block of very many children, the ones before and after the change are
+   taken as a whole.
+4. *The list.* `easel.rs` keeps the list of the last time, and for each box which part of it is its own. A part whose box stands where it stood goes into
+   the new list without being drawn.
+5. *For the window* goes only what differs: where the lists begin to be different, what is new there, and from where they are the same again. Pictures
+   have numbers, so one that is there already is not sent again.
+
+On a page of 44,000 nodes a changed class or text, with a size that is read after it, takes about 3 ms. The figures are in [tests.md](tests.md), and so is
+how this is proven: a page that changes is compared after each step with one that is made anew from the same tree.
 
 **Limits.** A tree is at most 512 deep, as in other browsers, and tags beyond that become siblings. Lengths are at most 33 million
 pixels. A page thread has a stack of 256 MB, which depth 512 never fills. A page with 100,000 nodes is normal, and nothing may cost
@@ -120,11 +130,57 @@ more than a small multiple of their number.
 6. The window draws the part of the list that is seen, with BreenGL. It keeps the pixels of the pictures, and only those that were drawn
    last are on the graphics device, as Breenix gives a program 256 things there.
 
+## Scripts
+
+`breener-script` gives the engine, bu-js of Wonderland, the document. A page without scripts has no engine.
+
+**Interfaces come from the standards' own text.** The IDL blocks of the DOM, HTML, CSSOM, and the other standards are data in `crates/script/idl`, and
+`scripts/idl.py` makes the glue from them (`glue.rs`): names, lengths, the order of prototypes, conversions after Web IDL, attributes that
+reflect, and exceptions. What an operation does is a function in `api/` with the types of Rust. An operation that nobody wrote is not in the glue, so a
+page that asks whether it is there gets the true answer. What is easier to say in JavaScript than in Rust is a library of our own in `prelude/`: `fetch`
+and its classes, streams, URLs, the objects of CSS, and `Intl` as far as a date, a number, and a list need it. `--missing` writes down which
+names a page asked for in vain, and the thirty pages of [tests.md](tests.md) said what came first.
+
+**One thread has everything that a page sees:** the parser, the scripts, tasks, microtasks, timers, and frames, in the order of section 8.1.7 of the HTML
+standard. Scripts stop the parser unless they are `async`, `defer`, or modules. Requests go on meanwhile. Observers of sizes and of what is
+seen are asked after a layout, before the frame. A page in a tab that is not shown runs its timers once a second and draws nothing.
+
+**Limits.** A task has 10 seconds, the objects of a page 1 GiB, and the tree a million nodes, whether they come from scripts or from the page's own text. Then the script ends with an error that it cannot catch, and the page
+goes on without it. The window never waits for any of this, so a loop without an end leaves the page to be scrolled, and its tab to be closed.
+
+**Workers** are engines of their own in the page's process, at most twelve. They take turns with the page on its thread for now, so one that computes for
+long holds its page up, and never the window. Messages between them are copies.
+
+**Shadow trees, custom elements, templates, dialogs, and popovers** are in the document and in the cascade. Style goes along the tree that is seen, where
+children stand in their slots. Dialogs and popovers are in a layer above the page, in the order in which they were opened.
+
+**Who may read what** is decided in the network's process (`rules.rs`), which the page cannot talk into anything:
+
+- The window says for which page a request is, from the address that it has for that page, and the network derives the origin. What the page itself says
+  about its origin is not asked for.
+- A page reads answers of its own origin, and others if their server says so (CORS), after a question first where no form could have sent the request.
+  What it may use and not read, a picture or a script of somebody else, it gets without its fields, and an answer that is plainly no script is not handed over as one.
+- After a redirect the same is asked again, and what was at another origin once is not the page's own any more.
+- Fields that are the browser's to say cannot be set. What a server hears of the page's address follows the page's Referrer Policy.
+- The Content Security Policy of a page holds for connections here. For scripts it holds in the page, before one is asked for or run.
+- A page from a file or from `data:` has an origin that is like no other one, not even itself.
+- All of it goes through `may` in `reach.rs` as well, like every request.
+
+Errors in a script of another origin tell the page only that there was one. `localStorage`, `sessionStorage`, and cookies last for one page, in memory: a
+later round gives them a place.
+
+A canvas is drawn in the page's process, with the code that fills the paths of SVG, and the window gets its pixels as it gets those of a picture. All canvases
+of a page have 16 million pixels together. A canvas on which a picture from an address was drawn cannot be read again, even if the picture is the page's own:
+where it came from in the end is not known there. There are no shadows and no filters on it yet.
+
+**What scripts do not get yet:** a page in a frame is shown without its scripts being run, and there is no sound, video, WebGL,
+WebAssembly, or service worker. Each is absent, so that pages can ask.
+
 ## Where the next parts go
 
-- **Scripts** run in the page's process, in bu-js, against the table of nodes. Between two scripts the page looks at the marks and lays
-  out at most once. The compiler to machine code needs memory that can be written and then run. Where that is allowed, it is a process
+- **Machine code for scripts** needs memory that can be written and then run. Where that is allowed, it is a process
   of its own that hands finished code to the page as read-only memory, so that a page never has the right itself.
+- **Workers** get a thread each, as their engines share nothing with the page's already.
 - **Forms** belong to the page, which has the text and the caret. The window sends keys and the input method's text. What is sent goes
   through the window, which asks before anything leaves over `http`. Passwords are the window's: the page gets one after a hand chose it.
 - **Storage and cookies** live in the network's process, in files for each site, divided by the site in the address line, as the cache is

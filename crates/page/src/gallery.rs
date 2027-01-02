@@ -6,6 +6,7 @@ use breener_css::style::{Filter, Gradient};
 use breener_css::{Color, Len, Rgba, Style};
 use breener_dom::{Document, NodeId};
 use breener_layout::{svg_size, Natural};
+use breener_picture::board::Board;
 use breener_picture::paint::{pick, ramp, Stop};
 use breener_picture::{decode, signs, size, svg, Image};
 use breener_text::Fonts;
@@ -27,7 +28,8 @@ enum File {
 #[derive(PartialEq, Eq, Hash, Clone)]
 enum Key {
     Url(Rc<str>),
-    Svg(NodeId),
+    /// A drawing in the page, or a canvas, and how often it changed.
+    Svg(NodeId, u32),
     Sign(char, u32, [u8; 4]),
     Letter(char),
     /// A gradient by what it says.
@@ -53,6 +55,20 @@ struct Slot {
     sent: bool,
 }
 
+impl Slot {
+    /// It is in the list, at Y on the page.
+    fn see(&mut self, always: bool, y: f32, near: f32) {
+        self.y = if self.used { self.y.min(y) } else { y };
+        self.always = always || self.used && self.always;
+        self.used = true;
+        self.uses += 1;
+        // One that is drawn in several places is always near.
+        if (self.y - y).abs() > 1.0 {
+            self.y = near.max(self.y);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Pictures {
     files: HashMap<Rc<str>, File>,
@@ -63,13 +79,27 @@ pub struct Pictures {
     slots: HashMap<(Key, (u32, u32)), Slot>,
     last: u32,
     pub styles: HashMap<NodeId, Rc<Style>>,
+    /// How often a drawing in the page changed.
+    versions: HashMap<NodeId, u32>,
+    /// How often all of them did.
+    epoch: u32,
+    /// The names of the pictures that have a number.
+    names: HashMap<u32, (Key, (u32, u32))>,
     /// The part of the page that is seen, and a bit around it.
     pub near: (f32, f32),
     /// The part that is seen alone.
     pub seen: (f32, f32),
     /// Some that are near had no room, so others have to go as soon as the page is scrolled.
     pub tight: bool,
+    /// How much less room than others this page has.
+    pub less: usize,
+    /// What scripts draw on.
+    pub boards: HashMap<NodeId, Board>,
+    /// Pictures that scripts put on them, in their own size.
+    lent: HashMap<Rc<str>, Rc<Image>>,
 }
+/// How many pixels all canvases of a page have together, each of which takes 16 bytes.
+const BOARDS: usize = 1 << 24;
 
 impl Pictures {
     pub fn arrived(&mut self, url: &str, bytes: Vec<u8>) {
@@ -89,7 +119,52 @@ impl Pictures {
     pub fn failed(&mut self, url: &str) {
         self.files.insert(url.into(), File::Broken);
     }
-    fn want(&mut self, url: &Rc<str>) {
+    pub fn has_failed(&self, url: &str) -> bool {
+        matches!(self.files.get(url), Some(File::Broken))
+    }
+    /// Whether the picture of an address is there.
+    pub fn is_here(&self, url: &str) -> bool {
+        matches!(self.files.get(url), Some(File::Pixels(..) | File::Drawing(..)))
+    }
+    pub fn is_waiting(&self) -> bool {
+        self.files.values().any(|f| matches!(f, File::Waiting))
+    }
+    /// All drawings in the page can be others now.
+    pub fn redraw_all(&mut self) {
+        self.epoch += 1;
+    }
+    /// Give a canvas this size, and nothing on it.
+    pub fn make_board(&mut self, doc: &Document, n: NodeId, w: usize, h: usize) -> bool {
+        self.boards.retain(|k, _| *k != n && doc.alive(*k).is_some());
+        let others: usize = self.boards.values().map(|b| b.size().0 * b.size().1).sum();
+        let fits = w.checked_mul(h).is_some_and(|own| own > 0 && own <= BOARDS - others.min(BOARDS));
+        if fits {
+            self.boards.insert(n, Board::new(w, h));
+        }
+        fits
+    }
+    /// A picture of the page in its own size, for a canvas.
+    pub fn lend(&mut self, url: &str, doc: &Document, fonts: &Fonts) -> Option<Rc<Image>> {
+        if let Some(i) = self.lent.get(url) {
+            return Some(i.clone());
+        }
+        let n = self.natural(url)?;
+        let size = (n.width.unwrap_or(300.0).ceil() as u32, n.height.unwrap_or(150.0).ceil() as u32);
+        if size.0 as usize * size.1 as usize > BOARDS {
+            return None;
+        }
+        let image = Rc::new(make((&self.files, &self.styles, &self.boards), &Art::Url(url.into()), size, doc, fonts)?);
+        if self.lent.values().map(|i| i.pixels.len()).sum::<usize>() + image.pixels.len() > BOARDS {
+            self.lent.clear();
+        }
+        self.lent.insert(url.into(), image.clone());
+        Some(image)
+    }
+    /// The drawing of this element is another one now.
+    pub fn redraw(&mut self, svg: NodeId) {
+        *self.versions.entry(svg).or_default() += 1;
+    }
+    pub fn want(&mut self, url: &Rc<str>) {
         if !self.files.contains_key(url) {
             self.files.insert(url.clone(), File::Waiting);
             self.wanted.borrow_mut().push(url.clone());
@@ -112,7 +187,7 @@ impl Pictures {
     pub fn settle(&mut self, doc: &Document, fonts: &Fonts, mut send: impl FnMut(u32, Option<Image>)) {
         let ((top, bottom), seen) = (self.near, self.seen);
         let high = bottom - top;
-        let files = (&self.files, &self.styles);
+        let files = (&self.files, &self.styles, &self.boards);
         let mut all: Vec<(f32, &mut Slot)> = Vec::new();
         for s in self.slots.values_mut() {
             let tall = s.size.1 as f32;
@@ -127,7 +202,7 @@ impl Pictures {
             }
         }
         all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
-        let mut room = TOGETHER;
+        let mut room = TOGETHER.saturating_sub(self.less);
         self.tight = false;
         let mut new = Vec::new();
         for (_, s) in all {
@@ -155,11 +230,13 @@ impl Pictures {
             s.sent = true;
         }
         self.slots.retain(|_, s| s.used);
+        let slots = &self.slots;
+        self.names.retain(|_, k| slots.contains_key(k));
     }
 }
 
 /// The files, and the styles of all elements of drawings in the page.
-type Known<'a> = (&'a HashMap<Rc<str>, File>, &'a HashMap<NodeId, Rc<Style>>);
+type Known<'a> = (&'a HashMap<Rc<str>, File>, &'a HashMap<NodeId, Rc<Style>>, &'a HashMap<NodeId, Board>);
 
 fn make(files: Known, art: &Art, size: (u32, u32), doc: &Document, fonts: &Fonts) -> Option<Image> {
     match art {
@@ -169,6 +246,11 @@ fn make(files: Known, art: &Art, size: (u32, u32), doc: &Document, fonts: &Fonts
             _ => None,
         },
         Art::Svg(n, style) => Some(svg::draw(doc, *n, size, style, Some(fonts), Some(&files.1))),
+        Art::Canvas(n) => {
+            let own = files.2.get(n)?.image();
+            let m = [size.0 as f32 / own.w as f32, 0.0, 0.0, size.1 as f32 / own.h as f32, 0.0, 0.0];
+            Some(if (own.w, own.h) == size { own } else { turned(&own, &m, &[0.0, 0.0, own.w as f32, own.h as f32], (own.w, own.h), size) })
+        }
         Art::Sign(c, thick, color) => Some(signs::draw(*c, size, *thick, *color)),
         Art::Letter(c) => decode(&fonts.picture(*c)?, MOST, size).ok(),
         Art::Gradient(g, text) => Some(gradient(g, *text, size)),
@@ -215,6 +297,9 @@ fn make(files: Known, art: &Art, size: (u32, u32), doc: &Document, fonts: &Fonts
 }
 
 impl Gallery for Pictures {
+    fn has_canvas(&self, n: NodeId) -> bool {
+        self.boards.contains_key(&n)
+    }
     fn natural(&self, url: &str) -> Option<Natural> {
         match self.files.get(url)? {
             File::Pixels(_, n) | File::Drawing(_, n) => Some(*n),
@@ -228,20 +313,19 @@ impl Gallery for Pictures {
         if size.0 == 0 || size.1 == 0 {
             return None;
         }
-        let last = &mut self.last;
-        let slot = self.slots.entry((key, size)).or_insert_with(|| {
+        let (last, names) = (&mut self.last, &mut self.names);
+        let slot = self.slots.entry((key, size)).or_insert_with_key(|key| {
             *last += 1;
+            names.insert(*last, key.clone());
             Slot { id: *last, art: art.clone(), size, y, used: false, uses: 0, always: false, sent: false }
         });
-        slot.y = if slot.used { slot.y.min(y) } else { y };
-        slot.always = always || slot.used && slot.always;
-        slot.used = true;
-        slot.uses += 1;
-        // One that is drawn in several places is always near.
-        if slot.used && (slot.y - y).abs() > 1.0 {
-            slot.y = self.near.0.max(slot.y);
-        }
+        slot.see(always, y, self.near.0);
         Some(slot.id)
+    }
+    fn again(&mut self, id: u32, y: Option<f32>) -> bool {
+        let Some(slot) = self.names.get(&id).and_then(|k| self.slots.get_mut(k)) else { return false };
+        slot.see(y.is_none(), y.unwrap_or(self.near.0), self.near.0);
+        true
     }
     fn changed(&mut self, id: u32, change: Change, size: (u32, u32), y: Option<f32>) -> Option<u32> {
         if let Change::Words { .. } = change {
@@ -273,7 +357,7 @@ impl Pictures {
                 }
                 Key::Url(u.clone())
             }
-            Art::Svg(n, _) => Key::Svg(*n),
+            Art::Svg(n, _) | Art::Canvas(n) => Key::Svg(*n, self.versions.get(n).copied().unwrap_or(0) + self.epoch),
             Art::Sign(c, thick, color) => Key::Sign(*c, thick.to_bits(), color.0),
             Art::Letter(c) => Key::Letter(*c),
             Art::Gradient(g, c) => Key::Gradient(format!("{g:?}{c:?}")),

@@ -1,6 +1,6 @@
 //! What a click changes in a page without any script: parts that open and close, and boxes that are checked.
 
-use breener_dom::{a, Atom, Attr, AttrNs, Document, NodeId};
+use breener_dom::{a, Atom, AttrNs, Document, NodeId};
 
 fn checks(doc: &Document, n: NodeId) -> bool {
     doc.el(n).is_some_and(|e| e.name == a::INPUT && matches!(&*e.attr(a::TYPE).unwrap_or("").to_ascii_lowercase(), "checkbox" | "radio") && e.attr(a::DISABLED).is_none())
@@ -47,11 +47,7 @@ pub fn press(doc: &mut Document, n: NodeId) -> bool {
 }
 
 fn flip(doc: &mut Document, n: NodeId, name: Atom) {
-    if let Some(e) = doc.el_mut(n) {
-        let had = e.attrs.len();
-        e.attrs.retain(|at| at.name != name);
-        if e.attrs.len() == had {
-            e.attrs.push(Attr { name, ns: AttrNs::None, value: "".into() });
-        }
+    if doc.remove_attr(n, AttrNs::None, name).is_none() {
+        doc.set_plain(n, name, "");
     }
 }

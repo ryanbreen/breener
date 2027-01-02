@@ -81,9 +81,11 @@ dependencies = [
  "breener-html",
  "breener-layout",
  "breener-picture",
+ "breener-script",
  "breener-text",
  "breener-url",
  "breener-wire",
+ "bu-js",
 ]
 
 [[package]]
@@ -97,6 +99,18 @@ dependencies = [
  "bu-crc",
  "bu-flate",
  "bu-sys",
+]
+
+[[package]]
+name = "breener-script"
+version = "0.1.0"
+dependencies = [
+ "breener-css",
+ "breener-dom",
+ "breener-html",
+ "breener-url",
+ "bu-idn",
+ "bu-js",
 ]
 
 [[package]]
@@ -241,6 +255,10 @@ dependencies = [
  "bu-sys",
  "libbreenix",
 ]
+
+[[package]]
+name = "bu-js"
+version = "0.1.0"
 
 [[package]]
 name = "bu-json"

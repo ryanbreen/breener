@@ -4,5 +4,5 @@ commit = "4c366f51c7a6863f63cffb9daeb185831ddb0cf4"
 url = "https://github.com/ryanbreen/breengel"
 
 [wonderland]
-commit = "6c3e9b7f39f5bb8c5cdfe9f4885fe6610c22ea10"
+commit = "73efce52898cf4445f45f8f4877c7b7a04523b1f"
 url = "https://github.com/ryanbreen/wonderland"

@@ -1,7 +1,7 @@
 //! Servers that want to hold the network, and what a page beside them still gets.
 
-use crate::connect::{Limits, Pool, Stop};
-use crate::{serve_with, FromNet, Mode, Places, Space, ToNet, Who, LONGEST};
+use crate::connect::{Ask, Limits, Pool, Stop};
+use crate::{serve_with, For, How, FromNet, Mode, Places, Space, ToNet, Who, LONGEST};
 use breener_wire::{receive, send};
 use std::io::{PipeWriter, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -71,7 +71,9 @@ impl Net {
         Self { to, from }
     }
     fn get_as(&mut self, id: u32, url: String, tab: u32, who: Who) {
-        send(&mut self.to, &ToNet::Get { id, url, site: format!("http://{tab}"), rank: 3, mode: Mode::Usual, tab, who }).unwrap();
+        let by = For { page: u64::from(tab), url: format!("http://{tab}/"), opens: false, runs: false, reads: false };
+        let how = How { method: "GET".into(), headers: vec![], body: None, mode: "no-cors".into(), credentials: "same-origin".into(), redirect: "follow".into(), referrer: String::new(), policy: String::new() };
+        send(&mut self.to, &ToNet::Get { id, url, by, how, rank: 3, mode: Mode::Usual, tab, who }).unwrap();
     }
     fn get(&mut self, id: u32, port: u16, path: &str, tab: u32) {
         self.get_as(id, format!("http://127.0.0.1:{port}/{path}"), tab, Who::Person);
@@ -380,23 +382,26 @@ fn many_answers_on_one_connection() {
         let url = breener_url::Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
         pool.try_second(&url, 1, third);
         let (who, stop) = (Who::Person, Stop::default());
+        fn plain<'a>(who: &'a Who, stop: &'a Stop) -> Ask<'a> {
+            Ask { method: "GET", extra: &[], body: None, tab: 1, who, stop }
+        }
         let start = Instant::now();
         // One that drips ends, and the one beside it is not held.
-        let drips = pool.ask(&url, &[], 1, &who, &stop).unwrap();
+        let drips = pool.ask(&url, &plain(&who, &stop)).unwrap();
         let mut out = Vec::new();
-        pool.ask(&url, &[], 1, &who, &stop).unwrap().copy(&mut out).unwrap();
+        pool.ask(&url, &plain(&who, &stop)).unwrap().copy(&mut out).unwrap();
         assert_eq!((&out[..], start.elapsed() < Duration::from_millis(500)), (&b"well"[..], true));
         // The same for stop, before the header and after it.
         let (own, stopped) = (pool.clone(), stop.clone());
         let (at, asks) = (url.clone(), std::thread::spawn);
-        let waits = asks(move || own.ask(&at, &[], 1, &Who::Person, &stopped).err().unwrap().0);
+        let waits = asks(move || own.ask(&at, &plain(&Who::Person, &stopped)).err().unwrap().0);
         assert!(drips.copy(&mut Vec::new()).is_err());
         assert!(start.elapsed() < Duration::from_secs(3));
         let now = Instant::now();
         stop.set();
         waits.join().unwrap();
         assert!(now.elapsed() < Duration::from_millis(200));
-        assert!(pool.ask(&url, &[], 1, &who, &stop).is_err());
+        assert!(pool.ask(&url, &plain(&who, &stop)).is_err());
     }
     assert_eq!(count.load(Relaxed), 1);
 }

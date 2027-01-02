@@ -361,6 +361,13 @@ const CASES: &[Case] = &[
         let old = t.scene.items.iter().any(|i| matches!(i, Item::Text { text } if text.shown.contains("copy")));
         if old || !t.gone { Err("nothing says that no process could be started".into()) } else { Ok(()) }
     }),
+    ("script-without-end", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>for(;;);</script>")),
+    ("script-that-takes-memory", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>const all=[];for(;;)all.push(new Uint8Array(1e6).fill(7))</script>")),
+    ("script-that-makes-elements", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>for(;;)document.body.append(document.createElement('p'),'text')</script>")),
+    ("script-that-changes-all", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>const d=document;for(let n=0;n<20000;n++)d.body.append(Object.assign(d.createElement('p'),{textContent:n}));let n=0;(function f(){d.body.style.padding=n++%99+'px';d.body.offsetWidth;requestAnimationFrame(f)})()</script>")),
+    ("script-that-goes-away", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>let n=0;setInterval(()=>{history.pushState(n,'','#'+n++);location.hash=n;location.href='http://127.0.0.1:9/'+n},0)</script>")),
+    ("script-with-many-questions", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>for(let n=0;n<50000;n++){fetch('http://127.0.0.1:9/'+n).catch(console.log);new Image().src='http://127.0.0.1:9/'+n}</script>")),
+    ("timers-without-end", 2, |s| s.endure("<!doctype html><body><p>A text to read<div style='height:9000px'></div><script>function f(){for(let n=0;n<9;n++)setTimeout(f,0);document.title+='x'}f()</script>")),
     ("link-to-a-file", 2, |s| {
         let (port, _) = server(|mut tcp, _| {
             question(&mut tcp);
@@ -713,7 +720,15 @@ pub fn page(seed: u64) -> String {
 /// The usual one, but for an address at hostile.invalid, or below /hostile/ of this computer: then it says what no page says.
 pub fn be_page() {
     let mut input = std::io::stdin();
-    let Ok(Some(first)) = receive::<ToPage>(&mut input) else { return };
+    // Something can be said before the address.
+    let mut before = vec![];
+    let first = loop {
+        match receive::<ToPage>(&mut input) {
+            Ok(Some(m @ ToPage::Open { .. })) => break m,
+            Ok(Some(m)) if before.len() < 9 => before.push(m),
+            _ => return,
+        }
+    };
     let bad = match &first {
         ToPage::Open { url, .. } => url.strip_prefix("http://hostile.invalid/").or_else(|| url.strip_prefix("http://127.0.0.1:")?.split_once("/hostile/").map(|u| u.1)).and_then(|u| u.split_once('/')).map(|(k, n)| (k.to_owned(), n.parse().unwrap_or(0))),
         _ => None,
@@ -727,7 +742,7 @@ pub fn be_page() {
         return speak(&kind, seed);
     }
     let (to, from) = std::sync::mpsc::sync_channel(64);
-    let _ = to.send(first);
+    before.into_iter().chain([first]).for_each(|m| drop(to.send(m)));
     std::thread::spawn(move || {
         while let Ok(Some(m)) = receive::<ToPage>(&mut input) {
             if to.send(m).is_err() {
@@ -741,7 +756,7 @@ pub fn be_page() {
             if breener_wire::send(&mut out, &m).is_err() {
                 std::process::exit(0);
             }
-        }));
+        }), breener_page::Options::default());
     });
     if run.map(std::thread::JoinHandle::join).is_err() {
         std::process::exit(1);
@@ -751,14 +766,14 @@ pub fn be_page() {
 fn ask_twice(url: &str) {
     let (mut input, mut out) = (std::io::stdin(), std::io::stdout());
     let mut say = |m: FromPage| breener_wire::send(&mut out, &m).is_ok();
-    let fetch = || FromPage::Fetch { id: 0, url: url.to_owned(), what: Want::Document };
+    let fetch = || FromPage::Fetch { id: 0, url: url.to_owned(), what: Want::Document, how: None };
     let _ = say(fetch());
     while let Ok(Some(m)) = receive::<ToPage>(&mut input) {
         if matches!(m, ToPage::End { id: 0, .. }) {
             break;
         }
     }
-    let _ = say(FromPage::Scene { scene: Scene { w: 901.0, h: 900.0, canvas: [255; 4], items: Vec::new(), links: Vec::new(), done: true, boxes: 1, nodes: 1 } });
+    let _ = say(FromPage::Scene { scene: Scene { w: 901.0, h: 900.0, canvas: [255; 4], items: Vec::new(), links: Vec::new(), done: true, boxes: 1, nodes: 1, still: [false; 2] } });
     let _ = say(fetch()) && say(fetch());
     while let Ok(Some(_)) = receive::<ToPage>(&mut input) {}
 }
@@ -784,11 +799,11 @@ fn speak(kind: &str, seed: u64) {
         "font" => {
             say(&pack(&FromPage::OwnFont { number: 60_000, bytes: Bytes(std::fs::read("font.ttf").unwrap_or_default()) }));
             let text = Text { x: 9.0, y: 99.0, w: 200.0, size: 20.0, font: 60_000, bold: false, slant: false, color: [0, 0, 0, 255], spacing: 0.0, pinned: Vec::new(), shown: "AVAVAV To We".into(), says: None, blank: false };
-            say(&pack(&FromPage::Scene { scene: Scene { w: 900.0, h: 900.0, canvas: [255; 4], items: vec![Item::Text { text }], links: Vec::new(), done: true, boxes: 1, nodes: 1 } }));
+            say(&pack(&FromPage::Scene { scene: Scene { w: 900.0, h: 900.0, canvas: [255; 4], items: vec![Item::Text { text }], links: Vec::new(), done: true, boxes: 1, nodes: 1, still: [false; 2] } }));
         }
         "ask" => {
             for (id, name) in ["127.0.0.1", "localhost", "[::1]", "0.0.0.0", "127.1"].iter().enumerate() {
-                say(&pack(&FromPage::Fetch { id: id as u32 + 1, url: format!("http://{name}:{seed}/secret"), what: Want::Style }));
+                say(&pack(&FromPage::Fetch { id: id as u32 + 1, url: format!("http://{name}:{seed}/secret"), what: Want::Style, how: None }));
             }
         }
         _ => {
@@ -878,10 +893,10 @@ fn scene(c: &mut Chance) -> Scene {
         items.extend(some.into_iter().cycle().take(times));
     }
     let links = (0..c.below(6)).map(|_| c.one(&["http://a.invalid/", "file:///etc/hosts", "file:///dev/zero", "#x", "", "javascript:x", "http://127.0.0.1:9/", "nonsense", "http://a.invalid:99999/"]).into()).collect();
-    Scene { w: number(c), h: number(c), canvas: color(c), items, links, done: c.is(30), boxes: c.next() as u32, nodes: 0 }
+    Scene { w: number(c), h: number(c), canvas: color(c), items, links, done: c.is(30), boxes: c.next() as u32, nodes: 0, still: [c.is(10), c.is(10)] }
 }
 fn message(c: &mut Chance) -> FromPage {
-    match c.below(20) {
+    match c.below(28) {
         0..=5 => FromPage::Scene { scene: scene(c) },
         6..=9 => {
             let (w, h) = (c.below(300) as u32, c.below(300) as u32);
@@ -892,16 +907,24 @@ fn message(c: &mut Chance) -> FromPage {
             FromPage::Picture { id: c.below(12) as u32, w: if right { w } else { large }, h, opaque: c.is(50), pixels: Bytes((0..size).map(|n| (fill.rotate_left(n % 61) >> 7) as u8).collect()) }
         }
         10 => FromPage::Forget { id: c.below(12) as u32 },
-        11 => FromPage::ScrollTo { y: number(c) },
+        11 => FromPage::ScrollTo { x: c.is(50).then(|| number(c)), y: number(c) },
         12 => FromPage::Title { text: c.one(damage::WORDS).repeat(1 + c.below(3000)) },
         13 | 14 => {
             let url = c.one(&["http://a.invalid/", "file:///etc/hosts", "file:///dev/zero", "http://127.0.0.1:9/", "nonsense", "", "https://[::1]:1/", "http://hostile.invalid/"]);
-            FromPage::Fetch { id: c.below(5) as u32, url: url.into(), what: if c.is(50) { Want::Document } else { Want::Picture } }
+            FromPage::Fetch { id: c.below(5) as u32, url: url.into(), what: if c.is(50) { Want::Document } else { Want::Picture }, how: None }
         }
         15 => FromPage::Font { number: c.next() as u16 % 300, part: c.is(70).then(|| (c.next() as u32, c.next() as u32)) },
         16 => FromPage::OwnFont { number: 60_000 + c.below(9) as u16, bytes: Bytes((0..c.below(400)).map(|_| c.next() as u8).collect()) },
         17 => FromPage::Times { parts: [c.next() as u32; 4] },
         18 => FromPage::Font { number: 65_535, part: None },
+        19..=22 => {
+            let few = if c.is(3) { c.next() as u32 } else { c.below(9) as u32 };
+            FromPage::Change { scene: scene(c), from: c.below(20) as u32, gone: few, links: c.is(50) }
+        }
+        23 => FromPage::Go { url: c.one(&["http://a.invalid/", "file:///etc/hosts", "data:text/html,x", "http://127.0.0.1:9/"]).into(), replace: c.is(50), aside: c.is(50), post: c.is(20).then(|| ("text/plain".into(), Bytes(vec![1; c.below(99)]))) },
+        24 => FromPage::Travel { by: c.below(5) as i32 - 2 },
+        25 => FromPage::Address { url: c.one(&["http://hostile.invalid/x", "http://a.invalid/", "file:///etc/hosts", ""]).into(), replace: c.is(50), step: c.next() as u32 },
+        26 => FromPage::Choose { at: four(c), options: (0..c.below(4000)).map(|_| ("x".into(), (c.is(50), c.is(50)))).collect() },
         _ => FromPage::Forget { id: c.next() as u32 },
     }
 }

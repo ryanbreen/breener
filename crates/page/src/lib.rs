@@ -14,28 +14,37 @@ pub(crate) const LIST: usize = 96 << 20;
 
 pub use breener_text::catalog::paths;
 mod after;
+mod easel;
 mod gallery;
+mod hit;
+mod input;
 mod press;
 pub mod paint;
 pub mod scene;
+pub mod sight;
+pub mod twin;
 
-use breener_css::style::{Family, Overflow};
-use breener_css::{Cascade, Env, FontFace, Media, Sheet, Style, Styles, Tree as SheetTree};
-use breener_dom::{a, Document, Kind, NodeId, Quirks};
+use breener_dom::{a, Document, NodeId, Quirks};
 use breener_html::encoding::{Decoder, Encoding};
-use breener_html::Parser;
-use breener_layout::{build, Frag, Layout, Source, Tree};
+use breener_html::{Parser, Stop};
+use breener_script::{Ask, Engine, LoadKind, Pause, World};
 use breener_text::{unpack, Fonts};
 use breener_url::Url;
-use gallery::Pictures;
-use paint::Gallery;
-use scene::{FromPage, Scene, ToPage, View, Want};
-use std::cell::RefCell;
+use scene::{FromPage, How, Scene, ToPage, Want};
+use sight::{Loaded, Sight};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use wire::Bytes;
+
+fn how_of(l: &breener_script::Load) -> How {
+    How {
+        method: l.method.clone(), headers: l.headers.clone(), body: l.body.clone().map(Bytes), mode: l.mode.clone(), credentials: l.credentials.clone(),
+        redirect: l.redirect.clone(), referrer: l.referrer.clone(), policy: l.policy.clone(),
+    }
+}
 
 /// The two ends of the talk with the window.
 pub struct Line {
@@ -52,6 +61,29 @@ impl Line {
         (self.to)(m);
         self.saying += start.elapsed();
     }
+    /// Ask for something and do nothing else until it is there.
+    fn wait_for(&mut self, id: u32, l: &breener_script::Load, patience: Duration) -> breener_script::Loaded {
+        let failed = |why: &str| breener_script::Loaded { error: Some(why.into()), ..Default::default() };
+        let Some(url) = Url::parse(&l.url) else { return failed("this is no address") };
+        self.say(FromPage::Fetch { id, url: url.bare().to_string(), what: Want::Data, how: Some(how_of(l)) });
+        let mut r = Request { key: l.url.as_str().into(), url, what: Want::Data, kind: String::new(), status: 0, headers: vec![], bytes: Vec::new(), load: None };
+        let end = Instant::now() + patience;
+        loop {
+            match self.from.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(ToPage::Head { id: n, url, status, kind, headers }) if n == id => {
+                    (r.status, r.kind, r.headers) = (status, kind, headers);
+                    r.url = Url::parse(&url).unwrap_or(r.url);
+                }
+                Ok(ToPage::Body { id: n, part }) if n == id => r.bytes.extend_from_slice(&part.0),
+                Ok(ToPage::End { id: n, error }) if n == id => return r.loaded(error),
+                Ok(other) => self.held.push_back(other),
+                Err(_) => {
+                    self.say(FromPage::Stop { id });
+                    return failed("timeout");
+                }
+            }
+        }
+    }
     fn font(&mut self, number: u16, part: Option<(u32, u32)>) -> Option<Vec<u8>> {
         (self.to)(FromPage::Font { number, part });
         loop {
@@ -67,12 +99,7 @@ enum Body {
     /// The bytes until it is known what they are.
     Unread(Vec<u8>),
     Reading(Box<Parser>, Box<Decoder>),
-    Done(Box<Document>),
-}
-enum Loaded<T> {
-    Waiting,
-    Failed,
-    Here(T),
+    Done,
 }
 struct Request {
     /// The address as the page has it, and the one that the file came from in the end.
@@ -81,81 +108,142 @@ struct Request {
     what: Want,
     kind: String,
     status: u16,
+    headers: Vec<(String, String)>,
     bytes: Vec<u8>,
+    /// The number that the scripts know it by.
+    load: Option<u32>,
+}
+impl Request {
+    /// The same for a script.
+    fn loaded(self, error: Option<String>) -> breener_script::Loaded {
+        let get = |name: &str| self.headers.iter().find(|h| h.0 == name).map(|h| h.1.clone());
+        breener_script::Loaded {
+            url: self.url.to_string(),
+            status: self.status,
+            status_text: get(":text").unwrap_or_default(),
+            kind: get(":type").unwrap_or_else(|| "basic".into()),
+            headers: self.headers.into_iter().filter(|h| !h.0.starts_with(':')).collect(),
+            body: self.bytes,
+            error,
+        }
+    }
+}
+
+/// What a page is made with.
+#[derive(Clone, Copy, Default)]
+pub struct Options {
+    /// Scripts do not run, as if the page had none.
+    pub quiet: bool,
+    /// Write down which names scripts ask for in vain.
+    pub missing: bool,
 }
 
 pub struct Page {
     line: Rc<RefCell<Line>>,
+    options: Options,
+    w: Rc<World>,
+    engine: Option<Engine>,
+    sight: Rc<Sight>,
     url: Url,
-    base: Url,
-    view: View,
-    scroll: f32,
     body: Body,
+    /// The parser waits for a script.
+    stopped: bool,
     kind: String,
     charset: Option<String>,
     /// The encoding of the page, which its sheets have too when nothing else is said of them.
     encoding: Option<Encoding>,
-    fonts: Fonts,
     requests: HashMap<u32, Request>,
-    last: u32,
-    sheets: HashMap<Rc<str>, Loaded<Rc<Sheet>>>,
-    inline: HashMap<NodeId, (usize, Rc<Sheet>)>,
-    own_fonts: HashMap<Rc<str>, Loaded<()>>,
-    faces: Vec<FontFace>,
-    /// The sheets as they were asked last, and for what.
-    cascade: Option<(Vec<Rc<SheetTree>>, Env, Quirks, Cascade)>,
-    pictures: Pictures,
+    last: Rc<Cell<u32>>,
     title: String,
     anchor: Option<String>,
-    laid: Option<(Tree, Frag)>,
-    dirty: bool,
     repaint: bool,
     first: Option<Instant>,
     shown: Option<Instant>,
+    framed: Option<Instant>,
     took: Duration,
+    /// The `load` of the page happened.
+    complete: bool,
+    /// Whether the window knows that all of it is there.
+    ended: bool,
+    /// Whether the log says already what it waits for.
+    explained: bool,
+    hand: input::Hand,
+    told: Option<(bool, bool, bool, bool)>,
+    /// When the functions that wait for their time ran last.
+    timed: Instant,
+    /// How often a script went on for too long.
+    overran: u32,
     /// How many fonts the window has from this page, and their bytes.
     sent_fonts: (usize, usize),
+    /// The images that wait for the picture of an address that a script gave them.
+    images: HashMap<Rc<str>, Vec<(NodeId, breener_script::Handle)>>,
+    /// The addresses in the scene that the window has, and what they were made with.
+    sent: Option<(Vec<std::sync::Arc<str>>, Url)>,
 }
 
 const MAIN: u32 = 0;
+/// How many nodes the text of a page can make. What comes after them is left out.
+const NODES: usize = 1_000_000;
 /// How long a page waits for its sheets before it shows itself without them.
 const PATIENCE: Duration = Duration::from_secs(4);
+/// The time of one picture.
+const FRAME: Duration = Duration::from_millis(16);
+/// How often functions that wait for their time run in a page that nobody sees.
+const AWAY: Duration = Duration::from_secs(1);
 
 /// Run a page until the window hangs up.
-pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
+pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>, options: Options) {
     let line = Rc::new(RefCell::new(Line { from, to, held: VecDeque::new(), saying: Duration::ZERO }));
     let other = line.clone();
     let fonts = Fonts::new(1.0, Box::new(move |n, part| other.borrow_mut().font(u16::try_from(n).ok()?, part)));
-    let blank = Url::parse("about:blank").unwrap_or_else(|| unreachable!("this is an address"));
+    let w = Rc::new(World::new());
+    let sight = Rc::new(Sight::new(w.clone(), fonts));
+    *w.show.borrow_mut() = Some(sight.clone());
+    let last = Rc::new(Cell::new(0));
+    let (ends, count) = (line.clone(), last.clone());
+    *w.waiter.borrow_mut() = Some(Rc::new(move |l: &breener_script::Load, patience: Duration| {
+        count.set(count.get() + 1);
+        ends.borrow_mut().wait_for(count.get(), l, patience)
+    }));
     let mut p = Page {
         line,
-        base: blank.clone(),
-        url: blank,
-        view: View { w: 800.0, h: 600.0, scale: 1.0, dark: false },
-        scroll: 0.0,
+        options,
+        url: w.url(),
+        w,
+        engine: None,
+        sight,
         body: Body::Unread(Vec::new()),
+        stopped: false,
         kind: String::new(),
         charset: None,
         encoding: None,
-        fonts,
         requests: HashMap::new(),
-        last: 0,
-        sheets: HashMap::new(),
-        inline: HashMap::new(),
-        own_fonts: HashMap::new(),
-        faces: Vec::new(),
-        cascade: None,
-        pictures: Pictures::default(),
+        last,
         title: String::new(),
         anchor: None,
-        laid: None,
-        dirty: false,
         repaint: false,
         first: None,
         shown: None,
+        framed: None,
         took: Duration::ZERO,
+        complete: false,
+        ended: false,
+        explained: false,
+        hand: input::Hand::default(),
+        told: None,
+        timed: Instant::now(),
+        overran: 0,
         sent_fonts: (0, 0),
+        images: HashMap::new(),
+        sent: None,
     };
+    // While nobody has a page for this process yet, the engine is made for it.
+    let early = p.line.borrow().from.recv_timeout(Duration::from_millis(30));
+    match early {
+        Ok(m) => p.hear(m),
+        Err(RecvTimeoutError::Timeout) => drop(p.engine()),
+        Err(RecvTimeoutError::Disconnected) => return,
+    }
     loop {
         let held = p.line.borrow_mut().held.pop_front();
         let message = match held {
@@ -177,9 +265,17 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
             }
         };
         match message {
-            Some(m) => p.hear(m),
+            Some(m) => {
+                let m = p.last_of(m);
+                p.hear(m);
+                // Nobody who keeps talking keeps the page from its work.
+                if p.wait() == Some(Duration::ZERO) {
+                    p.work();
+                }
+            }
             None => p.work(),
         }
+        p.drain();
     }
 }
 
@@ -205,42 +301,123 @@ impl Page {
     fn say(&self, m: FromPage) {
         self.line.borrow_mut().say(m);
     }
-    fn doc(&self) -> Option<&Document> {
-        match &self.body {
-            Body::Unread(_) => None,
-            Body::Reading(p, _) => Some(p.document()),
-            Body::Done(d) => Some(d),
+    /// The engine, if scripts may run.
+    fn engine(&mut self) -> Option<&mut Engine> {
+        if self.options.quiet {
+            return None;
         }
+        if self.engine.is_none() {
+            let mut e = Engine::new(self.w.clone());
+            if self.options.missing {
+                e.log_missing();
+            }
+            self.w.scripts.borrow_mut().parsing = !matches!(self.body, Body::Done);
+            self.engine = Some(e);
+        }
+        self.engine.as_mut()
     }
+    /// The engine, if the page has anything for it.
+    fn running(&mut self) -> Option<&mut Engine> {
+        self.engine.as_mut().filter(|_| self.hand.scripts)
+    }
+    /// Of many moves of the pointer, or of the page, that wait already, only the last one counts.
+    fn last_of(&self, m: ToPage) -> ToPage {
+        let moves = |m: &ToPage| match m {
+            ToPage::Pointer { what: scene::Move::Move, buttons, .. } => Some(u32::from(*buttons)),
+            ToPage::Scroll { .. } => Some(1000),
+            _ => None,
+        };
+        let mut m = m;
+        let mut line = self.line.borrow_mut();
+        while let Some(kind) = moves(&m).filter(|_| line.held.is_empty()) {
+            match line.from.try_recv() {
+                Ok(next) if moves(&next) == Some(kind) => m = next,
+                Ok(next) => line.held.push_back(next),
+                Err(_) => break,
+            }
+        }
+        m
+    }
+    fn is_done(&self) -> bool {
+        matches!(self.body, Body::Done)
+    }
+
     /// How long there is nothing to do. None for as long as nobody says anything.
     fn wait(&self) -> Option<Duration> {
         if self.repaint {
             return Some(Duration::ZERO);
         }
-        if !self.dirty {
-            return None;
-        }
+        let away = self.is_away();
+        let mut out = self.engine.as_ref().filter(|_| self.hand.scripts).and_then(|e| {
+            let due = e.due()?;
+            Some(if away && !e.has_tasks() { due.max(AWAY.saturating_sub(self.timed.elapsed())) } else { due })
+        });
+        let mut soon = |d: Duration| out = Some(out.map_or(d, |o| o.min(d)));
+        let frame = self.framed.map_or(Duration::ZERO, |f| FRAME.saturating_sub(f.elapsed()));
         let first = self.first?;
-        if self.blocked() {
-            return Some(PATIENCE.saturating_sub(first.elapsed()));
+        if self.sight.is_stale() && self.shown.is_none() && self.blocked() {
+            soon(PATIENCE.saturating_sub(first.elapsed()));
+        } else if self.sight.is_stale() && !away {
+            let rest = self.rest();
+            soon(self.shown.map_or(Duration::ZERO, |s| rest.saturating_sub(s.elapsed())).max(frame));
         }
-        // While more is on its way, most of the time goes to reading it.
-        let rest = self.shown.map_or(Duration::ZERO, |s| (self.took * 2).min(Duration::from_secs(1)).saturating_sub(s.elapsed()));
-        Some(rest)
+        if self.engine.as_ref().is_some_and(|e| self.hand.scripts && (e.wants_frame() || e.has_before())) && self.shown.is_some() && !away {
+            soon(frame);
+        }
+        if self.can_complete() {
+            soon(Duration::ZERO);
+        }
+        out
     }
+    /// How long the page is not laid out again. While more of it is on its way, most of the time goes to reading it,
+    /// and when the last of it is there nothing is left to wait for.
+    fn rest(&self) -> Duration {
+        if self.complete {
+            self.took / 4
+        } else if !self.is_done() {
+            (self.took * 2).min(Duration::from_secs(1))
+        } else if self.requests.values().all(|r| matches!(r.what, Want::Data)) {
+            Duration::ZERO
+        } else {
+            (self.took / 2).min(Duration::from_secs(1))
+        }
+    }
+    /// Whether the page is there and nobody sees it. Its time passes in steps then, and it is not drawn.
+    fn is_away(&self) -> bool {
+        self.complete && self.w.hidden.get()
+    }
+    /// Whether it is too early for the first picture. An empty one would make the next one wait.
     fn blocked(&self) -> bool {
-        self.shown.is_none() && self.first.is_some_and(|f| f.elapsed() < PATIENCE) && self.sheets.values().any(|s| matches!(s, Loaded::Waiting))
+        self.shown.is_none() && (matches!(self.body, Body::Unread(_)) || self.first.is_some_and(|f| f.elapsed() < PATIENCE) && self.sight.look.borrow().waits_for_sheets())
     }
 
     fn fetch(&mut self, url: Url, what: Want) {
         let key: Rc<str> = url.to_string().into();
         if let Some((kind, bytes)) = url.data() {
-            let r = Request { key, url, what, kind, status: 200, bytes };
+            let r = Request { key, url, what, kind, status: 200, headers: vec![], bytes, load: None };
             return self.arrived(r, None);
         }
-        self.last += 1;
-        self.say(FromPage::Fetch { id: self.last, url: url.bare().to_string(), what: what.clone() });
-        self.requests.insert(self.last, Request { key, url, what, kind: String::new(), status: 0, bytes: Vec::new() });
+        self.last.set(self.last.get() + 1);
+        let how = scene::How {
+            method: "GET".into(), headers: vec![], body: None, mode: String::new(), credentials: String::new(), redirect: String::new(), referrer: String::new(),
+            policy: self.w.referrer_policy(),
+        };
+        self.say(FromPage::Fetch { id: self.last.get(), url: url.bare().to_string(), what: what.clone(), how: Some(how) });
+        self.requests.insert(self.last.get(), Request { key, url, what, kind: String::new(), status: 0, headers: vec![], bytes: Vec::new(), load: None });
+    }
+    /// Get what the scripts ask for.
+    fn load(&mut self, l: breener_script::Load) {
+        let what = if l.what == LoadKind::Fetch { Want::Data } else { Want::Script };
+        let Some(url) = Url::parse(&l.url) else { return };
+        let key: Rc<str> = l.url.as_str().into();
+        if let Some((kind, bytes)) = url.data() {
+            let headers = vec![("content-type".to_owned(), kind.clone()), (":type".to_owned(), "basic".to_owned())];
+            let r = Request { key, url, what, kind, status: 200, headers, bytes, load: Some(l.id) };
+            return self.arrived(r, None);
+        }
+        self.last.set(self.last.get() + 1);
+        self.say(FromPage::Fetch { id: self.last.get(), url: url.bare().to_string(), what: what.clone(), how: Some(how_of(&l)) });
+        self.requests.insert(self.last.get(), Request { key, url, what, kind: String::new(), status: 0, headers: vec![], bytes: Vec::new(), load: Some(l.id) });
     }
 
     fn hear(&mut self, m: ToPage) {
@@ -248,39 +425,62 @@ impl Page {
             ToPage::Open { url, view } => {
                 let Some(url) = Url::parse(&url) else { return };
                 self.anchor = url.fragment.clone();
-                (self.url, self.base) = (url.clone(), url.clone());
-                self.fonts.set_scale(view.scale);
-                self.view = view;
+                self.set_url(&url);
+                {
+                    let mut look = self.sight.look.borrow_mut();
+                    look.fonts.set_scale(view.scale);
+                    look.view = view;
+                }
                 self.near();
                 self.first = None;
                 if let Some((kind, bytes)) = url.data() {
-                    self.head(&url.to_string(), 200, kind);
+                    self.head(&url.to_string(), 200, kind, &[]);
                     self.feed(&bytes);
                     return self.end(None);
                 }
-                self.say(FromPage::Fetch { id: MAIN, url: url.bare().to_string(), what: Want::Document });
+                self.say(FromPage::Fetch { id: MAIN, url: url.bare().to_string(), what: Want::Document, how: None });
             }
             ToPage::View { view } => {
-                self.dirty |= self.view != view;
-                self.fonts.set_scale(view.scale);
-                self.view = view;
+                let changed = {
+                    let mut look = self.sight.look.borrow_mut();
+                    let changed = look.view != view;
+                    look.fonts.set_scale(view.scale);
+                    (look.stale, look.scans) = (look.stale | changed, look.scans | changed);
+                    look.view = view;
+                    changed
+                };
                 self.near();
+                if changed {
+                    self.resized();
+                }
             }
-            ToPage::Scroll { y } => {
-                self.scroll = y;
-                let (top, bottom) = self.pictures.near;
-                let moved = self.pictures.tight && (y - self.pictures.seen.0).abs() > self.view.h * 0.5;
-                if moved || y - self.view.h * 0.75 < top.max(0.0) && top > 0.0 || y + self.view.h * 1.75 > bottom {
+            ToPage::Scroll { x, y } => {
+                let (was, view) = {
+                    let mut look = self.sight.look.borrow_mut();
+                    (std::mem::replace(&mut look.scroll, (x, y)), (look.view.w, look.view.h))
+                };
+                let (near, tight, seen) = {
+                    let look = self.sight.look.borrow();
+                    (look.pictures.near, look.pictures.tight, look.pictures.seen)
+                };
+                let (top, bottom) = near;
+                let moved = tight && (y - seen.0).abs() > view.1 * 0.5;
+                if moved || y - view.1 * 0.75 < top.max(0.0) && top > 0.0 || y + view.1 * 1.75 > bottom {
                     self.near();
                     self.repaint = true;
                 }
+                if was != (x, y) {
+                    if let Some(e) = self.running() {
+                        e.task(|cx| cx.soon_scrolled(None));
+                    }
+                }
             }
-            ToPage::Head { id: MAIN, url, status, kind } => self.head(&url, status, kind),
+            ToPage::Head { id: MAIN, url, status, kind, headers } => self.head(&url, status, kind, &headers),
             ToPage::Body { id: MAIN, part } => self.feed(&part.0),
             ToPage::End { id: MAIN, error } => self.end(error),
-            ToPage::Head { id, url, status, kind } => {
+            ToPage::Head { id, url, status, kind, headers } => {
                 if let Some(r) = self.requests.get_mut(&id) {
-                    (r.status, r.kind) = (status, kind);
+                    (r.status, r.kind, r.headers) = (status, kind, headers);
                     r.url = Url::parse(&url).unwrap_or(r.url.clone());
                 }
             }
@@ -297,29 +497,52 @@ impl Page {
             }
             ToPage::Font { .. } => {}
             ToPage::Press { what } => {
-                if let Body::Done(doc) = &mut self.body {
-                    self.dirty |= doc.with_index(what).is_some_and(|n| press::press(doc, n));
-                }
+                let mut doc = self.w.doc.borrow_mut();
+                let changed = doc.with_index(what).is_some_and(|n| press::press(&mut doc, n));
+                drop(doc);
+                self.sight.look.borrow_mut().stale |= changed;
             }
             ToPage::Anchor { name } => {
+                let to = Url { fragment: Some(name.clone()), ..self.w.url() };
+                match self.running() {
+                    Some(e) => e.task(|cx| cx.to_fragment(to, false)),
+                    None => self.set_url(&to),
+                }
+                // The window knows that already.
+                self.w.asks.borrow_mut().retain(|a| !matches!(a, Ask::Address { .. }));
                 self.anchor = Some(name);
                 self.go_to_anchor();
             }
+            other => self.input(other),
         }
     }
+    fn set_url(&mut self, url: &Url) {
+        self.url = url.clone();
+        self.w.set_url(url.clone());
+        *self.w.base.borrow_mut() = url.clone();
+    }
     fn near(&mut self) {
-        self.pictures.seen = (self.scroll, self.scroll + self.view.h);
-        self.pictures.near = (self.scroll - self.view.h * 1.5, self.scroll + self.view.h * 3.0);
+        let mut look = self.sight.look.borrow_mut();
+        let (y, h) = (look.scroll.1, look.view.h);
+        look.pictures.seen = (y, y + h);
+        look.pictures.near = (y - h * 1.5, y + h * 3.0);
     }
 
-    fn head(&mut self, url: &str, _status: u16, kind: String) {
+    fn head(&mut self, url: &str, _status: u16, kind: String, headers: &[(String, String)]) {
         if let Some(u) = Url::parse(url) {
             let fragment = self.url.fragment.clone();
-            self.url = Url { fragment: u.fragment.clone().or(fragment), ..u };
-            self.base = self.url.clone();
+            self.set_url(&Url { fragment: u.fragment.clone().or(fragment), ..u });
         }
         self.charset = charset_of(&kind);
         self.kind = kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        for (name, value) in headers {
+            match &*name.to_ascii_lowercase() {
+                "content-security-policy" => self.w.scripts.borrow_mut().policy.add(value, &self.url),
+                "referrer-policy" => value.split(',').for_each(|t| self.w.hear_policy(t)),
+                "last-modified" => drop(self.w.modified.replace(value.clone())),
+                _ => continue,
+            };
+        }
         self.first = Some(Instant::now());
     }
     fn feed(&mut self, bytes: &[u8]) {
@@ -334,47 +557,53 @@ impl Page {
             }
             Body::Reading(p, d) => {
                 let text = d.decode(bytes, false);
-                p.feed(&text);
-                self.dirty = true;
+                if self.w.doc.borrow().count() < NODES {
+                    p.add(&text);
+                    self.pump();
+                }
             }
-            Body::Done(_) => {}
+            Body::Done => {}
         }
+    }
+    /// Take a whole document that no parser of HTML made.
+    fn take(&mut self, doc: Document) {
+        *self.w.doc.borrow_mut() = doc;
+        self.body = Body::Done;
+        self.read();
     }
     fn start(&mut self) {
         let Body::Unread(bytes) = &mut self.body else { return };
         let bytes = std::mem::take(bytes);
         let is_page = matches!(&*self.kind, "text/html" | "");
         let encoding = Encoding::sniff(&bytes, self.charset.as_deref());
-        let mut parser = Parser::new(false);
         if self.kind.starts_with("image/") {
             let text = format!("<!doctype html><title>{0}</title><style>body{{margin:0;text-align:center}}img{{max-width:100%}}</style><img src=\"{0}\">", escaped(&self.url.to_string()).replace('"', "&quot;"));
             let bytes_url: Rc<str> = self.url.bare().to_string().into();
-            self.pictures.wanted.borrow_mut().retain(|u| *u != bytes_url);
-            parser.feed(&text);
-            self.body = Body::Done(Box::new(parser.end()));
-            self.dirty = true;
-            return;
+            self.sight.look.borrow().pictures.wanted.borrow_mut().retain(|u| *u != bytes_url);
+            return self.take(breener_html::parse(&text));
         }
         if is_xml(&self.kind) {
             let encoding = if bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0xff, 0xfe]) || self.charset.is_some() { encoding } else { xml_encoding(&bytes) };
             self.encoding = Some(encoding);
+            self.w.encoding.set(encoding.title());
             let text = Decoder::new(encoding).decode(&bytes, true);
             let (doc, bad) = breener_html::xml::parse(&text);
             let is_known = doc.html().and_then(|h| doc.el(h)).is_some_and(|e| matches!(e.name, a::HTML | a::SVG));
             if is_known && (bad.is_none() || doc.body().is_some()) {
-                self.body = Body::Done(Box::new(doc));
-                self.dirty = true;
-                return;
+                return self.take(doc);
             }
         }
+        self.sight.look.borrow_mut().scripts = !self.options.quiet;
+        let mut parser = Parser::new(!self.options.quiet);
         if !is_page {
-            parser.feed("<!doctype html><meta name=color-scheme content='light dark'><style>pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><plaintext>");
+            parser.add("<!doctype html><meta name=color-scheme content='light dark'><style>pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><plaintext>");
         }
         self.encoding = Some(encoding);
+        self.w.encoding.set(encoding.title());
         let mut decoder = Decoder::new(encoding);
-        parser.feed(&decoder.decode(&bytes, false));
+        parser.add(&decoder.decode(&bytes, false));
         self.body = Body::Reading(Box::new(parser), Box::new(decoder));
-        self.dirty = true;
+        self.pump();
     }
     fn end(&mut self, error: Option<String>) {
         if let Some(e) = error {
@@ -390,14 +619,111 @@ impl Page {
         if matches!(self.body, Body::Unread(_)) {
             self.start();
         }
-        self.body = match std::mem::replace(&mut self.body, Body::Unread(Vec::new())) {
-            Body::Reading(mut p, mut d) => {
-                p.feed(&d.decode(&[], true));
-                Body::Done(Box::new(p.end()))
+        if let Body::Reading(p, d) = &mut self.body {
+            p.add(&d.decode(&[], true));
+            p.add_end();
+            self.pump();
+        }
+    }
+    /// Let the parser go on as far as it can, with the scripts that it meets.
+    fn pump(&mut self) {
+        loop {
+            if self.stopped {
+                return;
             }
-            other => other,
-        };
-        self.dirty = true;
+            let Body::Reading(p, _) = &mut self.body else { return };
+            let stop = {
+                let mut doc = self.w.doc.borrow_mut();
+                std::mem::swap(p.document_mut(), &mut *doc);
+                let stop = p.go();
+                std::mem::swap(p.document_mut(), &mut *doc);
+                stop
+            };
+            if let Some(e) = self.running() {
+                e.cx().after_parser();
+            }
+            match stop {
+                Stop::More => {
+                    let Body::Reading(p, _) = &mut self.body else { return };
+                    if !p.is_held() {
+                        return;
+                    }
+                    p.release();
+                }
+                Stop::Script(n) => {
+                    if self.engine().is_none() {
+                        continue;
+                    }
+                    if !self.hand.scripts && !is_script(&self.w.doc.borrow(), n) {
+                        continue;
+                    }
+                    self.hand.scripts = true;
+                    self.sight.scan();
+                    let waits = self.sight.look.borrow().waits_for_sheets();
+                    self.w.scripts.borrow_mut().sheets_wait = waits;
+                    self.wanted();
+                    let pause = self.engine().map(|e| e.parser_script(n));
+                    self.stopped = pause == Some(Pause::Wait);
+                    self.written();
+                    self.drain();
+                }
+                Stop::End => {
+                    self.body = Body::Done;
+                    return self.read();
+                }
+            }
+        }
+    }
+    /// What `document.write` gave comes before the rest of the text.
+    fn written(&mut self) {
+        let text = std::mem::take(&mut self.w.scripts.borrow_mut().written);
+        if let (false, Body::Reading(p, _)) = (text.is_empty(), &mut self.body) {
+            p.hold();
+            p.write(&text);
+        }
+    }
+    /// What the parser waited for may be there.
+    fn resume(&mut self) {
+        if !self.stopped {
+            return;
+        }
+        let waits = self.sight.look.borrow().waits_for_sheets();
+        self.w.scripts.borrow_mut().sheets_wait = waits;
+        if self.engine.as_mut().is_some_and(|e| e.resume() == Pause::Go) {
+            self.stopped = false;
+            self.written();
+            self.pump();
+        }
+    }
+    /// The whole document was read.
+    fn read(&mut self) {
+        {
+            let doc = self.w.doc.borrow();
+            let root = doc.root();
+            let html = !is_xml(&self.kind);
+            let mut infos = self.w.infos.borrow_mut();
+            if let Some(i) = infos.get_mut(&root) {
+                (i.html, i.quirks) = (html, doc.quirks);
+                if !self.kind.is_empty() {
+                    i.kind = self.kind.as_str().into();
+                }
+            }
+            let handlers = |n: NodeId| doc.el(n).is_some_and(|e| e.attrs.iter().any(|at| at.name.as_str().starts_with("on")) || e.name == a::SCRIPT && !html);
+            self.hand.scripts |= !self.options.quiet && !self.hand.scripts && doc.all(root).any(handlers);
+        }
+        if !self.hand.scripts {
+            self.w.ready.set(1);
+            return;
+        }
+        let xml = is_xml(&self.kind);
+        let waits = self.sight.look.borrow().waits_for_sheets();
+        let Some(e) = self.engine() else { return };
+        e.w.scripts.borrow_mut().sheets_wait = waits;
+        if xml {
+            let root = e.w.doc.borrow().root();
+            e.task(|cx| cx.start_scripts(&[root]));
+        }
+        e.parsed();
     }
     /// The page that says what went wrong. Its first line is a title, and the rest is the reason.
     fn broken(&mut self, error: &str) {
@@ -410,49 +736,133 @@ impl Page {
             escaped(rest).replace('\n', "</p><p>"),
             escaped(&self.url.to_string())
         );
-        self.body = Body::Done(Box::new(breener_html::parse(&text)));
         self.first = Some(Instant::now());
-        self.dirty = true;
+        self.take(breener_html::parse(&text));
     }
 
     fn arrived(&mut self, r: Request, error: Option<String>) {
+        if let Some(load) = r.load {
+            if let Some(e) = &mut self.engine {
+                e.loaded(load, r.loaded(error));
+            }
+            return self.resume();
+        }
         let good = error.is_none() && (200..300).contains(&r.status);
         let key = r.key;
+        let mut look = self.sight.look.borrow_mut();
         match r.what {
             Want::Style => {
                 // A page by the standards takes only what says that it is a sheet.
-                let strict = !matches!(&self.body, Body::Done(d) if d.quirks == Quirks::Yes) && !matches!(&self.body, Body::Reading(p, _) if p.document().quirks == Quirks::Yes);
+                let strict = self.w.doc.borrow().quirks != Quirks::Yes;
                 let kind = r.kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
                 let loaded = if good && (kind == "text/css" || kind.is_empty() || !strict && kind != "text/html") {
                     let encoding = Encoding::of_sheet(&r.bytes, charset_of(&r.kind).as_deref(), self.encoding);
                     let text = Decoder::new(encoding).decode(&r.bytes, true);
                     let base = r.url.clone();
-                    Loaded::Here(Rc::new(breener_css::parse(&text, &|u| base.join(u).map_or_else(String::new, |u| u.to_string()))))
+                    let sheet = breener_css::parse(&text, &|u| base.join(u).map_or_else(String::new, |u| u.to_string()));
+                    look.texts.insert(key.clone(), text.into());
+                    Loaded::Here(Rc::new(sheet))
                 } else {
                     Loaded::Failed
                 };
-                self.sheets.insert(key, loaded);
-                self.dirty = true;
+                let good = matches!(loaded, Loaded::Here(_));
+                look.sheets.insert(key.clone(), loaded);
+                look.scans = true;
+                drop(look);
+                self.tell_link(&key, good);
+                self.resume();
+                let waits = self.sight.look.borrow().waits_for_sheets();
+                self.w.scripts.borrow_mut().sheets_wait = waits;
+                if let Some(e) = self.running().filter(|_| !waits) {
+                    e.go();
+                }
             }
             Want::Picture => {
                 if good || error.is_none() && !r.bytes.is_empty() {
-                    self.pictures.arrived(&key, r.bytes);
+                    look.pictures.arrived(&key, r.bytes);
                 } else {
-                    self.pictures.failed(&key);
+                    look.pictures.failed(&key);
                 }
-                self.dirty = true;
+                (look.stale, look.resized) = (true, true);
+                drop(look);
+                self.tell_picture(&key);
             }
             Want::Font => {
+                drop(look);
                 let bytes = if good { unpack(&r.bytes) } else { None };
                 self.own_font(&key, bytes);
             }
-            Want::Document => {}
+            _ => {}
+        }
+    }
+    /// Tell the elements of a sheet that it is there, or that it will not be.
+    fn tell_link(&mut self, key: &str, good: bool) {
+        self.tell(good, |w, doc, n| {
+            let e = doc.el(n)?;
+            (e.is(a::LINK) && w.base.borrow().join(e.attr(a::HREF)?)?.bare().to_string() == key).then_some(())
+        });
+    }
+    fn tell_picture(&mut self, key: &str) {
+        let good = self.sight.look.borrow().pictures.is_here(key);
+        let window = { let look = self.sight.look.borrow(); (look.view.w, look.view.scale) };
+        // Those to which a script gave it come first. One can have got another address since.
+        let own = self.images.remove(key).unwrap_or_default();
+        let others: HashSet<NodeId> = own.iter().map(|i| i.0).collect();
+        let what = if good { "load" } else { "error" };
+        let mut left = others.clone();
+        let own = { let doc = self.w.doc.borrow(); own.into_iter().map(|(n, h)| (n, h, Some(what).filter(|_| left.remove(&n) && address_of(&self.w, &doc, n, window).is_some_and(|u| *u == *key)))).collect() };
+        self.tell_images(own);
+        self.tell(good, |w, doc, n| (doc.is(n, a::IMG) && !others.contains(&n) && *address_of(w, doc, n, window)? == *key).then_some(()));
+    }
+    /// Images to which a script gave an address: ask for what they want, wherever they are, and tell those whose picture is there already.
+    fn see_images(&mut self) {
+        if self.w.images.borrow().is_empty() || self.running().is_none() {
+            return;
+        }
+        let mut told = vec![];
+        {
+            let mut look = self.sight.look.borrow_mut();
+            let doc = self.w.doc.borrow();
+            for (n, h) in self.w.images.take() {
+                let lazy = doc.is_connected(n) && doc.el(n).is_some_and(|e| e.attr(breener_dom::Atom::new("loading")).is_some_and(|l| l.eq_ignore_ascii_case("lazy")));
+                match address_of(&self.w, &doc, n, (look.view.w, look.view.scale)) {
+                    Some(u) if look.pictures.is_here(&u) => told.push((n, h, Some("load"))),
+                    Some(u) if look.pictures.has_failed(&u) => told.push((n, h, Some("error"))),
+                    Some(u) if !lazy => {
+                        look.pictures.want(&u);
+                        self.images.entry(u).or_default().push((n, h));
+                    }
+                    // The box of one that can wait asks for it when somebody comes near.
+                    _ => told.push((n, h, None)),
+                }
+            }
+        }
+        self.tell_images(told);
+    }
+    fn tell_images(&mut self, all: Vec<(NodeId, breener_script::Handle, Option<&'static str>)>) {
+        let Some(e) = self.running() else { return };
+        for (n, h, what) in all {
+            e.task(|cx| {
+                if let Some(what) = what {
+                    cx.fire_plain(breener_script::events::Target::Node(n), what);
+                }
+                cx.vm.release(h);
+            });
+        }
+    }
+    fn tell(&mut self, good: bool, fits: impl Fn(&World, &Document, NodeId) -> Option<()>) {
+        let w = self.w.clone();
+        let Some(e) = self.running() else { return };
+        let all: Vec<NodeId> = { let doc = w.doc.borrow(); doc.all(doc.root()).filter(|n| fits(&w, &doc, *n).is_some()).collect() };
+        for n in all {
+            e.task(|cx| cx.fire_plain(breener_script::events::Target::Node(n), if good { "load" } else { "error" }));
         }
     }
 
     /// A font that the page brought, for each face that names it.
     fn own_font(&mut self, key: &Rc<str>, bytes: Option<Vec<u8>>) {
-        let faces: Vec<_> = self.faces.iter().filter(|f| f.urls.contains(key)).cloned().collect();
+        let mut look = self.sight.look.borrow_mut();
+        let faces: Vec<_> = look.faces.iter().filter(|f| f.urls.contains(key)).cloned().collect();
         let mut state = Loaded::Failed;
         // The window gets it with its kerning looked up, so that it only has to read it.
         let bytes = bytes.map(|b| breener_text::kerned(&b).into_owned());
@@ -462,323 +872,308 @@ impl Page {
                 if count > FONTS || size > FONT_BYTES {
                     break;
                 }
-                if let Some(number) = self.fonts.add(&f, &bytes) {
+                if let Some(number) = look.fonts.add(&f, &bytes) {
                     self.say(FromPage::OwnFont { number, bytes: Bytes(bytes.clone()) });
                     self.sent_fonts = (count, size);
                     state = Loaded::Here(());
                 }
             }
         }
-        self.own_fonts.insert(key.clone(), state);
-        self.dirty = true;
+        look.own_fonts.insert(key.clone(), state);
+        (look.stale, look.refont) = (true, true);
     }
 
-    fn work(&mut self) {
-        // While the document is looked at, it is taken out, and it is put back at the end.
-        let body = std::mem::replace(&mut self.body, Body::Unread(Vec::new()));
-        let doc = match &body {
-            Body::Unread(_) => None,
-            Body::Reading(p, _) => Some(p.document()),
-            Body::Done(d) => Some(&**d),
-        };
-        if let Some(doc) = doc {
-            if self.dirty {
-                let sheets = self.scan(doc);
-                if !self.blocked() {
-                    self.dirty = false;
-                    self.repaint = false;
-                    let start = Instant::now();
-                    self.line.borrow_mut().saying = Duration::ZERO;
-                    self.lay_out(doc, &sheets, matches!(body, Body::Done(_)));
-                    self.took = start.elapsed().saturating_sub(self.line.borrow().saying);
-                    self.shown = Some(Instant::now());
-                }
-            } else if self.repaint {
-                self.repaint = false;
-                self.draw(doc, matches!(body, Body::Done(_)), [0; 3]);
-            }
-        } else {
-            self.dirty = false;
-            self.repaint = false;
+    /// Ask for what the look of the page needs.
+    fn wanted(&mut self) {
+        self.see_images();
+        let all = std::mem::take(&mut self.sight.look.borrow_mut().wants);
+        for (url, what) in all {
+            self.fetch(url, what);
         }
-        if matches!(self.body, Body::Unread(_)) {
-            self.body = body;
-        }
-        let all: Vec<Rc<str>> = self.pictures.wanted.borrow_mut().drain(..).collect();
+        let all: Vec<Rc<str>> = self.sight.look.borrow().pictures.wanted.borrow_mut().drain(..).collect();
         for u in all {
             match Url::parse(&u) {
                 Some(url) => self.fetch(url, Want::Picture),
-                None => self.pictures.failed(&u),
+                None => self.sight.look.borrow_mut().pictures.failed(&u),
             }
+        }
+    }
+
+    /// Whether everything that the `load` of the page waits for is over.
+    /// For the log: why the page is not complete yet.
+    fn waits_for(&self) -> String {
+        let all: Vec<String> = self.requests.values().filter(|r| !matches!(r.what, Want::Data)).map(|r| r.url.to_string()).collect();
+        format!("waits: done {}, shown {}, stale {}, requests {all:?}, {}", self.is_done(), self.shown.is_some(), self.sight.is_stale(), self.engine.as_ref().map(Engine::waits_for).unwrap_or_default())
+    }
+    fn can_complete(&self) -> bool {
+        !self.complete && self.is_done() && self.shown.is_some() && !self.sight.is_stale() && self.requests.values().all(|r| matches!(r.what, Want::Data))
+            && self.engine.as_ref().is_none_or(|e| !self.hand.scripts || !e.is_busy())
+    }
+
+    fn work(&mut self) {
+        let scripts = self.hand.scripts;
+        let away = self.is_away();
+        if let Some(e) = self.engine.as_mut().filter(|_| scripts) {
+            let start = Instant::now();
+            e.go();
+            if !away || self.timed.elapsed() >= AWAY {
+                self.timed = Instant::now();
+                e.run_timers();
+            }
+            if start.elapsed() > breener_script::scripts::TIME {
+                self.overran += 1;
+                // A page that does nothing but hold its process up gets no more turns.
+                self.w.quiet.set(self.overran >= 3);
+            }
+        }
+        if self.first.is_none() {
+            return;
+        }
+        // Whoever waits for something to come into sight hears of it in a frame without a change too.
+        let mut looks = false;
+        let due = self.framed.is_none_or(|f| f.elapsed() >= FRAME);
+        if due && self.shown.is_some() && !away {
+            if let Some(e) = self.engine.as_mut().filter(|e| scripts && (e.wants_frame() || e.has_before())) {
+                self.framed = Some(Instant::now());
+                looks = e.has_before();
+                e.frame();
+                looks |= self.w.looks.take();
+            }
+        }
+        if self.sight.is_stale() && !away {
+            self.sight.scan();
+            self.wanted();
+            let rest = self.rest();
+            if !self.blocked() && self.shown.is_none_or(|s| s.elapsed() >= rest && s.elapsed() >= FRAME) {
+                let start = Instant::now();
+                self.line.borrow_mut().saying = Duration::ZERO;
+                self.sight.settle();
+                self.observe();
+                self.draw();
+                self.repaint = false;
+                self.took = start.elapsed().saturating_sub(self.line.borrow().saying);
+                self.shown = Some(Instant::now());
+                self.framed = self.shown;
+            }
+        } else if looks {
+            self.observe();
+        } else if self.repaint {
+            self.repaint = false;
+            self.draw();
+        }
+        self.wanted();
+        if self.options.missing && !self.complete && !self.explained && self.first.is_some_and(|f| f.elapsed() > Duration::from_secs(3)) {
+            self.explained = true;
+            self.say(FromPage::Say { text: self.waits_for() });
+        }
+        if self.can_complete() {
+            self.complete = true;
+            self.w.ready.set(2);
+            if let Some(e) = self.running() {
+                e.complete();
+                e.go();
+            }
+            self.repaint |= !self.ended && self.is_quiet();
         }
         if self.anchor.is_some() {
             self.go_to_anchor();
         }
     }
-
-    /// Look for what the page needs: its title, its base, and its sheets, which come back in their order.
-    fn scan(&mut self, doc: &Document) -> Vec<Rc<SheetTree>> {
-        let env = self.env();
-        let mut list: Vec<Result<Rc<str>, NodeId>> = Vec::new();
-        let mut title = None;
-        let mut has_base = false;
-        for n in doc.all(doc.root()) {
-            let Kind::Element(e) = doc.kind(n) else { continue };
-            match e.name {
-                a::BASE if !has_base && e.is(a::BASE) => {
-                    if let Some(u) = e.attr(a::HREF).and_then(|h| self.url.join(h)) {
-                        self.base = u;
-                        has_base = true;
-                    }
+    /// What looks at sizes looks now, before the picture is drawn.
+    fn observe(&mut self) {
+        if let Some(e) = self.running() {
+            for round in 0..16 {
+                if !e.task(|cx| cx.look_at_sizes(round)) {
+                    break;
                 }
-                a::TITLE if title.is_none() && e.is(a::TITLE) => title = Some(doc.text(n).split_whitespace().collect::<Vec<_>>().join(" ")),
-                a::STYLE if e.is(a::STYLE) || e.ns == breener_dom::Ns::Svg => list.push(Err(n)),
-                a::LINK if e.is(a::LINK) => {
-                    let rel = e.attr(a::REL).unwrap_or("").to_ascii_lowercase();
-                    let is = |w: &str| rel.split_ascii_whitespace().any(|r| r == w);
-                    if !is("stylesheet") || is("alternate") || e.attr(breener_dom::Atom::new("disabled")).is_some() {
-                        continue;
-                    }
-                    if e.attr(a::MEDIA).is_some_and(|m| !Media::read(&breener_css::syntax::tokens(m)).holds(&env)) {
-                        continue;
-                    }
-                    if let Some(u) = e.attr(a::HREF).filter(|h| !h.trim().is_empty()).and_then(|h| self.base.join(h)) {
-                        list.push(Ok(u.bare().to_string().into()));
-                    }
-                }
-                a::IMG if e.attr(breener_dom::Atom::new("loading")).is_some_and(|l| l.eq_ignore_ascii_case("lazy")) => {
-                    let chosen = breener_layout::choose(doc, n, (self.view.w, self.view.scale));
-                    if let Some(u) = chosen.and_then(|u| self.base.join(&u)) {
-                        self.pictures.lazy.insert(u.to_string().into());
-                    }
-                }
-                _ => {}
             }
         }
-        if let Some(t) = title.filter(|t| *t != self.title) {
+        self.sight.settle();
+    }
+    /// Whether nothing more is on its way.
+    fn is_quiet(&self) -> bool {
+        self.is_done() && self.requests.values().all(|r| matches!(r.what, Want::Data)) && self.sight.look.borrow().pictures.wanted.borrow().is_empty()
+            && self.engine.as_ref().is_none_or(|e| !self.hand.scripts || !e.is_busy())
+    }
+
+    /// What the scripts said goes to the window.
+    fn drain(&mut self) {
+        let Some(e) = &self.engine else { return };
+        for l in e.loads() {
+            self.load(l);
+        }
+        let stops = std::mem::take(&mut self.w.scripts.borrow_mut().stops);
+        for s in stops {
+            let found = self.requests.iter().find(|r| r.1.load == Some(s)).map(|r| *r.0);
+            if let Some(id) = found {
+                self.requests.remove(&id);
+                self.say(FromPage::Stop { id });
+            }
+        }
+        let lines = std::mem::take(&mut *self.w.console.borrow_mut());
+        for text in lines {
+            self.say(FromPage::Say { text });
+        }
+        let asks = std::mem::take(&mut *self.w.asks.borrow_mut());
+        for ask in asks {
+            self.ask(ask);
+        }
+        self.tell_hears();
+    }
+    fn ask(&mut self, ask: Ask) {
+        match ask {
+            Ask::Go { url, replace, post, aside } => {
+                let here = self.w.url();
+                let to = Url::parse(&url);
+                if let Some(to) = to.filter(|t| !aside && post.is_none() && t.fragment.is_some() && t.bare() == here.bare()) {
+                    self.anchor = to.fragment.clone();
+                    if let Some(e) = &mut self.engine {
+                        e.task(|cx| cx.to_fragment(to, replace));
+                    }
+                    return self.go_to_anchor();
+                }
+                self.say(FromPage::Go { url, replace, aside, post: post.map(|(kind, b)| (kind, Bytes(b))) });
+            }
+            Ask::Back(by) => self.say(FromPage::Travel { by: -by }),
+            Ask::Reload => self.say(FromPage::Travel { by: 0 }),
+            Ask::Address { url, replace } => {
+                let step = self.w.history.borrow().at as u32;
+                if let Some(u) = Url::parse(&url) {
+                    self.url = u;
+                }
+                self.say(FromPage::Address { url, replace, step });
+            }
+            Ask::ScrollTo { x, y } => {
+                self.near();
+                self.repaint = true;
+                self.say(FromPage::ScrollTo { x: Some(x), y });
+            }
+            Ask::ScrollPart { node, x, y } => self.say(FromPage::PartTo { id: node.index() as u32, to: (x, y) }),
+            Ask::Focus(_) => self.sight.look.borrow_mut().stale = true,
+            Ask::Title => self.sight.look.borrow_mut().scans = true,
+            Ask::Say(text) => self.say(FromPage::Say { text }),
+        }
+    }
+    /// The missing names, each with how often it was met, for the log.
+    pub fn say_missing(&self) {
+        let mut all: Vec<(u32, String)> = self.w.missing.borrow_mut().drain().map(|(n, c)| (c, n)).collect();
+        all.sort_by(|a, b| b.cmp(a));
+        for (count, name) in all {
+            self.say(FromPage::Say { text: format!("missing: {count} {name}") });
+        }
+    }
+
+    fn draw(&mut self) {
+        if self.options.missing {
+            self.say_missing();
+        }
+        let done = self.is_quiet();
+        let complete = self.complete || !self.hand.scripts;
+        let mut look = self.sight.look.borrow_mut();
+        let look = &mut *look;
+        look.unseen = false;
+        if let Some(t) = look.has_title.then(|| look.title.clone()).filter(|t| *t != self.title) {
             self.title = t.clone();
             self.say(FromPage::Title { text: t });
         }
-        let mut out = Vec::new();
-        for l in list {
-            match l {
-                Ok(url) => out.extend(self.sheet(&url, 0)),
-                Err(n) => {
-                    let text = doc.text(n);
-                    let known = self.inline.get(&n).filter(|s| s.0 == text.len()).map(|s| s.1.clone());
-                    let sheet = known.unwrap_or_else(|| {
-                        let base = self.base.clone();
-                        let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
-                        let media = doc.el(n).and_then(|e| e.attr(a::MEDIA));
-                        let sheet = Rc::new(match media {
-                            Some(m) => breener_css::parse_with(&text, &resolve, Media::read(&breener_css::syntax::tokens(m))),
-                            None => breener_css::parse(&text, &resolve),
-                        });
-                        self.inline.insert(n, (text.len(), sheet.clone()));
-                        sheet
-                    });
-                    out.push(self.with_imports(sheet, 0));
-                }
-            }
-        }
-        out
-    }
-    /// A sheet by its address, asked for if nobody did so yet.
-    fn sheet(&mut self, url: &Rc<str>, depth: u32) -> Option<Rc<SheetTree>> {
-        match self.sheets.get(url) {
-            Some(Loaded::Here(s)) => {
-                let s = s.clone();
-                Some(self.with_imports(s, depth))
-            }
-            Some(_) => None,
-            None => {
-                self.sheets.insert(url.clone(), Loaded::Waiting);
-                match Url::parse(url) {
-                    Some(u) => self.fetch(u, Want::Style),
-                    None => drop(self.sheets.insert(url.clone(), Loaded::Failed)),
-                }
-                None
-            }
-        }
-    }
-    fn with_imports(&mut self, sheet: Rc<Sheet>, depth: u32) -> Rc<SheetTree> {
-        let env = self.env();
-        let imports = sheet.imports.iter().map(|i| {
-            let holds = i.media.is_none_or(|m| {
-                let mut at = Some(m);
-                while let Some((media, around)) = at.and_then(|n| sheet.media.get(n)) {
-                    if !media.holds(&env) {
-                        return false;
-                    }
-                    at = *around;
-                }
-                true
-            });
-            if holds && depth < 5 { self.sheet(&i.url, depth + 1) } else { None }
-        }).collect();
-        Rc::new(SheetTree { sheet, imports })
-    }
-    fn env(&self) -> Env {
-        Env { viewport: (self.view.w, self.view.h), dark: self.view.dark, scale: self.view.scale }
-    }
-
-    fn lay_out(&mut self, doc: &Document, sheets: &[Rc<SheetTree>], complete: bool) {
-        let base = self.base.clone();
-        let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
+        let doc = self.w.doc.borrow();
+        let (w, h) = look.whole();
+        let Some((tree, root)) = &look.laid else {
+            return self.say(FromPage::Scene { scene: Scene { w, h, canvas: [255; 4], items: vec![], links: vec![], done, boxes: 0, nodes: doc.count() as u32, still: [false; 2] } });
+        };
         let start = Instant::now();
-        let env = self.env();
-        let quirks = doc.quirks;
-        let same = self.cascade.as_ref().is_some_and(|(key, e, q, _)| *e == env && *q == quirks && key.len() == sheets.len() && key.iter().zip(sheets).all(|(a, b)| same_tree(a, b)));
-        if !same {
-            self.cascade = Some((sheets.to_vec(), self.env(), quirks, Cascade::new(sheets, env, quirks)));
-        }
-        let Some((_, _, _, cascade)) = &self.cascade else { return };
-        self.faces = cascade.fonts.clone();
-        let styles: Styles = cascade.styles(doc, None, &|s: &Style| self.fonts.units(s), &resolve);
-        let styled = start.elapsed();
-        let seen: RefCell<Vec<Rc<str>>> = RefCell::default();
-        let natural = |u: &str| {
-            let own = self.pictures.natural(u);
-            if own.is_none() && !u.is_empty() {
-                seen.borrow_mut().push(u.into());
-            }
-            own
-        };
-        let urgent: RefCell<Vec<Rc<str>>> = RefCell::default();
-        let instead = |u: &str, of: &str| {
-            let own = self.pictures.natural(u)?;
-            urgent.borrow_mut().push(of.into());
-            Some(own)
-        };
-        let source = Source { doc, styles: &styles, resolve: &resolve, natural: &natural, instead: &instead, window: (self.view.w, self.view.scale) };
-        let tree = build(&source);
-        let (seen, urgent) = (seen.take(), urgent.take());
-        for u in &urgent {
-            self.pictures.lazy.remove(u);
-        }
-        self.pictures.note(seen);
-        self.pictures.note(urgent);
-        let drawn = |n: &NodeId| doc.el(*n).is_some_and(|e| e.ns == breener_dom::Ns::Svg);
-        self.pictures.styles = doc.all(doc.root()).filter(drawn).filter_map(|n| Some((n, styles.of(n)?.style.clone()))).collect();
-        let Some(tree) = tree else { return };
-        self.want_fonts(&tree, doc);
-        let root = {
-            let layout = Layout::new(&tree, &self.fonts, (self.view.w, self.view.h), quirks);
-            layout.page()
-        };
-        let placed = start.elapsed();
-        self.laid = Some((tree, root));
-        let us = |d: Duration| d.as_micros().min(u128::from(u32::MAX)) as u32;
-        self.draw(doc, complete, [us(styled), us(placed - styled), 0]);
-    }
-
-    /// Ask for the fonts of the page that some text on it uses.
-    fn want_fonts(&mut self, tree: &Tree, doc: &Document) {
-        if self.faces.is_empty() {
-            return;
-        }
-        let mut names: HashSet<String> = HashSet::new();
-        let mut seen: HashSet<*const Family> = HashSet::new();
-        for b in &tree.boxes {
-            if seen.insert(b.style.font_family.as_ptr()) {
-                names.extend(b.style.font_family.iter().filter_map(|f| if let Family::Name(n) = f { Some(n.to_lowercase()) } else { None }));
-            }
-        }
-        let mut blocks: HashSet<u32> = HashSet::new();
-        for n in doc.all(doc.root()) {
-            if let Kind::Text(t) = doc.kind(n) {
-                blocks.extend(t.chars().map(|c| c as u32));
-            }
-        }
-        for f in self.faces.clone() {
-            let fits = names.contains(&f.family.to_lowercase()) && (f.ranges.is_empty() || blocks.iter().any(|c| f.ranges.iter().any(|r| r.0 <= *c && *c <= r.1)));
-            if !fits {
-                continue;
-            }
-            for u in &f.urls {
-                if let Some(name) = u.strip_prefix("local:") {
-                    if self.fonts.local(name).is_some() {
-                        break;
-                    }
-                    continue;
-                }
-                match self.own_fonts.get(u) {
-                    Some(Loaded::Failed) => continue,
-                    Some(_) => break,
-                    None => {
-                        let Some(url) = Url::parse(u) else { continue };
-                        self.own_fonts.insert(u.clone(), Loaded::Waiting);
-                        self.fetch(url, Want::Font);
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    fn draw(&mut self, doc: &Document, complete: bool, times: [u32; 3]) {
-        let Some((tree, root)) = &self.laid else { return };
-        let start = Instant::now();
-        let base = self.base.clone();
+        let base = self.w.base.borrow().clone();
         let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
-        self.pictures.start();
-        let (mut items, mut links, canvas) = paint::paint(tree, doc, &self.fonts, &mut self.pictures, self.view.scale, self.view.dark, root, &resolve);
-        let (mut w, h) = paint::size(tree, root, 0.0, 0.0);
-        // A page that hides what goes over its right edge is not scrolled there.
-        let hides = |n: usize| tree.boxes.get(n).map(|b| b.style.overflow[0]).filter(|o| *o != Overflow::Visible);
-        if hides(1).or_else(|| hides(2)).is_some_and(|o| matches!(o, Overflow::Hidden | Overflow::Clip)) {
-            w = w.min(self.view.w);
+        look.pictures.start();
+        look.easel.keeps = self.hand.scripts;
+        if self.sent.as_ref().is_some_and(|s| s.1 != base) {
+            look.easel.clear();
         }
+        paint::paint(tree, &doc, &look.fonts, &mut look.pictures, look.view.scale, look.view.dark, root, (w, h), &resolve, &mut look.easel);
         let boxes = tree.boxes.len() as u32;
-        let took = start.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
-        scene::shorten(&mut items, &mut links, LIST);
-        let line = &self.line;
-        self.pictures.settle(doc, &self.fonts, |id, image| line.borrow_mut().say(match image {
+        let still = look.styles.window().map(|o| matches!(o, breener_css::style::Overflow::Hidden | breener_css::style::Overflow::Clip));
+        if let Some(at) = self.hand.caret(&self.w, look, &doc) {
+            look.easel.items.push(at);
+        }
+        let us = |d: Duration| d.as_micros().min(u128::from(u32::MAX)) as u32;
+        let took = us(start.elapsed());
+        if scene::shorten(&mut look.easel.items, &mut look.easel.links, LIST) {
+            look.easel.short = true;
+        }
+        let mut made: Vec<FromPage> = Vec::new();
+        look.pictures.settle(&doc, &look.fonts, |id, image| made.push(match image {
             Some(i) => FromPage::Picture { id, w: i.w, h: i.h, opaque: i.opaque, pixels: Bytes(i.pixels.into_flattened()) },
             None => FromPage::Forget { id },
         }));
-        let done = complete && self.requests.is_empty() && self.pictures.wanted.borrow().is_empty();
-        let scene = Scene { w: w.max(self.view.w), h: h.max(self.view.h), canvas, items, links, done, boxes, nodes: doc.count() as u32 };
-        self.say(FromPage::Scene { scene });
-        self.say(FromPage::Times { parts: [0, times[0], times[1], took] });
+        made.into_iter().for_each(|m| self.say(m));
+        let scene = Scene { w, h, canvas: look.easel.canvas, items: vec![], links: vec![], done: done && complete, boxes, nodes: doc.count() as u32, still };
+        self.ended = scene.done;
+        // Only what changed goes over to the window.
+        match self.sent.as_ref().and_then(|s| Some((scene::since(&look.easel.items, &look.easel.before)?, s.0 != look.easel.links))) {
+            Some(((from, gone, come), links)) => {
+                let items = look.easel.items[from..from + come].to_vec();
+                let new = if links { look.easel.links.clone() } else { vec![] };
+                self.say(FromPage::Change { scene: Scene { items, links: new, ..scene }, from: from as u32, gone: gone as u32, links });
+            }
+            None => self.say(FromPage::Scene { scene: Scene { items: look.easel.items.clone(), links: look.easel.links.clone(), ..scene } }),
+        }
+        self.sent = Some((look.easel.links.clone(), base));
+        let [styles, places] = std::mem::take(&mut look.took);
+        self.say(FromPage::Times { parts: [0, us(styles), us(places), took] });
     }
 
     fn go_to_anchor(&mut self) {
         let Some(name) = self.anchor.clone() else { return };
-        let (Some((tree, root)), Some(doc)) = (&self.laid, self.doc()) else { return };
-        let plain = String::from_utf8_lossy(&breener_url::unescape(&name)).into_owned();
-        let has = |want: &str| doc.all(doc.root()).find(|n| doc.el(*n).is_some_and(|e| e.attr(a::ID) == Some(want) || e.is(a::A) && e.attr(a::NAME) == Some(want)));
-        let y = match has(&name).or_else(|| has(&plain)) {
-            Some(n) => {
-                // The element, or the first thing behind it that has a place.
-                let all: HashSet<NodeId> = doc.all(n).collect();
-                find(tree, root, &all, 0.0)
+        let complete = self.is_done();
+        let (y, target) = {
+            let look = self.sight.look.borrow();
+            let doc = self.w.doc.borrow();
+            let Some((tree, root)) = &look.laid else { return };
+            let plain = String::from_utf8_lossy(&breener_url::unescape(&name)).into_owned();
+            let has = |want: &str| doc.all(doc.root()).find(|n| doc.el(*n).is_some_and(|e| e.attr(a::ID) == Some(want) || e.is(a::A) && e.attr(a::NAME) == Some(want)));
+            match has(&name).or_else(|| has(&plain)) {
+                Some(n) => {
+                    // The element, or the first thing behind it that has a place.
+                    let all: HashSet<NodeId> = doc.all(n).collect();
+                    let below = 0.0;
+                    (find(tree, root, &all, 0.0).map(|y| (y - below).max(0.0)), Some(n))
+                }
+                None if plain.is_empty() || plain.eq_ignore_ascii_case("top") => (Some(0.0), None),
+                None => (None, None),
             }
-            None if plain.is_empty() || plain.eq_ignore_ascii_case("top") => Some(0.0),
-            None => None,
         };
-        let complete = matches!(self.body, Body::Done(_));
+        let mut look = self.sight.look.borrow_mut();
+        if look.target != target {
+            look.target = target;
+            look.stale = true;
+        }
+        drop(look);
         if let Some(y) = y {
             self.anchor = None;
-            self.say(FromPage::ScrollTo { y });
+            self.say(FromPage::ScrollTo { x: None, y });
         } else if complete {
             self.anchor = None;
         }
     }
 }
 
-fn same_tree(a: &Rc<SheetTree>, b: &Rc<SheetTree>) -> bool {
-    Rc::ptr_eq(&a.sheet, &b.sheet) && a.imports.len() == b.imports.len() && a.imports.iter().zip(&b.imports).all(|(a, b)| match (a, b) {
-        (Some(a), Some(b)) => same_tree(a, b),
-        (None, None) => true,
-        _ => false,
-    })
+/// Whether an element holds a script of a kind that runs here.
+fn is_script(doc: &Document, n: NodeId) -> bool {
+    let Some(e) = doc.el(n) else { return false };
+    let kind = e.attr(a::TYPE).unwrap_or("").trim().to_ascii_lowercase();
+    kind.is_empty() || kind == "module" || kind == "importmap" || kind.contains("javascript") || kind.contains("ecmascript")
 }
+
 /// How far down the first box of one of these elements is.
-fn find(tree: &Tree, f: &Frag, nodes: &HashSet<NodeId>, y: f32) -> Option<f32> {
+fn find(tree: &breener_layout::Tree, f: &breener_layout::Frag, nodes: &HashSet<NodeId>, y: f32) -> Option<f32> {
     let y = y + f.y + f.shift.1;
     if !matches!(f.piece, breener_layout::Piece::Line) && tree[f.id].node.is_some_and(|n| nodes.contains(&n)) {
         return Some(y);
     }
     f.children.iter().find_map(|c| find(tree, c, nodes, y))
+}
+
+/// The address of the picture that an image wants now.
+fn address_of(w: &World, doc: &Document, n: NodeId, window: (f32, f32)) -> Option<Rc<str>> {
+    Some(w.base.borrow().join(&breener_layout::choose(doc, n, window)?)?.to_string().into())
 }

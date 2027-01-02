@@ -549,6 +549,13 @@ fn ink(c: Color) -> Ink4 {
     Ink4::rgb(c[0], c[1], c[2])
 }
 
+impl Brush {
+    /// The page before is another one now, though its list may be in the same place.
+    pub fn anew(&mut self) {
+        self.last = None;
+    }
+}
+
 /// Draw a page into its place on the screen.
 pub fn draw(fb: &mut Surface, tools: &mut Tools, brush: &mut Brush, scene: &Scene, port: Area, scale: f32, scroll: (f32, f32), scrollers: &HashMap<u32, (f32, f32)>, marks: &[Mark]) {
     let mut budget = Budget::new(tools.patient);

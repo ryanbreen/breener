@@ -53,6 +53,8 @@ pub struct Builder {
     open: Vec<NodeId>,
     active: Vec<Active>,
     templates: Vec<Mode>,
+    /// A template can be the shadow tree of what it is in.
+    pub declares: bool,
     head: Option<NodeId>,
     form: Option<NodeId>,
     frameset_ok: bool,
@@ -64,6 +66,8 @@ pub struct Builder {
     context: Option<NodeId>,
     /// What the tokenizer does from here on.
     pub state: Option<State>,
+    /// A script whose end tag was the last token.
+    pub script: Option<NodeId>,
 }
 
 const HEADINGS: &[Atom] = &[a::H1, a::H2, a::H3, a::H4, a::H5, a::H6];
@@ -82,6 +86,7 @@ fn special(e: &Element) -> bool {
     match e.ns {
         Ns::MathMl => matches!(e.name, a::MI | a::MO | a::MN | a::MS | a::MTEXT | a::ANNOTATION_XML),
         Ns::Svg => matches!(e.name, a::FOREIGNOBJECT | a::DESC | a::TITLE),
+        Ns::Other(_) => false,
         Ns::Html => matches!(
             e.name,
             a::ADDRESS | a::APPLET | a::AREA | a::ARTICLE | a::ASIDE | a::BASE | a::BASEFONT | a::BGSOUND | a::BLOCKQUOTE | a::BODY | a::BR
@@ -101,7 +106,7 @@ fn blank(text: &str) -> bool {
 }
 
 fn html_attrs(tag: &Tag) -> Vec<Attr> {
-    tag.attrs.iter().map(|(name, value)| Attr { ns: AttrNs::None, name: Atom::new(name), value: value.clone() }).collect()
+    tag.attrs.iter().map(|(name, value)| Attr { ns: AttrNs::None, prefix: a::EMPTY, name: Atom::new(name), value: value.clone() }).collect()
 }
 
 impl Builder {
@@ -113,6 +118,7 @@ impl Builder {
             open: Vec::new(),
             active: Vec::new(),
             templates: Vec::new(),
+            declares: true,
             head: None,
             form: None,
             frameset_ok: true,
@@ -122,6 +128,7 @@ impl Builder {
             scripting,
             context: None,
             state: None,
+            script: None,
         }
     }
 
@@ -273,6 +280,25 @@ impl Builder {
     }
     fn insert_html(&mut self, tag: &Tag) -> NodeId {
         self.insert(Ns::Html, tag.name, html_attrs(tag))
+    }
+    /// The shadow tree that a template stands for. The template itself is nowhere in the document.
+    fn insert_shadow(&mut self, tag: &Tag) -> bool {
+        let get = |name: &str| tag.attrs.iter().find(|a| &*a.0 == name).map(|a| &*a.1);
+        let Some(mode) = get("shadowrootmode").map(str::to_ascii_lowercase).filter(|m| self.declares && (m == "open" || m == "closed")) else { return false };
+        let Some(&host) = self.open.last().filter(|_| self.open.len() > 1 && self.open.len() < DEEPEST) else { return false };
+        if self.doc.shadow_of(host).is_some() || !self.doc.can_host(host) {
+            return false;
+        }
+        let root = self.doc.attach_shadow(host, breener_dom::Shadow {
+            host, open: mode == "open", declared: true, delegates: get("shadowrootdelegatesfocus").is_some(), clonable: get("shadowrootclonable").is_some(),
+            serializable: get("shadowrootserializable").is_some(), manual: get("shadowrootslotassignment").is_some_and(|m| m.eq_ignore_ascii_case("manual")), given: vec![],
+        });
+        let node = self.doc.element(Ns::Html, a::TEMPLATE, html_attrs(tag));
+        if let Some(e) = self.doc.el_mut(node) {
+            e.contents = Some(root);
+        }
+        self.open.push(node);
+        true
     }
     /// An element without an end tag.
     fn insert_void(&mut self, tag: &Tag) {
@@ -654,7 +680,9 @@ impl Builder {
                     self.frameset_ok = false;
                     self.mode = Mode::InTemplate;
                     self.templates.push(Mode::InTemplate);
-                    self.insert_html(tag);
+                    if !self.insert_shadow(tag) {
+                        self.insert_html(tag);
+                    }
                     return Done;
                 }
                 a::HEAD => return Done,
@@ -1099,7 +1127,8 @@ impl Builder {
                 Again
             }
             _ => {
-                self.open.pop();
+                let closed = self.open.pop();
+                self.script = closed.filter(|&n| self.doc.is(n, a::SCRIPT));
                 self.mode = self.original;
                 Done
             }
@@ -1526,9 +1555,8 @@ impl Builder {
                 let name = if ns == Ns::Svg { svg_tag(tag.name) } else { tag.name };
                 self.insert(ns, name, foreign_attrs(tag, ns));
                 if tag.closed {
-                    self.open.pop();
-                } else if ns == Ns::Svg && name == a::SCRIPT {
-                    // A script of SVG is text like any other here.
+                    let closed = self.open.pop();
+                    self.script = closed.filter(|_| ns == Ns::Svg && name == a::SCRIPT);
                 }
             }
             Token::End(tag) => {
@@ -1541,6 +1569,7 @@ impl Builder {
                     let Some(e) = self.doc.el(self.open[at]) else { return Done };
                     if e.name.as_str().eq_ignore_ascii_case(tag.name.as_str()) {
                         if at > 0 || self.context.is_none() {
+                            self.script = Some(self.open[at]).filter(|_| e.ns == Ns::Svg && e.name == a::SCRIPT);
                             self.open.truncate(at);
                         }
                         return Done;
@@ -1577,7 +1606,7 @@ fn html_point(e: &Element) -> bool {
         Ns::MathMl => e.name == a::ANNOTATION_XML && e.attr(a::ENCODING).is_some_and(|v| {
             v.eq_ignore_ascii_case("text/html") || v.eq_ignore_ascii_case("application/xhtml+xml")
         }),
-        Ns::Html => false,
+        Ns::Html | Ns::Other(_) => false,
     }
 }
 
@@ -1611,7 +1640,8 @@ fn foreign_attrs(tag: &Tag, ns: Ns) -> Vec<Attr> {
             own if ns == Ns::Svg => (AttrNs::None, cased(SVG_ATTRS, own).unwrap_or(own)),
             own => (AttrNs::None, own),
         };
-        Attr { ns: space, name: Atom::new(local), value: value.clone() }
+        let prefix = if local.len() == name.len() { a::EMPTY } else { Atom::new(&name[..name.len() - local.len() - 1]) };
+        Attr { ns: space, prefix, name: Atom::new(local), value: value.clone() }
     }).collect()
 }
 

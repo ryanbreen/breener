@@ -71,6 +71,29 @@ impl Encoding {
         })
     }
 
+    /// The name that scripts see.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf16Le => "UTF-16LE",
+            Self::Utf16Be => "UTF-16BE",
+            Self::Single(index) => tables().labels.values().find(|n| n.eq_ignore_ascii_case(index)).copied().unwrap_or(index),
+            Self::Gb18030 => "GBK",
+            Self::Big5 => "Big5",
+            Self::EucJp => "EUC-JP",
+            Self::Iso2022Jp => "ISO-2022-JP",
+            Self::ShiftJis => "Shift_JIS",
+            Self::EucKr => "EUC-KR",
+            Self::XUserDefined => "x-user-defined",
+            Self::Replacement => "replacement",
+        }
+    }
+    /// The name of the encoding that a label stands for.
+    pub fn name(label: &str) -> Option<&'static str> {
+        let label = label.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\x0c' | '\r')).to_ascii_lowercase();
+        tables().labels.get(label.as_str()).copied()
+    }
+
     /// The encoding of a style sheet (CSS Syntax, section 3.2): by its first bytes, by what came with it, by its own first
     /// rule, and by what the page says of it.
     pub fn of_sheet(bytes: &[u8], charset: Option<&str>, page: Option<Self>) -> Self {

@@ -177,6 +177,7 @@ impl<'t> Reader<'t> {
         let ns = match find(prefix) {
             Some("http://www.w3.org/2000/svg") => Ns::Svg,
             Some("http://www.w3.org/1998/Math/MathML") => Ns::MathMl,
+            Some(other) if !other.is_empty() => Ns::of(other),
             _ => Ns::Html,
         };
         let attrs = words.into_iter().map(|(name, value)| {
@@ -186,12 +187,15 @@ impl<'t> Reader<'t> {
                 ("xmlns", _) => AttrNs::Xmlns,
                 ("", _) if name == "xmlns" => AttrNs::Xmlns,
                 ("", _) => AttrNs::None,
-                (_, Some("http://www.w3.org/1999/xlink")) => AttrNs::Xlink,
-                _ => return Attr { ns: AttrNs::None, name: Atom::new(name), value: value.into() },
+                (_, Some(other)) if !other.is_empty() => AttrNs::of(other),
+                _ => return Attr::plain(Atom::new(name), &value),
             };
-            Attr { ns, name: Atom::new(local), value: value.into() }
+            Attr { ns, prefix: Atom::new(prefix), name: Atom::new(local), value: value.into() }
         }).collect();
         let node = self.doc.element(ns, Atom::new(local), attrs);
+        if let Some(e) = self.doc.el_mut(node) {
+            e.prefix = Atom::new(prefix);
+        }
         // What is nested deeper than this is put beside the rest.
         let parent = self.open.get(self.open.len().min(DEEPEST).wrapping_sub(1)).map_or(self.doc.root(), |o| o.0);
         self.doc.append(parent, node);

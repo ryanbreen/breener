@@ -19,6 +19,9 @@ breener [--picture FILE] [--middle FILE] [--measure] ADDRESS
   --scroll Y       how far down the picture is
   --dark           as if the system were dark
   --script FILE    do with the window what the file says, and open none
+  --no-scripts     do not run the scripts of pages
+  --console FILE   write there what the scripts of pages say, and what goes wrong with them
+  --missing        and which names they asked for in vain
   --cache DIR      keep files from the network here
   --save DIR       write down every file as it came from the network
   --saved DIR      take files from such a directory alone, or only what is there with --save DIR";
@@ -27,13 +30,16 @@ fn main() {
     let mut options = Options::default();
     let mut job = picture::Job { url: String::new(), top: None, middle: None, size: (1280, 800), scale: 1.0, dark: false, measure: false, scroll: None };
     let mut addresses = Vec::new();
-    let mut net = false;
+    let (mut net, mut page) = (false, false);
     let mut script = None;
     let mut all = std::env::args().skip(1);
     while let Some(a) = all.next() {
         let mut value = || all.next().unwrap_or_default();
         match a.as_str() {
-            "--page" => return child::be_page(),
+            "--page" => page = true,
+            "--no-scripts" => options.page.quiet = true,
+            "--missing" => options.page.missing = true,
+            "--console" => options.console = Some(PathBuf::from(value())),
             "--net" => net = true,
             "--script" => script = Some(value()),
             "--cache" => options.cache = Some(PathBuf::from(value())),
@@ -58,6 +64,9 @@ fn main() {
             }
             _ => addresses.push(a),
         }
+    }
+    if page {
+        return child::be_page(options.page);
     }
     if net {
         let places = breener_net::Places { cache: options.cache, save: options.save, saved: options.saved };

@@ -9,13 +9,16 @@ mod cache;
 mod connect;
 mod known;
 mod reach;
+mod rules;
 #[cfg(test)]
 mod tests;
 
+use breener_url::policy::{Origin, Policy};
 use breener_url::Url;
 use breener_wire::{send, wire, Bytes, Wire};
 use cache::{Cache, Kept};
-use connect::{Answer, Pool, Stop, LOOK};
+use connect::{Answer, Ask, Pool, Stop, LOOK};
+use rules::{Agreed, Trip, Way};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -39,20 +42,50 @@ wire! {
     }
 }
 wire! {
+    /// How a page asks, in the words of the Fetch standard.
+    struct How {
+        method: String,
+        headers: Vec<(String, String)>,
+        body: Option<Bytes>,
+        mode: String,
+        credentials: String,
+        redirect: String,
+        /// The address that the server hears as the one that asks, or nothing for that of the page, and a word of
+        /// Referrer Policy for how much of it.
+        referrer: String,
+        policy: String,
+    }
+}
+wire! {
+    /// Who wants a file, and for what.
+    struct For {
+        /// The load of a page, and its address as the window knows it. What is kept is kept apart for each site.
+        page: u64,
+        url: String,
+        /// It is the page itself.
+        opens: bool,
+        /// A script runs it, or reads it. Anything else is only used.
+        runs: bool,
+        reads: bool,
+    }
+}
+wire! {
     enum ToNet {
-        /// RANK says what goes first: 0 for the page itself, then sheets, fonts, and pictures. SITE is the page that
-        /// this is for, whose files are kept apart from those of others. TAB has a part of the workers, and WHO asks
-        /// decides where the address may lead.
-        Get { id: u32, url: String, site: String, rank: u8, mode: Mode, tab: u32, who: Who } = 0,
+        /// RANK says what goes first: 0 for the page itself, then sheets, scripts, fonts, and pictures. TAB has a part
+        /// of the workers, and WHO asks decides where the address may lead.
+        Get { id: u32, url: String, by: For, how: How, rank: u8, mode: Mode, tab: u32, who: Who } = 0,
         Stop { id: u32 } = 1,
         /// So many bytes of an answer arrived where they belong, so as many may follow.
         More { id: u32, bytes: u32 } = 2,
+        /// This load of a page is over.
+        Gone { page: u64 } = 3,
     }
 }
 wire! {
     enum FromNet {
-        /// SPACE is where the answer came from.
-        Head { id: u32, url: String, status: u16, kind: String, space: Space } = 0,
+        /// The fields are those that the page may know. `:type` and `:text` say how it may use the answer, and the
+        /// words for its state. SPACE is where the answer came from.
+        Head { id: u32, url: String, status: u16, kind: String, headers: Vec<(String, String)>, space: Space } = 0,
         Body { id: u32, part: Bytes } = 1,
         /// The reason is a line for a title, and then what there is to say.
         End { id: u32, error: Option<String> } = 2,
@@ -80,8 +113,16 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 struct Job {
     id: u32,
+    page: u64,
     url: String,
     site: String,
+    /// The address of the page.
+    from: Option<Url>,
+    origin: Origin,
+    opens: bool,
+    runs: bool,
+    reads: bool,
+    how: How,
     mode: Mode,
     tab: u32,
     who: Who,
@@ -171,6 +212,9 @@ struct Shared {
     places: Places,
     /// How many bytes of answers are held to be kept, of all that are on their way.
     keeping: AtomicUsize,
+    /// What each page allows itself, as its server said.
+    policies: Mutex<HashMap<u64, Policy>>,
+    agreed: Mutex<Agreed>,
 }
 /// What is more than this on its way is not kept.
 const KEEPING: usize = 128 << 20;
@@ -213,6 +257,7 @@ impl Shared {
     fn get(&self, job: &Job) -> Result<(), Broken> {
         let mut url = Url::parse(&job.url).ok_or_else(|| Broken::new("This is not an address", "Breener cannot read it."))?;
         let mut who = job.who.clone();
+        let mut trip = Trip::new(&job.how)?;
         for _ in 0..TURNS {
             if url.scheme == "http" && (self.pool.known.secure(&url.host) || job.site.starts_with("https:")) && self.places.saved.is_none() {
                 url.scheme = "https".into();
@@ -222,25 +267,31 @@ impl Shared {
             if !matches!(&*url.scheme, "http" | "https") {
                 return Err(Broken::new("Breener does not open this kind of address", &format!("It can read http and https, and this one is for \u{201c}{}\u{201d}.", url.scheme)));
             }
-            match self.one(job, &url, &who)? {
-                // Whoever sends on leads no nearer to this computer than it is, and no nearer than who asked it may.
-                Some((next, space)) => {
-                    url = Url { fragment: next.fragment.clone().or(url.fragment), ..next };
-                    who = who.through(space);
+            self.may_go(job, &url, &who, &mut trip)?;
+            let Some((status, next, space)) = self.one(job, &url, &who, &trip)? else { return Ok(()) };
+            match &*job.how.redirect {
+                "error" => return Err(Broken::new("This address leads to another one", "The page asked for none that does.")),
+                "manual" if !job.opens => {
+                    let headers = vec![(":type".to_owned(), "opaqueredirect".to_owned())];
+                    return self.say(&FromNet::Head { id: job.id, url: url.to_string(), status: 0, kind: String::new(), headers, space }).map_err(|_| Broken(String::new()));
                 }
-                None => return Ok(()),
+                _ => {}
             }
+            trip.onward(job, &url, &next, status)?;
+            // Whoever sends on leads no nearer to this computer than it is, and no nearer than who asked it may.
+            url = Url { fragment: next.fragment.clone().or(url.fragment), ..next };
+            who = who.through(space);
         }
         Err(Broken::new("This page leads in a circle", &format!("{} sends on to one address after the other, and none of them has a page.", url.shown_host())))
     }
 
     /// One request and its answer. An answer that sends on to another address gives that one, and where it came from.
-    fn one(&self, job: &Job, url: &Url, who: &Who) -> Result<Option<(Url, Space)>, Broken> {
-        let bare = url.bare().to_string();
+    fn one(&self, job: &Job, url: &Url, who: &Who, trip: &Trip) -> Result<Option<(u16, Url, Space)>, Broken> {
+        let bare = trip.name(&url.bare().to_string());
         if let Some(dir) = &self.places.saved {
             let kept = Kept::open(&dir.join(cache::name("", &bare))).filter(|k| k.url == bare);
             match kept {
-                Some(kept) => return self.give(job, url, who, &kept),
+                Some(kept) => return self.give(job, url, who, trip, &kept),
                 // With a place to save to, what is missing there comes from the network after all.
                 None if self.places.save.is_none() => {
                     return Err(Broken::new("This address was not saved", "Breener was started with saved pages alone, and this is none of them."));
@@ -248,7 +299,8 @@ impl Shared {
                 None => {}
             }
         }
-        let old = self.cache.find(&job.site, &bare);
+        let usual = trip.is_usual();
+        let old = if usual { self.cache.find(&job.site, &bare) } else { None };
         if let Some(kept) = &old {
             let good = match job.mode {
                 Mode::Usual => kept.fresh(now()),
@@ -256,11 +308,11 @@ impl Shared {
                 Mode::Back => true,
             };
             if good {
-                return self.give(job, url, who, kept);
+                return self.give(job, url, who, trip, kept);
             }
         }
         let asked = now();
-        let mut extra: Vec<(&str, String)> = Vec::new();
+        let mut extra: Vec<(&str, String)> = trip.fields(job, url);
         if let Some(kept) = &old {
             extra.extend(kept.header("etag").map(|t| ("If-None-Match", t.to_owned())));
             extra.extend(kept.header("last-modified").map(|t| ("If-Modified-Since", t.to_owned())));
@@ -269,19 +321,20 @@ impl Shared {
             extra.push(("Cache-Control", "no-cache".into()));
         }
         let stop = &job.open.stop;
-        let answer = self.pool.ask(url, &extra, job.tab, who, stop)?;
+        let answer = self.pool.ask(url, &Ask { method: &trip.method, extra: &extra, body: trip.body.as_deref(), tab: job.tab, who, stop })?;
         self.pool.known.hear(url, &answer);
         if answer.status == 304 {
             if let Some(old) = old {
                 let kept = old.renewed(&answer, asked, now());
                 self.cache.keep(&job.site, &kept);
                 answer.finish();
-                return self.give(job, url, who, &kept);
+                return self.give(job, url, who, trip, &kept);
             }
         }
         let mut kept = Kept::new(&bare, &answer, asked, now());
-        let keep = kept.may_stay() && (job.mode != Mode::Back || old.is_none());
+        let keep = usual && kept.may_stay() && (job.mode != Mode::Back || old.is_none());
         if let Some(next) = kept.onward(url) {
+            self.heard(job, url, trip, kept.status, &kept.headers)?;
             if keep {
                 self.cache.keep(&job.site, &kept);
             }
@@ -290,11 +343,11 @@ impl Shared {
             }
             let space = answer.space.clone();
             answer.finish();
-            return Ok(Some((next, space)));
+            return Ok(Some((kept.status, next, space)));
         }
-        self.head(job, url, &kept)?;
+        self.head(job, url, trip, &kept)?;
         let all = keep || self.places.save.is_some();
-        let mut sink = Sink { shared: self, job, part: Vec::new(), all: all.then(Vec::new), held: 0, came: 0 };
+        let mut sink = Sink { shared: self, job, part: Vec::new(), all: all.then(Vec::new), held: 0, came: 0, silent: job.reads && trip.way == Way::Closed };
         let done = answer.copy(&mut sink);
         let sent = sink.pass();
         let body = sink.all.take();
@@ -322,16 +375,26 @@ impl Shared {
         }
         Ok(None)
     }
-    fn head(&self, job: &Job, url: &Url, kept: &Kept) -> Result<(), Broken> {
-        let kind = kept.header("content-type").unwrap_or("").to_owned();
-        self.say(&FromNet::Head { id: job.id, url: url.to_string(), status: kept.status, kind, space: kept.space() }).map_err(|_| Broken(String::new()))
+    fn head(&self, job: &Job, url: &Url, trip: &Trip, kept: &Kept) -> Result<(), Broken> {
+        let (status, headers) = self.heard(job, url, trip, kept.status, &kept.headers)?;
+        if job.opens {
+            let mut policy = Policy::default();
+            kept.headers.iter().filter(|h| h.0 == "content-security-policy").for_each(|h| policy.add(&h.1, url));
+            lock(&self.policies).insert(job.page, policy);
+        }
+        let kind = if job.reads { String::new() } else { kept.header("content-type").unwrap_or("").to_owned() };
+        self.say(&FromNet::Head { id: job.id, url: url.to_string(), status, kind, headers, space: kept.space() }).map_err(|_| Broken(String::new()))
     }
-    fn give(&self, job: &Job, url: &Url, who: &Who, kept: &Kept) -> Result<Option<(Url, Space)>, Broken> {
+    fn give(&self, job: &Job, url: &Url, who: &Who, trip: &Trip, kept: &Kept) -> Result<Option<(u16, Url, Space)>, Broken> {
         may(who, &url.scheme, Some(&kept.space())).map_err(|why| Broken(why.into()))?;
         if let Some(next) = kept.onward(url) {
-            return Ok(Some((next, kept.space())));
+            self.heard(job, url, trip, kept.status, &kept.headers)?;
+            return Ok(Some((kept.status, next, kept.space())));
         }
-        self.head(job, url, kept)?;
+        self.head(job, url, trip, kept)?;
+        if job.reads && trip.way == Way::Closed {
+            return Ok(None);
+        }
         for part in kept.body.0.chunks(1 << 18) {
             let gone = |_| Broken(String::new());
             job.open.pass(part.len()).map_err(gone)?;
@@ -359,9 +422,14 @@ struct Sink<'a> {
     /// How much of what is held to be kept is this.
     held: usize,
     came: usize,
+    /// The page may not read it.
+    silent: bool,
 }
 impl Sink<'_> {
     fn pass(&mut self) -> io::Result<()> {
+        if self.silent {
+            self.part.clear();
+        }
         if self.part.is_empty() {
             return Ok(());
         }
@@ -416,15 +484,21 @@ pub fn serve_with(mut from: impl Read, to: impl Write + Send + 'static, places: 
         cache: Cache::new(places.cache.clone()),
         places,
         keeping: AtomicUsize::new(0),
+        policies: Mutex::default(),
+        agreed: Mutex::default(),
     });
     while let Ok(Some(m)) = breener_wire::receive::<ToNet>(&mut from) {
         match m {
-            ToNet::Get { id, url, site, rank, mode, tab, who } => {
+            ToNet::Gone { page } => drop(lock(&shared.policies).remove(&page)),
+            ToNet::Get { id, url, by, how, rank, mode, tab, who } => {
+                let top = Url::parse(&by.url);
+                let site = top.as_ref().map_or(String::new(), |t| format!("{}://{}", t.scheme, t.authority()));
+                let origin = top.as_ref().map_or(Origin(None), Origin::of);
                 let open = Arc::new(Open::default());
                 lock(&shared.open).insert(id, open.clone());
                 let mut q = lock(&shared.queue);
                 let line = q.tabs.entry(tab).or_default();
-                line.lists[usize::from(rank).min(4)].push_back(Job { id, url, site, mode, tab, who, open });
+                line.lists[usize::from(rank).min(4)].push_back(Job { id, page: by.page, url, site, from: top, origin, opens: by.opens, runs: by.runs, reads: by.reads, how, mode, tab, who, open });
                 // Each tab can have its few, whatever the others do.
                 if q.ready() > q.idle && q.threads < TOGETHER + FEW * q.tabs.len() {
                     let own = shared.clone();
