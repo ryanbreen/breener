@@ -5,6 +5,7 @@
 //! hundredths of a second whether somebody still wants the answer. A header has to be there as a whole after a while, and a
 //! body has to go on. Each tab has its own connections, so what one tab waits for holds back no other.
 
+use crate::ask::{Feed, Post};
 use crate::known::Known;
 use crate::{lock, may, Broken, Space, Who};
 use breener_url::Url;
@@ -90,6 +91,12 @@ impl Clock {
     /// The header is there.
     fn body(&mut self) {
         (self.until, self.waited, self.came) = (None, Duration::ZERO, 0);
+    }
+    /// Something more of the question went out, so the answer has all of its time again.
+    fn sent(&mut self, limit: Duration) {
+        if self.until.is_some() {
+            self.until = Some(Instant::now() + limit);
+        }
     }
     fn came(&mut self, bytes: usize) {
         self.came += bytes;
@@ -180,6 +187,7 @@ const ACCEPT: &[u8] = b"text/html,application/xhtml+xml,application/xml;q=0.9,im
 /// A question for a connection that carries many, and where the answer goes: as it comes, and an empty part at its end.
 struct Question {
     head: Vec<u8>,
+    body: Option<Feed>,
     answer: To,
 }
 /// The side of an answer that the connection has.
@@ -192,6 +200,8 @@ struct Flow {
     /// How many bytes wait for the reader.
     waiting: AtomicUsize,
     gone: AtomicBool,
+    /// How many parts of the question went out.
+    sent: AtomicUsize,
 }
 #[derive(Clone)]
 struct Hub {
@@ -231,7 +241,7 @@ pub struct Answer {
     /// With names in small letters.
     pub headers: Vec<(String, String)>,
     pub space: Space,
-    response: Response,
+    pub response: Response,
     body: Body,
 }
 enum Body {
@@ -239,6 +249,14 @@ enum Body {
     Many(Parts),
 }
 impl Answer {
+    /// The lines of a field that can be repeated, as they came.
+    pub fn lines(&self, name: &'static [u8]) -> Vec<Vec<u8>> {
+        self.response.headers(name).map(<[u8]>::to_vec).collect()
+    }
+    /// What `Content-Disposition` calls it.
+    pub fn name(&self) -> Option<Vec<u8>> {
+        self.response.disposition()
+    }
     /// The body without its codings.
     pub fn copy(self, out: &mut impl Write) -> io::Result<()> {
         // Every coding has a memory of its own, and no honest server uses more than one.
@@ -291,12 +309,19 @@ struct Parts {
     part: Vec<u8>,
     at: usize,
     ended: bool,
+    /// How many parts of the question had gone out when somebody looked, and how long an answer may take after them.
+    sent: (usize, Duration),
 }
 impl Parts {
     fn next(&mut self) -> io::Result<Vec<u8>> {
         loop {
             let start = Instant::now();
             let came = self.from.recv_timeout(LOOK);
+            let sent = self.flow.sent.load(Relaxed);
+            if sent != self.sent.0 {
+                self.sent.0 = sent;
+                self.clock.sent(self.sent.1);
+            }
             self.clock.waited(start.elapsed())?;
             match came {
                 Ok(part) => {
@@ -340,57 +365,91 @@ impl Drop for Parts {
     }
 }
 
+/// The number of a tab, and that of the jar with what it knows.
+pub type Seen = (u32, u32);
 impl Pool {
-    pub fn new(dir: Option<&Path>, limits: Limits) -> Self {
-        Self { ways: Mutex::default(), making: Mutex::default(), change: Condvar::new(), limits, loose: Arc::default(), known: Arc::new(Known::new(dir)) }
+    /// What servers said about themselves lies in DIR, which this program only reads if it is not OURS.
+    pub fn new(dir: Option<&Path>, ours: bool, limits: Limits) -> Self {
+        Self { ways: Mutex::default(), making: Mutex::default(), change: Condvar::new(), limits, loose: Arc::default(), known: Arc::new(Known::new(dir, ours)) }
     }
 
-    /// Ask for an address, for a tab and as WHO, until STOP.
-    pub fn ask(self: &Arc<Self>, url: &Url, extra: &[(&str, String)], tab: u32, who: &Who, stop: &Stop) -> Result<Answer, Broken> {
+    /// Ask for an address, or send something there, for a TAB and what it knows, and as WHO, until STOP.
+    pub fn ask(self: &Arc<Self>, url: &Url, extra: &[(&str, Vec<u8>)], post: Option<&Post>, tab: Seen, who: &Who, stop: &Stop) -> Result<Answer, Broken> {
         let bad = |_| Broken::new("This address makes no sense", "It has signs in it that no server could read.");
-        let mut r = Request::new(b"GET", url.authority().as_bytes(), url.target().as_bytes()).map_err(bad)?;
+        let mut r = Request::new(if post.is_some() { b"POST" } else { b"GET" }, url.authority().as_bytes(), url.target().as_bytes()).map_err(bad)?;
         let usual: [(&[u8], &[u8]); 3] = [(b"User-Agent", AGENT), (b"Accept", ACCEPT), (b"Accept-Encoding", b"gzip, deflate, br, zstd")];
         for (name, value) in usual {
             r.set(name, value).map_err(bad)?;
         }
         for (name, value) in extra {
-            r.set(name.as_bytes(), value.as_bytes()).map_err(bad)?;
+            r.set(name.as_bytes(), value).map_err(bad)?;
+        }
+        if let Some(post) = post {
+            r.set(b"Content-Type", post.kind.as_bytes()).map_err(bad)?;
+            r.set(b"Content-Length", post.size().to_string().as_bytes()).map_err(bad)?;
         }
         let mut head = Vec::new();
         r.send(&mut head, None).map_err(bad)?;
         let mut last = io::Error::from(ErrorKind::ConnectionReset);
         // A connection can end just as a question goes out. To ask for a file twice does no harm.
         for turn in 0..4 {
-            let way = self.way(url, tab, who, stop, turn > 0)?;
+            // What is sent goes over a connection that nobody left waiting, as one that just ended would leave it open whether
+            // the server has it.
+            let way = self.way(url, tab, who, stop, turn > 0 || post.is_some())?;
             let space = match &way {
                 Carrier::One(one, _) => &one.space,
                 Carrier::Many(hub) => &hub.space,
             };
             may(who, &url.scheme, Some(space)).map_err(|why| Broken(why.into()))?;
-            match self.try_once(way, &head, stop) {
+            match self.try_once(way, &head, post.map(Post::feed), stop) {
                 Ok(a) => return Ok(a),
                 Err(e) => last = e,
             }
             if stop.is_set() {
                 return Err(Broken(String::new()));
             }
-            if !matches!(last.kind(), ErrorKind::ConnectionReset | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe | ErrorKind::ConnectionAborted) {
+            // Nobody heard the question.
+            if last.kind() == ErrorKind::NotConnected {
+                continue;
+            }
+            if post.is_some() || !matches!(last.kind(), ErrorKind::ConnectionReset | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe | ErrorKind::ConnectionAborted) {
                 break;
             }
         }
         if pause(&last) {
             return Err(Broken::new("The server does not answer", &format!("{} took the question, and did not say all that an answer begins with in {} seconds.", url.shown_host(), self.limits.head.as_secs())));
         }
+        if post.is_some() {
+            return Err(Broken::new("The server did not answer", &format!("It may be that {} has what was sent, and it may be that it has not: {last}.", url.shown_host())));
+        }
         Err(Broken::new("The server did not answer", &format!("{} took the question, and then: {last}.", url.shown_host())))
     }
-    fn try_once(self: &Arc<Self>, way: Carrier, head: &[u8], stop: &Stop) -> io::Result<Answer> {
+    fn try_once(self: &Arc<Self>, way: Carrier, head: &[u8], body: Option<Feed>, stop: &Stop) -> io::Result<Answer> {
         let mut raw = Vec::new();
         let clock = Clock::new(stop.clone(), self.limits.head, self.limits.step);
         let (response, body, space) = match way {
             Carrier::One(mut one, key) => {
                 *lock(&one.clock) = Some(clock);
                 let to = one.line.get_mut();
-                let sent = to.write_all(head).and_then(|()| to.flush());
+                let sent = to.write_all(head).and_then(|()| match body {
+                    Some(mut feed) => {
+                        let mut part = vec![0; 1 << 16];
+                        loop {
+                            let n = feed.read(&mut part).map_err(|e| io::Error::other(format!("a file could not be read, {e}")))?;
+                            if n == 0 {
+                                return Ok(());
+                            }
+                            // A server that does not want the rest says so, and does not read it.
+                            if let Err(e) = to.write_all(&part[..n]) {
+                                return if stop.is_set() || pause(&e) { Err(e) } else { Ok(()) };
+                            }
+                            if let Some(c) = lock(&one.clock).as_mut() {
+                                c.sent(self.limits.head);
+                            }
+                        }
+                    }
+                    None => Ok(()),
+                }).and_then(|()| to.flush().or(Ok(())));
                 // A server that closed the connection meanwhile says nothing at all, and is asked again.
                 let begun = sent.and_then(|()| if one.line.fill_buf()?.is_empty() { Err(ErrorKind::ConnectionReset.into()) } else { Ok(()) });
                 let read = begun.and_then(|()| Response::read_raw(&mut one.line, false, &mut raw));
@@ -411,9 +470,9 @@ impl Pool {
             Carrier::Many(hub) => {
                 let (to, from) = channel();
                 let flow = Arc::new(Flow::default());
-                let gone = || io::Error::from(ErrorKind::ConnectionReset);
-                hub.ask.send(Question { head: head.to_vec(), answer: To { parts: to, flow: flow.clone() } }).map_err(|_| gone())?;
-                let mut parts = Parts { from, flow, clock, part: Vec::new(), at: 0, ended: false };
+                let gone = || io::Error::from(ErrorKind::NotConnected);
+                hub.ask.send(Question { head: head.to_vec(), body, answer: To { parts: to, flow: flow.clone() } }).map_err(|_| gone())?;
+                let mut parts = Parts { from, flow, clock, part: Vec::new(), at: 0, ended: false, sent: (0, self.limits.head) };
                 let read = if hub.third { Response::read_three } else { Response::read_two };
                 let response = read(&mut parts, false, &mut raw)?;
                 parts.clock.body();
@@ -432,7 +491,7 @@ impl Pool {
 
     /// A way to the server of an address, which is a new one only if there is none. After one that turned out to be dead,
     /// none that waited is used: AFRESH.
-    fn way(self: &Arc<Self>, url: &Url, tab: u32, who: &Who, stop: &Stop, afresh: bool) -> Result<Carrier, Broken> {
+    fn way(self: &Arc<Self>, url: &Url, (tab, jar): Seen, who: &Who, stop: &Stop, afresh: bool) -> Result<Carrier, Broken> {
         let key: Key = (url.scheme == "https", url.host.clone(), url.port(), tab);
         let waited = Instant::now();
         let mut old = Vec::new();
@@ -492,7 +551,7 @@ impl Pool {
                     let making = Seat::take(&making);
                     let work = move || {
                         let _making = making;
-                        pool.make(key, &url, &who, seat, thirds < THIRDS, &tell);
+                        pool.make(key, jar, &url, &who, seat, thirds < THIRDS, &tell);
                     };
                     if std::thread::Builder::new().stack_size(1 << 20).spawn(work).is_err() {
                         // No thread is left. What the closure had, such as the seat, is gone with it.
@@ -507,9 +566,9 @@ impl Pool {
         }
     }
     /// Connect, and tell whoever waits. SEAT is the place of one more connection to a server that has some already.
-    fn make(self: &Arc<Self>, key: Key, url: &Url, who: &Who, seat: Option<Seat>, third: bool, tell: &Sender<Result<Carrier, Broken>>) {
+    fn make(self: &Arc<Self>, key: Key, jar: u32, url: &Url, who: &Who, seat: Option<Seat>, third: bool, tell: &Sender<Result<Carrier, Broken>>) {
         let first = seat.is_none();
-        let made = self.connect(url, who, third);
+        let made = self.connect(url, jar, who, third);
         let now = Instant::now();
         let mut ways = lock(&self.ways);
         let out = match made {
@@ -569,7 +628,7 @@ impl Pool {
         self.change.notify_all();
     }
 
-    fn connect(&self, url: &Url, who: &Who, over_udp: bool) -> Result<Made, Broken> {
+    fn connect(&self, url: &Url, jar: u32, who: &Who, over_udp: bool) -> Result<Made, Broken> {
         let host = url.host.trim_matches(['[', ']']);
         let shown = url.shown_host();
         let start = Instant::now();
@@ -585,11 +644,11 @@ impl Pool {
         }
         let addresses = Family::Any.order(&addresses);
         if url.scheme == "https" && over_udp {
-            if let Some(port) = self.known.third(url) {
+            if let Some(port) = self.known.third(url, jar) {
                 match third(&addresses, port, host, &self.loose) {
                     Ok(hub) => return Ok(Made::Many(hub)),
                     Err(e) if matches!(Fault::of(&e), Some(Fault::Untrusted(_))) => return Err(untrusted(&shown, &e)),
-                    Err(_) => self.known.forget_third(url),
+                    Err(_) => self.known.forget_third(url, jar),
                 }
             }
         }
@@ -687,7 +746,12 @@ fn untrusted(host: &str, e: &io::Error) -> Broken {
 
 /// A connection that carries many questions at a time.
 trait Mux: Send {
-    fn ask(&mut self, head: &[u8]) -> io::Result<u64>;
+    /// BODY says whether more of the question follows.
+    fn ask(&mut self, head: &[u8], body: bool) -> io::Result<u64>;
+    /// How much more of a question the server takes now, and None if it wants no more.
+    fn room(&self, id: u64) -> Option<usize>;
+    fn part(&mut self, id: u64, data: &[u8]);
+    fn finish(&mut self, id: u64);
     /// Send and take what there is, and wait a moment for it.
     fn turn(&mut self) -> io::Result<()>;
     fn read(&mut self, id: u64, out: &mut Vec<u8>) -> io::Result<Got>;
@@ -698,8 +762,17 @@ trait Mux: Send {
     fn unread(&self) -> usize;
 }
 impl<S: Read + Write + Send> Mux for h2::Mux<S> {
-    fn ask(&mut self, head: &[u8]) -> io::Result<u64> {
-        Self::ask(self, head, true, false, |_| ()).map(u64::from)
+    fn ask(&mut self, head: &[u8], body: bool) -> io::Result<u64> {
+        Self::ask(self, head, true, body, |_| ()).map(u64::from)
+    }
+    fn room(&self, id: u64) -> Option<usize> {
+        Self::room(self, id as u32)
+    }
+    fn part(&mut self, id: u64, data: &[u8]) {
+        Self::part(self, id as u32, data);
+    }
+    fn finish(&mut self, id: u64) {
+        Self::finish(self, id as u32);
     }
     fn turn(&mut self) -> io::Result<()> {
         Self::turn(self).map(drop)
@@ -721,8 +794,17 @@ impl<S: Read + Write + Send> Mux for h2::Mux<S> {
     }
 }
 impl Mux for bu_http3::Mux<Datagrams> {
-    fn ask(&mut self, head: &[u8]) -> io::Result<u64> {
-        Self::ask(self, head, false, |_| ())
+    fn ask(&mut self, head: &[u8], body: bool) -> io::Result<u64> {
+        Self::ask(self, head, body, |_| ())
+    }
+    fn room(&self, id: u64) -> Option<usize> {
+        Self::room(self, id)
+    }
+    fn part(&mut self, id: u64, data: &[u8]) {
+        Self::part(self, id, data);
+    }
+    fn finish(&mut self, id: u64) {
+        Self::finish(self, id);
     }
     fn turn(&mut self) -> io::Result<()> {
         Self::turn(self, TICK).map(drop)
@@ -750,10 +832,15 @@ impl Mux for bu_http3::Mux<Datagrams> {
 struct Third(u64, HashMap<u64, usize>);
 #[cfg(test)]
 impl Mux for Third {
-    fn ask(&mut self, _: &[u8]) -> io::Result<u64> {
+    fn ask(&mut self, _: &[u8], _: bool) -> io::Result<u64> {
         self.0 += 1;
         Ok(self.0)
     }
+    fn room(&self, _: u64) -> Option<usize> {
+        None
+    }
+    fn part(&mut self, _: u64, _: &[u8]) {}
+    fn finish(&mut self, _: u64) {}
     fn turn(&mut self) -> io::Result<()> {
         std::thread::sleep(TICK);
         Ok(())
@@ -790,12 +877,12 @@ fn hub(mut mux: impl Mux + 'static, third: bool, space: Space, loose: Arc<Atomic
     let own = alive.clone();
     std::thread::spawn(move || {
         let mut held = Held(loose, 0);
-        let error = carry(&mut mux, &asked, &own, &mut held).err().map_or(ErrorKind::ConnectionReset, |e| e.kind());
+        let _ = carry(&mut mux, &asked, &own, &mut held);
         own.store(false, Relaxed);
         drop((mux, held));
         // Whoever asked meanwhile asks again on another connection.
         while let Ok(q) = asked.recv_timeout(Duration::from_millis(50)) {
-            let _ = q.answer.parts.send(Err(error.into()));
+            let _ = q.answer.parts.send(Err(ErrorKind::NotConnected.into()));
         }
     });
     Hub { ask, alive, third, space }
@@ -819,6 +906,8 @@ impl Drop for Held {
 }
 fn carry(mux: &mut impl Mux, asked: &Receiver<Question>, alive: &AtomicBool, held: &mut Held) -> io::Result<()> {
     let mut open: HashMap<u64, To> = HashMap::new();
+    // The questions of which something has still to go out.
+    let mut feeds: HashMap<u64, Feed> = HashMap::new();
     let mut heard = Instant::now();
     loop {
         if !mux.lasts() {
@@ -840,11 +929,40 @@ fn carry(mux: &mut impl Mux, asked: &Receiver<Question>, alive: &AtomicBool, hel
             if open.is_empty() {
                 heard = Instant::now();
             }
-            match mux.ask(&next.head) {
-                Ok(id) => drop(open.insert(id, next.answer)),
+            match mux.ask(&next.head, next.body.is_some()) {
+                Ok(id) => {
+                    open.insert(id, next.answer);
+                    feeds.extend(next.body.map(|b| (id, b)));
+                }
                 Err(e) => drop(next.answer.parts.send(Err(e))),
             }
         }
+        feeds.retain(|&id, feed| {
+            let Some(to) = open.get(&id) else { return false };
+            let mut part = [0; 16384];
+            // Not all at once, so that the other answers go on.
+            for _ in 0..16 {
+                let Some(room) = mux.room(id) else { return false };
+                if room == 0 {
+                    return true;
+                }
+                match feed.read(&mut part[..room.min(16384)]) {
+                    Ok(0) => {
+                        mux.finish(id);
+                        return false;
+                    }
+                    Ok(n) => mux.part(id, &part[..n]),
+                    Err(e) => {
+                        let _ = to.parts.send(Err(io::Error::other(format!("a file could not be read, {e}"))));
+                        to.flow.gone.store(true, Relaxed);
+                        return false;
+                    }
+                }
+                to.flow.sent.fetch_add(1, Relaxed);
+                heard = Instant::now();
+            }
+            true
+        });
         let turned = if held.full() {
             std::thread::sleep(TICK);
             heard = Instant::now();

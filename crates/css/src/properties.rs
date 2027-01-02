@@ -824,6 +824,15 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
         P::GridRowEnd => s.grid_lines[2] = grid_line(t, c)?,
         P::GridColumnEnd => s.grid_lines[3] = grid_line(t, c)?,
         P::ObjectFit => s.object_fit = read!(ObjectFit),
+        P::Appearance => s.appearance = match w? {
+            "none" => Appearance::None,
+            "textfield" => Appearance::Textfield,
+            "auto" | "base-select" | "button" | "checkbox" | "listbox" | "menulist" | "menulist-button" | "meter" | "progress-bar" | "push-button" | "radio"
+            | "searchfield" | "slider-horizontal" | "square-button" | "textarea" => Appearance::Auto,
+            _ => return None,
+        },
+        P::AccentColor => s.accent = if w == Some("auto") { None } else { Some(color(t, c)?) },
+        P::CaretColor => s.caret = if w == Some("auto") { None } else { Some(color(t, c)?) },
         P::ObjectPosition => {
             let (x, y) = sides(t)?;
             s.object_position = (side(&x, c, ["left", "right"])?, side(&y, c, ["top", "bottom"])?);
@@ -835,6 +844,7 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
         P::ColumnRuleStyle => s.rule_style = read!(BorderStyle),
         P::ColumnRuleColor => s.rule_color = color(t, c)?,
         P::Control => s.control = w? == "yes",
+        P::Inside => s.inside = match w? { "center" => 1, "line" => 2, _ => 0 },
         P::FieldWidth => s.field = Some(length(t, c)?.of(None)?),
         P::LineClamp => s.line_clamp = if w == Some("none") { None } else { Some(whole(t, c).filter(|n| *n > 0)? as u32) },
         P::Fill => s.fill = if w == Some("none") { Color::Is(Rgba::CLEAR) } else { color(t, c).or(Some(Color::Current).filter(|_| matches!(t, [Token::Url(_), ..])))? },
@@ -1332,6 +1342,7 @@ pub fn modern(name: &str) -> &str {
         "-webkit-hyphens" | "-moz-hyphens" => "hyphens",
         "-webkit-column-break-inside" | "page-break-inside" => "break-inside",
         "text-wrap-style" => "text-wrap",
+        "-webkit-appearance" | "-moz-appearance" => "appearance",
         own => own.strip_prefix("-webkit-").filter(|rest| {
             matches!(*rest, "box-sizing" | "transform" | "border-radius" | "box-shadow" | "flex" | "flex-direction" | "flex-wrap" | "flex-flow"
                 | "flex-grow" | "flex-shrink" | "flex-basis" | "order" | "justify-content" | "align-items" | "align-self" | "align-content"

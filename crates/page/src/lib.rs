@@ -14,9 +14,14 @@ pub(crate) const LIST: usize = 96 << 20;
 
 pub use breener_text::catalog::paths;
 mod after;
+pub mod fields;
 mod gallery;
-mod press;
+mod hands;
+mod keep;
+pub use keep::LONGEST as WRITTEN;
+
 pub mod paint;
+pub mod popup;
 pub mod scene;
 
 use breener_css::style::{Family, Overflow};
@@ -90,6 +95,7 @@ pub struct Page {
     base: Url,
     view: View,
     scroll: f32,
+    across: f32,
     body: Body,
     kind: String,
     charset: Option<String>,
@@ -100,12 +106,15 @@ pub struct Page {
     last: u32,
     sheets: HashMap<Rc<str>, Loaded<Rc<Sheet>>>,
     inline: HashMap<NodeId, (usize, Rc<Sheet>)>,
+    /// The schemes of color that the page says in its head, and the sheet that is made of that.
+    scheme: Option<(String, Rc<Sheet>)>,
     own_fonts: HashMap<Rc<str>, Loaded<()>>,
     faces: Vec<FontFace>,
     /// The sheets as they were asked last, and for what.
     cascade: Option<(Vec<Rc<SheetTree>>, Env, Quirks, Cascade)>,
     pictures: Pictures,
     title: String,
+    policy: String,
     anchor: Option<String>,
     laid: Option<(Tree, Frag)>,
     dirty: bool,
@@ -115,6 +124,7 @@ pub struct Page {
     took: Duration,
     /// How many fonts the window has from this page, and their bytes.
     sent_fonts: (usize, usize),
+    hands: hands::Hands,
 }
 
 const MAIN: u32 = 0;
@@ -133,6 +143,7 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
         url: blank,
         view: View { w: 800.0, h: 600.0, scale: 1.0, dark: false },
         scroll: 0.0,
+        across: 0.0,
         body: Body::Unread(Vec::new()),
         kind: String::new(),
         charset: None,
@@ -142,11 +153,13 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
         last: 0,
         sheets: HashMap::new(),
         inline: HashMap::new(),
+        scheme: None,
         own_fonts: HashMap::new(),
         faces: Vec::new(),
         cascade: None,
         pictures: Pictures::default(),
         title: String::new(),
+        policy: String::new(),
         anchor: None,
         laid: None,
         dirty: false,
@@ -155,6 +168,7 @@ pub fn run(from: Receiver<ToPage>, to: Box<dyn FnMut(FromPage)>) {
         shown: None,
         took: Duration::ZERO,
         sent_fonts: (0, 0),
+        hands: hands::Hands::default(),
     };
     loop {
         let held = p.line.borrow_mut().held.pop_front();
@@ -244,6 +258,15 @@ impl Page {
     }
 
     fn hear(&mut self, m: ToPage) {
+        // Where a line begins, and what is below the mouse, is known for the letters that were drawn.
+        let by_place = match &m {
+            ToPage::Key { down: true, key, .. } => key.starts_with("Arrow") || key.starts_with("Page") || key == "Home" || key == "End",
+            ToPage::Touch { on, .. } => *on == scene::Move::Down,
+            _ => false,
+        };
+        if by_place && self.hands.stale {
+            self.work();
+        }
         match m {
             ToPage::Open { url, view } => {
                 let Some(url) = Url::parse(&url) else { return };
@@ -266,8 +289,8 @@ impl Page {
                 self.view = view;
                 self.near();
             }
-            ToPage::Scroll { y } => {
-                self.scroll = y;
+            ToPage::Scroll { x, y } => {
+                (self.across, self.scroll) = (x, y);
                 let (top, bottom) = self.pictures.near;
                 let moved = self.pictures.tight && (y - self.pictures.seen.0).abs() > self.view.h * 0.5;
                 if moved || y - self.view.h * 0.75 < top.max(0.0) && top > 0.0 || y + self.view.h * 1.75 > bottom {
@@ -296,11 +319,41 @@ impl Page {
                 }
             }
             ToPage::Font { .. } => {}
-            ToPage::Press { what } => {
-                if let Body::Done(doc) = &mut self.body {
-                    self.dirty |= doc.with_index(what).is_some_and(|n| press::press(doc, n));
+            ToPage::Key { down: true, key, held, .. } => {
+                let taken = self.key(&key, &held);
+                self.say(FromPage::Taken { taken });
+            }
+            ToPage::Key { .. } => {}
+            ToPage::Back { fields } => self.hands.before_all = Some(fields),
+            ToPage::Seen { focus, .. } => {
+                self.hands.writing &= focus;
+                if !focus && self.hands.popup.is_some() {
+                    self.with(|p, doc| {
+                        p.close();
+                        p.tell(doc);
+                    });
                 }
             }
+            ToPage::Part { id, to } => {
+                self.hands.fields.scrolls.insert(id, to.1);
+                // Of what is long only the part near to this is in the list.
+                self.repaint |= id == popup::LIST || self.hands.fields.views.values().any(|v| v.scroller.is_some_and(|s| s.0 == id));
+            }
+            ToPage::Insert { text } => self.insert(&text),
+            ToPage::Touch { what, on, at, many, held } => self.touch(what, &on, at, many, &held),
+            ToPage::Marked { text, at } => self.mark(text, at as usize),
+            ToPage::Enter { back } => {
+                let found = self.with(|p, doc| {
+                    p.focus(doc, None, false);
+                    p.tab(doc, back)
+                });
+                if found != Some(true) {
+                    self.say(FromPage::Leave { back });
+                }
+            }
+            ToPage::Files { what, files } => self.files(what, files),
+            ToPage::Do { what } => self.edit(&what),
+            ToPage::Fill { what, to, name, password } => self.fill(what, &to, &name, &password),
             ToPage::Anchor { name } => {
                 self.anchor = Some(name);
                 self.go_to_anchor();
@@ -351,7 +404,7 @@ impl Page {
             let bytes_url: Rc<str> = self.url.bare().to_string().into();
             self.pictures.wanted.borrow_mut().retain(|u| *u != bytes_url);
             parser.feed(&text);
-            self.body = Body::Done(Box::new(parser.end()));
+            self.body = self.whole(parser.end());
             self.dirty = true;
             return;
         }
@@ -362,7 +415,7 @@ impl Page {
             let (doc, bad) = breener_html::xml::parse(&text);
             let is_known = doc.html().and_then(|h| doc.el(h)).is_some_and(|e| matches!(e.name, a::HTML | a::SVG));
             if is_known && (bad.is_none() || doc.body().is_some()) {
-                self.body = Body::Done(Box::new(doc));
+                self.body = self.whole(doc);
                 self.dirty = true;
                 return;
             }
@@ -375,6 +428,12 @@ impl Page {
         parser.feed(&decoder.decode(&bytes, false));
         self.body = Body::Reading(Box::new(parser), Box::new(decoder));
         self.dirty = true;
+    }
+    /// A document that is complete, and has what somebody wrote into it before.
+    fn whole(&mut self, doc: Document) -> Body {
+        let mut doc = breener_form::settled(doc);
+        self.give_back(&mut doc);
+        Body::Done(Box::new(doc))
     }
     fn end(&mut self, error: Option<String>) {
         if let Some(e) = error {
@@ -393,7 +452,7 @@ impl Page {
         self.body = match std::mem::replace(&mut self.body, Body::Unread(Vec::new())) {
             Body::Reading(mut p, mut d) => {
                 p.feed(&d.decode(&[], true));
-                Body::Done(Box::new(p.end()))
+                self.whole(p.end())
             }
             other => other,
         };
@@ -410,7 +469,7 @@ impl Page {
             escaped(rest).replace('\n', "</p><p>"),
             escaped(&self.url.to_string())
         );
-        self.body = Body::Done(Box::new(breener_html::parse(&text)));
+        self.body = Body::Done(Box::new(breener_form::settled(breener_html::parse(&text))));
         self.first = Some(Instant::now());
         self.dirty = true;
     }
@@ -489,13 +548,20 @@ impl Page {
                     self.repaint = false;
                     let start = Instant::now();
                     self.line.borrow_mut().saying = Duration::ZERO;
-                    self.lay_out(doc, &sheets, matches!(body, Body::Done(_)));
+                    let complete = matches!(body, Body::Done(_));
+                    if complete && !std::mem::replace(&mut self.hands.searched, true) && doc.all(doc.root()).any(|n| breener_form::kind(doc, n) == Some(breener_form::Kind::Password)) {
+                        self.say(FromPage::Secret {});
+                    }
+                    self.lay_out(doc, &sheets, complete);
+                    self.follow(doc);
+                    self.tell(doc);
                     self.took = start.elapsed().saturating_sub(self.line.borrow().saying);
                     self.shown = Some(Instant::now());
                 }
             } else if self.repaint {
                 self.repaint = false;
                 self.draw(doc, matches!(body, Body::Done(_)), [0; 3]);
+                self.follow(doc);
             }
         } else {
             self.dirty = false;
@@ -514,6 +580,8 @@ impl Page {
         if self.anchor.is_some() {
             self.go_to_anchor();
         }
+        self.start_field();
+        self.keep();
     }
 
     /// Look for what the page needs: its title, its base, and its sheets, which come back in their order.
@@ -521,6 +589,8 @@ impl Page {
         let env = self.env();
         let mut list: Vec<Result<Rc<str>, NodeId>> = Vec::new();
         let mut title = None;
+        let mut policy = None;
+        let mut scheme = None;
         let mut has_base = false;
         for n in doc.all(doc.root()) {
             let Kind::Element(e) = doc.kind(n) else { continue };
@@ -532,6 +602,11 @@ impl Page {
                     }
                 }
                 a::TITLE if title.is_none() && e.is(a::TITLE) => title = Some(doc.text(n).split_whitespace().collect::<Vec<_>>().join(" ")),
+                a::META if e.is(a::META) && e.attr(a::NAME).is_some_and(|n| n.trim().eq_ignore_ascii_case("referrer")) => policy = e.attr(breener_dom::Atom::new("content")).map(str::to_string).or(policy),
+                a::META if scheme.is_none() && e.is(a::META) && e.attr(a::NAME).is_some_and(|n| n.trim().eq_ignore_ascii_case("color-scheme")) => {
+                    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == ' ';
+                    scheme = e.attr(breener_dom::Atom::new("content")).filter(|c| !c.trim().is_empty() && c.chars().all(is_word)).map(str::to_owned);
+                }
                 a::STYLE if e.is(a::STYLE) || e.ns == breener_dom::Ns::Svg => list.push(Err(n)),
                 a::LINK if e.is(a::LINK) => {
                     let rel = e.attr(a::REL).unwrap_or("").to_ascii_lowercase();
@@ -559,7 +634,19 @@ impl Page {
             self.title = t.clone();
             self.say(FromPage::Title { text: t });
         }
+        if let Some(p) = policy.filter(|p| *p != self.policy) {
+            self.policy = p.clone();
+            self.say(FromPage::Policy { text: p });
+        }
         let mut out = Vec::new();
+        // It counts less than anything that the page's own sheets say.
+        if let Some(s) = scheme {
+            if self.scheme.as_ref().is_none_or(|k| k.0 != s) {
+                let sheet = breener_css::parse(&format!("html{{color-scheme:{s}}}"), &|u: &str| u.to_owned());
+                self.scheme = Some((s, Rc::new(sheet)));
+            }
+            out.extend(self.scheme.as_ref().map(|s| Rc::new(SheetTree { sheet: s.1.clone(), imports: Vec::new() })));
+        }
         for l in list {
             match l {
                 Ok(url) => out.extend(self.sheet(&url, 0)),
@@ -623,6 +710,7 @@ impl Page {
     }
 
     fn lay_out(&mut self, doc: &Document, sheets: &[Rc<SheetTree>], complete: bool) {
+        self.hands.stale = false;
         let base = self.base.clone();
         let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
         let start = Instant::now();
@@ -634,7 +722,7 @@ impl Page {
         }
         let Some((_, _, _, cascade)) = &self.cascade else { return };
         self.faces = cascade.fonts.clone();
-        let styles: Styles = cascade.styles(doc, None, &|s: &Style| self.fonts.units(s), &resolve);
+        let styles: Styles = cascade.styles(doc, &self.hands.seen, &|s: &Style| self.fonts.units(s), &resolve);
         let styled = start.elapsed();
         let seen: RefCell<Vec<Rc<str>>> = RefCell::default();
         let natural = |u: &str| {
@@ -722,7 +810,18 @@ impl Page {
         let base = self.base.clone();
         let resolve = |u: &str| base.join(u).map_or_else(String::new, |u| u.to_string());
         self.pictures.start();
-        let (mut items, mut links, canvas) = paint::paint(tree, doc, &self.fonts, &mut self.pictures, self.view.scale, self.view.dark, root, &resolve);
+        // What is not drawn this time is not seen.
+        self.hands.fields.views.values_mut().for_each(|v| v.fade = 0.0);
+        let popup = self.hands.popup.take();
+        let (view, scroll) = ((self.view.w, self.view.h), (self.across, self.scroll));
+        let mut list = None;
+        let mut over = |p: &mut paint::Painter| {
+            if let Some(popup) = &popup {
+                list = popup::show(p, popup, view, scroll, root);
+            }
+        };
+        let (mut items, (mut links, apart), canvas) = paint::paint(tree, doc, &self.fonts, &mut self.pictures, self.view.scale, self.view.dark, root, &resolve, &mut self.hands.fields, &mut over);
+        (self.hands.popup, self.hands.list) = (popup, list);
         let (mut w, h) = paint::size(tree, root, 0.0, 0.0);
         // A page that hides what goes over its right edge is not scrolled there.
         let hides = |n: usize| tree.boxes.get(n).map(|b| b.style.overflow[0]).filter(|o| *o != Overflow::Visible);
@@ -737,8 +836,8 @@ impl Page {
             Some(i) => FromPage::Picture { id, w: i.w, h: i.h, opaque: i.opaque, pixels: Bytes(i.pixels.into_flattened()) },
             None => FromPage::Forget { id },
         }));
-        let done = complete && self.requests.is_empty() && self.pictures.wanted.borrow().is_empty();
-        let scene = Scene { w: w.max(self.view.w), h: h.max(self.view.h), canvas, items, links, done, boxes, nodes: doc.count() as u32 };
+        let done = complete && self.requests.is_empty() && self.pictures.wanted.borrow().is_empty() && self.first_field(doc).is_none();
+        let scene = Scene { w: w.max(self.view.w), h: h.max(self.view.h), canvas, items, links, apart, done, boxes, nodes: doc.count() as u32 };
         self.say(FromPage::Scene { scene });
         self.say(FromPage::Times { parts: [0, times[0], times[1], took] });
     }
@@ -748,7 +847,8 @@ impl Page {
         let (Some((tree, root)), Some(doc)) = (&self.laid, self.doc()) else { return };
         let plain = String::from_utf8_lossy(&breener_url::unescape(&name)).into_owned();
         let has = |want: &str| doc.all(doc.root()).find(|n| doc.el(*n).is_some_and(|e| e.attr(a::ID) == Some(want) || e.is(a::A) && e.attr(a::NAME) == Some(want)));
-        let y = match has(&name).or_else(|| has(&plain)) {
+        let target = has(&name).or_else(|| has(&plain));
+        let y = match target {
             Some(n) => {
                 // The element, or the first thing behind it that has a place.
                 let all: HashSet<NodeId> = doc.all(n).collect();
@@ -760,6 +860,9 @@ impl Page {
         let complete = matches!(self.body, Body::Done(_));
         if let Some(y) = y {
             self.anchor = None;
+            self.hands.seen.target = target;
+            self.dirty |= target != self.hands.was_target;
+            self.hands.was_target = target;
             self.say(FromPage::ScrollTo { y });
         } else if complete {
             self.anchor = None;

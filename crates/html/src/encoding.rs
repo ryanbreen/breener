@@ -10,6 +10,8 @@ pub enum Encoding {
     Utf16Be,
     /// One byte for a character. The name is that of its index.
     Single(&'static str),
+    /// The same as the next to read, and with fewer characters to write.
+    Gbk,
     Gb18030,
     Big5,
     EucJp,
@@ -20,15 +22,15 @@ pub enum Encoding {
     Replacement,
 }
 
-struct Tables {
-    labels: HashMap<&'static str, &'static str>,
-    indexes: HashMap<&'static str, Vec<char>>,
-    ranges: Vec<(u32, u32)>,
+pub(crate) struct Tables {
+    pub labels: HashMap<&'static str, &'static str>,
+    pub indexes: HashMap<&'static str, Vec<char>>,
+    pub ranges: Vec<(u32, u32)>,
 }
 /// What an index has where it has no character.
-const HOLE: char = '\u{ffff}';
+pub(crate) const HOLE: char = '\u{ffff}';
 
-fn tables() -> &'static Tables {
+pub(crate) fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     TABLES.get_or_init(|| {
         let mut indexes = HashMap::new();
@@ -58,7 +60,8 @@ impl Encoding {
             "UTF-8" => Self::Utf8,
             "UTF-16LE" => Self::Utf16Le,
             "UTF-16BE" => Self::Utf16Be,
-            "GBK" | "gb18030" => Self::Gb18030,
+            "GBK" => Self::Gbk,
+            "gb18030" => Self::Gb18030,
             "Big5" => Self::Big5,
             "EUC-JP" => Self::EucJp,
             "ISO-2022-JP" => Self::Iso2022Jp,
@@ -422,7 +425,7 @@ impl Decoder {
                 }
                 _ => Got::Bad(1),
             },
-            Encoding::Gb18030 => match (one, two) {
+            Encoding::Gbk | Encoding::Gb18030 => match (one, two) {
                 (0x80, _) => Got::Char('\u{20ac}', 1),
                 (0xff, _) => Got::Bad(1),
                 (_, None) => Got::More,

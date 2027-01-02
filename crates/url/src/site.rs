@@ -49,23 +49,48 @@ pub fn registered(host: &str) -> &str {
     starts.len().checked_sub(shared + 1).map_or(host, |n| &host[starts[n]..])
 }
 
+/// Whether unrelated people have names below this one, so that none of them may speak for all. Also so for an address,
+/// which has nothing below it.
+pub fn is_ending(host: &str) -> bool {
+    let below = format!("x.{host}");
+    registered(&below) == below
+}
+
 impl Url {
-    /// The host and its port in as much room as FITS says, without what is at the left. The registered domain is the
-    /// last to go, and the end of it always stays.
+    /// The host and its port in as much room as FITS says. What goes is at the left, label by label. The registered
+    /// domain, which says whose it is, stays whole even where it does not fit.
     pub fn named(&self, fits: &dyn Fn(&str) -> bool) -> String {
         let whole = self.authority();
-        if fits(&whole) {
+        let must = self.must();
+        if fits(&whole) || must == whole.len() {
             return whole;
         }
-        let must = registered(&self.host).len() + whole.len() - self.host.len();
         let cuts = whole.match_indices('.').map(|d| d.0).filter(|at| whole.len() - at > must);
-        // From the left, label by label, and then letter by letter.
-        let letters = whole.char_indices().map(|c| c.0).filter(|at| whole.len() - at < must);
-        let all: Vec<usize> = cuts.chain([whole.len() - must]).chain(letters).collect();
-        let n = all.partition_point(|at| !fits(&format!("\u{2026}{}", &whole[*at..])));
-        let at = all.get(n).copied().unwrap_or(whole.len().saturating_sub(4));
+        let name = |at: usize| format!("\u{2026}{}", &whole[at..]);
+        cuts.map(name).find(|t| fits(t)).unwrap_or_else(|| name(whole.len() - must))
+    }
+    /// The same for a line that has no more room than that, such as the one for addresses in a very narrow window: when
+    /// nothing else helps, the registered domain loses its first letters, and never its last.
+    pub fn squeezed(&self, fits: &dyn Fn(&str) -> bool) -> String {
+        let (name, whole) = (self.named(fits), self.authority());
+        if fits(&name) {
+            return name;
+        }
+        let letters: Vec<usize> = whole.char_indices().map(|c| c.0).filter(|at| whole.len() - at < self.must()).collect();
+        let n = letters.partition_point(|at| !fits(&format!("\u{2026}{}", &whole[*at..])));
+        let at = letters.get(n).copied().unwrap_or(whole.len().saturating_sub(4));
         format!("\u{2026}{}", whole.get(at..).unwrap_or_default())
     }
+    /// How long the registered domain is with the port.
+    fn must(&self) -> usize {
+        registered(&self.host).len() + self.authority().len() - self.host.len()
+    }
+}
+/// An origin as every question of Breener's shows it: how it is reached, and the host with its registered domain whole.
+/// Only the names before that domain are shortened, as those are free to choose for whoever has it.
+pub fn shown_origin(origin: &str) -> String {
+    const MOST: usize = 60;
+    Url::parse(origin).map_or_else(|| origin.to_owned(), |u| format!("{}://{}", u.scheme, u.named(&|t| t.chars().count() <= MOST)))
 }
 
 #[cfg(test)]
@@ -91,7 +116,28 @@ mod tests {
         assert_eq!(named(100), url.authority());
         assert_eq!(named(40), "\u{2026}.com.login.session.evil-site.co.uk:8443");
         assert_eq!(named(28), "\u{2026}.evil-site.co.uk:8443");
-        assert_eq!(named(21), "\u{2026}evil-site.co.uk:8443");
-        assert_eq!(named(12), "\u{2026}.co.uk:8443");
+        // What says whose it is stays whole, and only a line that is too narrow for it takes its first letters.
+        for n in [21, 12, 0] {
+            assert_eq!(named(n), "\u{2026}evil-site.co.uk:8443");
+        }
+        assert_eq!(url.squeezed(&|t| t.chars().count() <= 28), "\u{2026}.evil-site.co.uk:8443");
+        assert_eq!(url.squeezed(&|t| t.chars().count() <= 12), "\u{2026}.co.uk:8443");
+    }
+
+    #[test]
+    fn a_question_names_who_has_the_site() {
+        let (many, label) = ("login.".repeat(30), "a".repeat(63));
+        for (origin, shown) in [
+            ("https://bank.example", "https://bank.example".to_owned()),
+            (&format!("https://accounts.bank.example.{many}evil.example"), format!("https://\u{2026}{}.evil.example", ".login".repeat(7))),
+            (&format!("http://accounts.bank.example.{label}.co.uk:8080"), format!("http://\u{2026}{label}.co.uk:8080")),
+            (&format!("https://{label}.example"), format!("https://{label}.example")),
+            (&format!("https://{many}me.github.io"), format!("https://\u{2026}{}.me.github.io", ".login".repeat(7))),
+            ("http://192.168.1.1:81", "http://192.168.1.1:81".into()),
+        ] {
+            assert_eq!(shown_origin(origin), shown);
+            let host = Url::parse(origin).unwrap().host;
+            assert!(shown.contains(registered(&host)));
+        }
     }
 }

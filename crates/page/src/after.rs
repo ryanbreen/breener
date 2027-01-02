@@ -87,7 +87,7 @@ pub fn turn(items: &mut [Item], m: &Matrix, art: &mut dyn Gallery, fonts: &Fonts
                 }
                 Item::Shape { points: all(points), color: *color }
             }
-            Item::Rect { at, .. } | Item::Link { at, .. } | Item::Press { at, .. } => { *at = around(m, at); continue }
+            Item::Rect { at, .. } | Item::Link { at, .. } | Item::Press { at, .. } | Item::Caret { at, .. } => { *at = around(m, at); continue }
             Item::Round { at, radius, .. } => { (*at, *radius) = (around(m, at), radius.map(|r| r * less)); continue }
             Item::Ring { at, radius, width: w, .. } => {
                 (*at, *radius, *w) = (around(m, at), radius.map(|r| r * less), [w[0] * m[3], w[1] * m[0], w[2] * m[3], w[3] * m[0]]);

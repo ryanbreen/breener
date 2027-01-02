@@ -8,6 +8,7 @@ use breener_wire::{wire, Bytes, Reader, Wire};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use bu_http::date;
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -19,6 +20,8 @@ const DISK: u64 = 512 << 20;
 const GIVEN: usize = 256 << 20;
 /// The field in which the place of the server stands, which no server can send.
 const SPACE: &str = ":space";
+/// The field with a sum of the cookies that an answer was for.
+const SIGN: &str = ":sign";
 
 wire! {
     struct Kept {
@@ -33,7 +36,7 @@ wire! {
 }
 
 /// The fields that are kept. All others say nothing about a later use.
-const FIELDS: [&str; 10] = ["content-type", "location", "cache-control", "expires", "date", "age", "last-modified", "etag", "vary", "pragma"];
+const FIELDS: [&str; 13] = ["x-content-type-options", "referrer-policy", "content-disposition", "content-type", "location", "cache-control", "expires", "date", "age", "last-modified", "etag", "vary", "pragma"];
 
 /// The name of a file for an address, as one site uses it.
 pub fn name(site: &str, url: &str) -> String {
@@ -59,6 +62,18 @@ impl Kept {
         };
         headers.push((SPACE.into(), space.into()));
         Self { url: url.to_owned(), status: answer.status, headers, asked: asked.max(0) as u64, came: came.max(0) as u64, body: Arc::default() }
+    }
+    /// Say with which cookies somebody asked.
+    pub fn belongs(&mut self, sign: String) {
+        self.headers.push((SIGN.into(), sign));
+    }
+    /// Whether it is an answer for somebody with these cookies. Most are for everybody.
+    pub fn is_for(&self, sign: &str) -> bool {
+        let varies = self.headers.iter().filter(|h| h.0 == "vary").any(|h| h.1.to_ascii_lowercase().contains("cookie"));
+        !varies || self.header(SIGN) == Some(sign)
+    }
+    pub fn policy(&self) -> Option<String> {
+        self.headers.iter().filter(|h| h.0 == "referrer-policy").filter_map(|h| crate::policy(&h.1)).next_back()
     }
     /// Where the server was.
     pub fn space(&self) -> Space {
@@ -177,7 +192,7 @@ impl Cache {
     pub fn new(dir: Option<PathBuf>) -> Self {
         let dir = dir.map(|d| d.join("files"));
         if let Some(dir) = dir.clone() {
-            let _ = std::fs::create_dir_all(&dir);
+            let _ = breener_store::folder(&dir);
             std::thread::spawn(move || sweep(&dir));
         }
         Self { dir, memory: Mutex::default(), given: Arc::default() }
@@ -223,6 +238,38 @@ impl Cache {
                 m.size -= old.body.0.len();
             }
         }
+    }
+    pub fn forget(&self, site: &str, url: &str) {
+        let name = name(site, url);
+        let mut m = lock(&self.memory);
+        if let Some((_, old)) = m.all.remove(&name) {
+            m.size -= old.body.0.len();
+        }
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    }
+    /// Forget what came at this time or later. The first thing that could not be removed is what this tells.
+    pub fn clear(&self, since: i64) -> io::Result<()> {
+        let mut m = lock(&self.memory);
+        m.all.retain(|_, k| (k.1.came as i64) < since);
+        m.size = m.all.values().map(|k| k.1.body.0.len()).sum();
+        drop(m);
+        let Some(dir) = &self.dir else { return Ok(()) };
+        let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+        let list = match std::fs::read_dir(dir) {
+            Err(e) if gone(&e) => return Ok(()),
+            l => l?,
+        };
+        let mut out = Ok(());
+        for e in list {
+            let e = e?;
+            let came = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+            if came.is_none_or(|t| t.as_secs() as i64 >= since) {
+                out = out.and(std::fs::remove_file(e.path()).or_else(|e| if gone(&e) { Ok(()) } else { Err(e) }));
+            }
+        }
+        out
     }
     pub fn keep(&self, site: &str, kept: &Kept) {
         let name = name(site, &kept.url);

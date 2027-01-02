@@ -1,0 +1,18 @@
+[package]
+name = "breener-form"
+description = "What the fields of a form say, what is wrong with them, and how they are sent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+breener-dom = { path = "../dom" }
+breener-url = { path = "../url" }
+bu-js = { path = "../../deps/userland/crates/bu-js" }
+
+[dev-dependencies]
+breener-html = { path = "../html" }

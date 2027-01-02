@@ -2,7 +2,8 @@
 
 use crate::syntax::{commas, past_block, trim, Token};
 use breener_dom::{a, AttrNs, Atom, Document, Element, Kind, NodeId, Ns, Quirks};
-use std::cell::RefCell;
+use breener_form::{is_disabled, Index, Kind as Field};
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -21,6 +22,8 @@ pub enum Pseudo {
     FirstLine,
     FirstLetter,
     Placeholder,
+    /// The button in a field for files.
+    FileButton,
     /// One that is known, or belongs to another browser, and that nothing here has.
     Other,
 }
@@ -75,6 +78,20 @@ pub enum Part {
     Heading(Vec<i32>),
     Lang(Vec<Rc<str>>),
     Dir(bool),
+    Focus,
+    /// The keyboard is there, and the person uses it, or writes.
+    FocusVisible,
+    FocusWithin,
+    Hover,
+    Active,
+    Indeterminate,
+    /// The first button of a form, and what was chosen or ticked at first.
+    Default,
+    Valid(bool),
+    /// The same, once somebody wrote there or tried to send it.
+    UserValid(bool),
+    InRange(bool),
+    Blank,
     Never,
 }
 /// The parts of a selector from the last one on, and how each is joined to the one before it.
@@ -363,10 +380,23 @@ impl Reader {
                     "defined" => plain(Part::Defined),
                     "open" => plain(Part::Open),
                     "heading" => plain(Part::Heading(Vec::new())),
-                    "visited" | "hover" | "active" | "focus" | "focus-visible" | "focus-within" | "local-link" | "current" | "past" | "future" | "playing"
+                    "hover" => plain(Part::Hover),
+                    "active" => plain(Part::Active),
+                    "focus" => plain(Part::Focus),
+                    "focus-visible" | "-moz-focusring" => plain(Part::FocusVisible),
+                    "focus-within" => plain(Part::FocusWithin),
+                    "indeterminate" => plain(Part::Indeterminate),
+                    "default" => plain(Part::Default),
+                    "valid" => plain(Part::Valid(true)),
+                    "invalid" => plain(Part::Valid(false)),
+                    "user-valid" => plain(Part::UserValid(true)),
+                    "user-invalid" | "-moz-ui-invalid" => plain(Part::UserValid(false)),
+                    "in-range" => plain(Part::InRange(true)),
+                    "out-of-range" => plain(Part::InRange(false)),
+                    "blank" => plain(Part::Blank),
+                    "visited" | "local-link" | "current" | "past" | "future" | "playing"
                     | "paused" | "seeking" | "buffering" | "stalled" | "muted" | "volume-locked" | "fullscreen" | "modal" | "picture-in-picture"
-                    | "popover-open" | "autofill" | "-webkit-autofill" | "default" | "indeterminate" | "valid" | "invalid" | "in-range" | "out-of-range"
-                    | "user-valid" | "user-invalid" | "blank" | "host" | "-webkit-full-screen" | "-moz-focusring" | "state" | "has-slotted" => plain(Part::Never),
+                    | "popover-open" | "autofill" | "-webkit-autofill" | "host" | "-webkit-full-screen" | "state" | "has-slotted" => plain(Part::Never),
                     _ => None,
                 }
             }
@@ -433,8 +463,9 @@ fn element(t: &[Token]) -> Option<Pseudo> {
             "marker" => Pseudo::Marker,
             "first-line" => Pseudo::FirstLine,
             "first-letter" => Pseudo::FirstLetter,
-            "placeholder" => Pseudo::Placeholder,
-            "selection" | "backdrop" | "cue" | "file-selector-button" | "target-text" | "spelling-error" | "grammar-error" | "details-content" | "checkmark"
+            "placeholder" | "-webkit-input-placeholder" | "-moz-placeholder" => Pseudo::Placeholder,
+            "file-selector-button" | "-webkit-file-upload-button" => Pseudo::FileButton,
+            "selection" | "backdrop" | "cue" | "target-text" | "spelling-error" | "grammar-error" | "details-content" | "checkmark"
             | "picker-icon" | "view-transition" | "scroll-marker" | "scroll-marker-group" | "column" | "search-text" => Pseudo::Other,
             other if other.starts_with("-webkit-") => Pseudo::Other,
             _ => return None,
@@ -504,8 +535,49 @@ enum Found {
 pub struct Matcher<'a> {
     pub doc: &'a Document,
     pub target: Option<NodeId>,
+    /// What the pointer and the keyboard do.
+    pub seen: Seen,
+    /// Which field belongs to which form, for those who ask.
+    forms: OnceCell<Index>,
     places: [RefCell<HashMap<NodeId, i32>>; 4],
     directions: RefCell<HashMap<NodeId, bool>>,
+}
+
+/// What is different about some elements without being in the document.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Seen {
+    pub target: Option<NodeId>,
+    /// The innermost elements below the mouse, pressed by it, and with the keyboard.
+    pub hover: Option<NodeId>,
+    pub active: Option<NodeId>,
+    pub focus: Option<NodeId>,
+    /// Whether the one with the keyboard shows it.
+    pub ring: bool,
+}
+
+/// What the selectors of a page look at besides the document itself. What nobody looks at can change without a new style.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Uses {
+    pub hover: bool,
+    pub active: bool,
+    pub focus: bool,
+    /// What somebody writes: whether it is right, and whether there is anything.
+    pub value: bool,
+}
+impl Uses {
+    pub fn add(&mut self, s: &Selector) {
+        for part in s.parts.iter().flat_map(|p| &p.0) {
+            match part {
+                Part::Hover => self.hover = true,
+                Part::Active => self.active = true,
+                Part::Focus | Part::FocusVisible | Part::FocusWithin => self.focus = true,
+                Part::PlaceholderShown | Part::Valid(_) | Part::UserValid(_) | Part::InRange(_) | Part::Blank => self.value = true,
+                Part::Is(all, _) | Part::Not(all) | Part::Nth { of: Some(all), .. } => all.iter().for_each(|s| self.add(s)),
+                Part::Has(all) => all.iter().for_each(|(_, s)| self.add(s)),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// The attributes whose values HTML compares without regard to case.
@@ -518,7 +590,53 @@ const FOLDED: &[&str] = &[
 
 impl<'a> Matcher<'a> {
     pub fn new(doc: &'a Document, target: Option<NodeId>) -> Self {
-        Self { doc, target, places: Default::default(), directions: RefCell::default() }
+        Self::with(doc, &Seen { target, ..Seen::default() })
+    }
+    pub fn with(doc: &'a Document, seen: &Seen) -> Self {
+        Self { doc, target: seen.target, seen: *seen, forms: OnceCell::new(), places: Default::default(), directions: RefCell::default() }
+    }
+    pub fn forms(&self) -> &Index {
+        self.forms.get_or_init(|| Index::new(self.doc))
+    }
+    /// Whether the element INNER is, or is in, the one with ID.
+    fn is_in(&self, inner: Option<NodeId>, id: NodeId) -> bool {
+        inner.and_then(|n| self.doc.alive(n)).is_some_and(|n| n == id || self.doc.ancestors(n).any(|p| p == id))
+    }
+    /// What is right or wrong with a field, or with one of those of a form. None for what nobody asks.
+    fn valid(&self, id: NodeId, e: &Element) -> Option<bool> {
+        let good = |n: NodeId| breener_form::wrong(self.doc, self.forms(), n).is_empty();
+        if e.is(a::FORM) {
+            return Some(self.forms().fields(id).iter().all(|n| good(*n)));
+        }
+        if e.is(a::FIELDSET) {
+            return Some(self.doc.all(id).skip(1).all(good));
+        }
+        Field::of(e).filter(|_| !breener_form::is_barred(self.doc, id)).map(|_| good(id))
+    }
+    fn is_default(&self, id: NodeId, e: &Element) -> bool {
+        match Field::of(e) {
+            Some(Field::Checkbox | Field::Radio) => e.attr(a::CHECKED).is_some(),
+            Some(k) if k.sends() => self.forms().form(id).and_then(|f| self.forms().default_button(f)) == Some(id),
+            _ => e.is(a::OPTION) && e.attr(a::SELECTED).is_some(),
+        }
+    }
+    fn is_half(&self, id: NodeId, e: &Element) -> bool {
+        match Field::of(e) {
+            Some(Field::Checkbox) => e.state.as_ref().is_some_and(|s| s.indeterminate),
+            Some(Field::Radio) => !self.forms().group(self.doc, &id).iter().any(|o| self.doc.el(*o).is_some_and(Element::is_checked)),
+            _ => e.is(a::PROGRESS) && e.attr(a::VALUE).is_none(),
+        }
+    }
+    fn in_range(&self, id: NodeId, e: &Element) -> Option<bool> {
+        let kind = Field::of(e).filter(|k| k.is_dated() || matches!(k, Field::Number | Field::Range))?;
+        let r = breener_form::range(e, kind);
+        if breener_form::is_barred(self.doc, id) || r.min.is_none() && r.max.is_none() {
+            return None;
+        }
+        Some(breener_form::number::number(kind, &breener_form::value(self.doc, id)).is_none_or(|n| !r.is_under(n) && !r.is_over(n)))
+    }
+    fn is_empty_field(&self, id: NodeId, e: &Element) -> bool {
+        Field::of(e).is_some_and(|k| k.is_typed()) && breener_form::raw(self.doc, id).is_empty()
     }
 
     pub fn matches(&self, s: &Selector, id: NodeId) -> bool {
@@ -619,16 +737,15 @@ impl<'a> Matcher<'a> {
             Part::Link => is_link(e),
             Part::Target => self.target == Some(id),
             Part::TargetWithin => self.target.is_some_and(|t| t == id || self.doc.ancestors(t).any(|n| n == id)),
-            Part::Checked => html && (e.name == a::INPUT && e.attr(a::CHECKED).is_some() || e.name == a::OPTION && e.attr(a::SELECTED).is_some()),
-            Part::Disabled => can_be_disabled(e) && self.disabled(id, e),
-            Part::Enabled => can_be_disabled(e) && !self.disabled(id, e),
+            Part::Checked => html && (e.name == a::INPUT && matches!(Field::of(e), Some(Field::Checkbox | Field::Radio)) && e.is_checked() || e.name == a::OPTION && breener_form::is_chosen(self.doc, id)),
+            Part::Disabled => can_be_disabled(e) && is_disabled(self.doc, id),
+            Part::Enabled => can_be_disabled(e) && !is_disabled(self.doc, id),
             Part::Required => fillable(e) && e.attr(Atom::new("required")).is_some(),
             Part::Optional => fillable(e) && e.attr(Atom::new("required")).is_none(),
             Part::ReadWrite => self.writable(id, e),
             Part::ReadOnly => !self.writable(id, e),
             Part::PlaceholderShown => {
-                let hint = e.attr(Atom::new("placeholder")).is_some();
-                html && hint && (e.name == a::INPUT && e.attr(a::VALUE).is_none_or(str::is_empty) || e.name == a::TEXTAREA && self.doc.first(id).is_none())
+                e.attr(Atom::new("placeholder")).is_some() && self.is_empty_field(id, e)
             }
             Part::Defined => !html || !e.name.as_str().contains('-'),
             Part::Open => html && matches!(e.name, a::DETAILS | a::DIALOG) && e.attr(a::OPEN).is_some(),
@@ -640,6 +757,17 @@ impl<'a> Matcher<'a> {
                 wanted.iter().any(|w| own.is_some_and(|own| in_range(own, w)))
             }
             Part::Dir(rtl) => self.is_rtl(id) == *rtl,
+            Part::Focus => self.seen.focus == Some(id),
+            Part::FocusVisible => self.seen.ring && self.seen.focus == Some(id),
+            Part::FocusWithin => self.is_in(self.seen.focus, id),
+            Part::Hover => self.is_in(self.seen.hover, id),
+            Part::Active => self.is_in(self.seen.active, id),
+            Part::Indeterminate => html && self.is_half(id, e),
+            Part::Default => html && self.is_default(id, e),
+            Part::Valid(good) => self.valid(id, e) == Some(*good),
+            Part::UserValid(good) => e.state.as_ref().is_some_and(|s| s.tried) && self.valid(id, e) == Some(*good),
+            Part::InRange(good) => self.in_range(id, e) == Some(*good),
+            Part::Blank => self.is_empty_field(id, e),
             Part::Never => false,
         }
     }
@@ -690,13 +818,8 @@ impl<'a> Matcher<'a> {
         n
     }
 
-    fn disabled(&self, id: NodeId, e: &Element) -> bool {
-        e.attr(a::DISABLED).is_some()
-            || e.name == a::OPTION && self.up(id).is_some_and(|p| self.doc.is(p, a::OPTGROUP) && self.doc.el(p).is_some_and(|p| p.attr(a::DISABLED).is_some()))
-            || e.name != a::OPTION && self.doc.ancestors(id).any(|n| self.doc.is(n, a::FIELDSET) && self.doc.el(n).is_some_and(|e| e.attr(a::DISABLED).is_some()))
-    }
     fn writable(&self, id: NodeId, e: &Element) -> bool {
-        let free = || e.attr(Atom::new("readonly")).is_none() && !self.disabled(id, e);
+        let free = || e.attr(Atom::new("readonly")).is_none() && !is_disabled(self.doc, id);
         let text = || !matches!(&*e.attr(a::TYPE).unwrap_or("").to_ascii_lowercase(),
             "hidden" | "range" | "color" | "checkbox" | "radio" | "file" | "submit" | "image" | "reset" | "button");
         match e.ns == Ns::Html {

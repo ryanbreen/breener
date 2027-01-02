@@ -41,7 +41,7 @@ macro_rules! plain {
         }
     )*};
 }
-plain!(u8 u16 u32 u64 i32);
+plain!(u8 u16 u32 u64 i32 i64);
 impl Wire for f32 {
     fn put(&self, out: &mut Vec<u8>) {
         self.to_bits().put(out);

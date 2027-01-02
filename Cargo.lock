@@ -15,9 +15,11 @@ dependencies = [
 name = "breener"
 version = "0.1.0"
 dependencies = [
+ "breener-keychain",
  "breener-net",
  "breener-page",
  "breener-picture",
+ "breener-store",
  "breener-text",
  "breener-url",
  "breener-wire",
@@ -34,11 +36,22 @@ name = "breener-css"
 version = "0.1.0"
 dependencies = [
  "breener-dom",
+ "breener-form",
 ]
 
 [[package]]
 name = "breener-dom"
 version = "0.1.0"
+
+[[package]]
+name = "breener-form"
+version = "0.1.0"
+dependencies = [
+ "breener-dom",
+ "breener-html",
+ "breener-url",
+ "bu-js",
+]
 
 [[package]]
 name = "breener-html"
@@ -48,11 +61,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "breener-keychain"
+version = "0.1.0"
+
+[[package]]
 name = "breener-layout"
 version = "0.1.0"
 dependencies = [
  "breener-css",
  "breener-dom",
+ "breener-form",
  "breener-html",
  "breener-text",
 ]
@@ -61,6 +79,7 @@ dependencies = [
 name = "breener-net"
 version = "0.1.0"
 dependencies = [
+ "breener-store",
  "breener-url",
  "breener-wire",
  "bu-cipher",
@@ -78,6 +97,7 @@ version = "0.1.0"
 dependencies = [
  "breener-css",
  "breener-dom",
+ "breener-form",
  "breener-html",
  "breener-layout",
  "breener-picture",
@@ -100,16 +120,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "breener-store"
+version = "0.1.0"
+dependencies = [
+ "breener-url",
+ "breener-wire",
+]
+
+[[package]]
 name = "breener-suite"
 version = "0.1.0"
 dependencies = [
  "breener",
  "breener-css",
  "breener-dom",
+ "breener-form",
  "breener-html",
  "breener-net",
  "breener-page",
  "breener-picture",
+ "breener-store",
  "breener-url",
  "breener-wire",
  "libgfx",
@@ -241,6 +271,10 @@ dependencies = [
  "bu-sys",
  "libbreenix",
 ]
+
+[[package]]
+name = "bu-js"
+version = "0.1.0"
 
 [[package]]
 name = "bu-json"

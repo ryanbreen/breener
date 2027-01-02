@@ -45,7 +45,7 @@ fn write(b: &mut Browser, tools: &mut Tools, surface: &mut Surface, path: &PathB
     let scale = b.scale * b.tab().map_or(1.0, |t| t.zoom);
     if let Some(t) = b.tab_mut() {
         let scene = t.scene.clone();
-        surface.batch(|fb| draw::draw(fb, tools, &mut t.brush, &scene, Area::new(0, 0, w as i32, h as i32), scale, t.scroll, &t.scrollers, &[]));
+        surface.batch(|fb| draw::draw(fb, tools, &mut t.brush, &scene, Area::new(0, 0, w as i32, h as i32), scale, t.scroll, &t.scrollers, &[], false));
     }
     let mut pixels = vec![0; w * h * 4];
     surface.read(&mut pixels, w * 4).map_err(|e| format!("reading the picture back: {e}"))?;
@@ -67,7 +67,7 @@ pub fn run(job: &Job, options: Options) -> Result<(), Failed> {
     let device = |v: u32| (v as f32 * job.scale).round() as usize;
     let url = breener_url::typed(&job.url).ok_or("this is not an address")?;
     let mut b = Browser::new(options, (w as f32, h as f32), job.scale, job.dark)?;
-    b.open(Some(url), true);
+    b.open(Some(url), true, false);
     settle(&mut b, true, Duration::from_secs(60), Duration::from_millis(30));
     let mut surface = Surface::new(device(w), device(h), Format::BGRX).map_err(|e| format!("{e:?}"))?;
     let mut tools = Tools::default();
@@ -114,7 +114,7 @@ fn figures(b: &mut Browser, tools: &mut Tools, surface: &mut Surface) -> Result<
         b.listen();
         let Some(t) = b.tab_mut() else { break };
         let scene = t.scene.clone();
-        surface.batch(|fb| draw::draw(fb, tools, &mut t.brush, &scene, Area::new(0, 0, w, h), scale, t.scroll, &t.scrollers, &[]));
+        surface.batch(|fb| draw::draw(fb, tools, &mut t.brush, &scene, Area::new(0, 0, w, h), scale, t.scroll, &t.scrollers, &[], false));
         sent.push(start.elapsed().as_secs_f64() * 1e3);
         steps = steps.max(tools.steps);
         surface.wait().map_err(|e| format!("a frame: {e}"))?;

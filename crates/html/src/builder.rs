@@ -269,6 +269,14 @@ impl Builder {
         let (parent, before) = self.here();
         self.doc.insert(parent, node, before);
         self.open.push(node);
+        // A field belongs to the form that is open, even where a table has thrown that out.
+        if let Some(form) = self.form.filter(|_| ns == Ns::Html && FIELDS.contains(&name)) {
+            if !self.open.iter().any(|&n| self.doc.is(n, a::TEMPLATE)) {
+                if let Some(e) = self.doc.el_mut(node) {
+                    e.state().form = Some(form);
+                }
+            }
+        }
         node
     }
     fn insert_html(&mut self, tag: &Tag) -> NodeId {
@@ -1582,6 +1590,7 @@ fn html_point(e: &Element) -> bool {
 }
 
 /// The names of SVG that have capitals, which a page can write in any case.
+const FIELDS: &[Atom] = &[a::BUTTON, a::FIELDSET, a::INPUT, a::OBJECT, a::OUTPUT, a::SELECT, a::TEXTAREA, a::IMG];
 const SVG_TAGS: &str = "altGlyph altGlyphDef altGlyphItem animateColor animateMotion animateTransform clipPath feBlend feColorMatrix \
     feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA \
     feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge feMergeNode feMorphology feOffset fePointLight feSpecularLighting \

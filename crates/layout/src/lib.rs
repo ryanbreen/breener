@@ -12,10 +12,12 @@ mod math;
 mod operators;
 mod table;
 mod tree;
+mod write;
 
 pub use flow::Floats;
 pub use math::{LINE, ROOT};
 pub use images::{choose, svg_size, Natural};
+pub use write::{write, Row, Written};
 pub use tree::{build, BoxId, Child, Item, Kind, LBox, Marker, Replaced, Run, Source, Tree, What};
 
 use breener_css::style::*;
@@ -270,7 +272,7 @@ impl<'a> Layout<'a> {
         matches!(b.kind, Kind::Replaced(_)) || s.float != Float::None || s.is_placed() || !matches!(s.display, Display::Block | Display::ListItem)
             || s.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip)) || s.column_count.is_some() || s.column_width.is_some()
             // The margins in the root of the document end at it.
-            || s.column_span || b.parent == id || b.parent == 0
+            || s.column_span || b.parent == id || b.parent == 0 || b.group
             || matches!(self.style(b.parent).display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
             || !matches!(s.align_content, Place::Normal)
     }
@@ -346,7 +348,7 @@ impl<'a> Layout<'a> {
         let ratio = match s.aspect_ratio {
             Some((own, true)) => n.ratio().or(Some(own)),
             Some((own, false)) => Some(own),
-            None => n.ratio().filter(|_| !matches!(r.what, What::Frame { keeps: false })),
+            None => n.ratio().filter(|_| !matches!(r.what, What::Frame { keeps: false } | What::Control)),
         };
         let inner = |len: Option<f32>, around: f32| len.map(|l| if s.box_sizing == BoxSizing::Border { (l - around).max(0.0) } else { l });
         let w = match space.fixed.0 {
@@ -483,6 +485,8 @@ impl<'a> Layout<'a> {
             (Some(w), _) => (w, w),
             (None, Len::MinContent) => { let w = inner(); (w.0, w.0) }
             (None, Len::MaxContent) => { let w = inner(); (w.1, w.1) }
+            // A control that is a part of its room can become as narrow as that is.
+            _ if s.control && s.width.has_part() => (around, inner().1),
             _ => inner(),
         };
         let word = |len: &Len| match len {
@@ -595,8 +599,14 @@ impl<'a> Layout<'a> {
         let inner_h = height.filter(|_| !(space.vague && plain)).map(|h| (h - ay).max(0.0))
             // A box that nobody wrote is not there for a height in percent.
             .or(space.h.filter(|_| b.node.is_none() && s.display == Display::Block && !space.vague));
-        let corner = (border[3] + padding[3], border[0] + padding[0]);
+        let mut corner = (border[3] + padding[3], border[0] + padding[0]);
         let first = out.len();
+        // A legend makes the room of the upper border as high as itself.
+        let legend = b.legend.filter(|_| plain).map(|l| self.legend(l, s, inner_w, border, padding, out));
+        let more = legend.as_ref().map_or(0.0, |l| l.1);
+        corner.1 += more;
+        let ay = ay + more;
+        let inner_h = inner_h.map(|h| (h - more).max(0.0));
         let mut left = below;
         let inside = match s.display {
             Display::Table | Display::InlineTable => self.table(id, inner_w, inner_h, &mut *out),
@@ -624,7 +634,7 @@ impl<'a> Layout<'a> {
                 }
             }
         };
-        shift(out, first, corner.0, corner.1);
+        shift(out, first + legend.as_ref().map_or(0, |l| l.2), corner.0, corner.1);
         if let Some(w) = inside.w {
             frag.w = w + ax;
         }
@@ -636,7 +646,8 @@ impl<'a> Layout<'a> {
         }
         frag.h = match height {
             Some(h) if table || s.display == Display::Cell => h.max(natural),
-            Some(h) => h,
+            // What a legend takes beyond the border comes off the height.
+            Some(h) => if b.legend.is_some() { h.max(ay) } else { h },
             None => self.clamp_height(id, natural, space, ay),
         };
         if frag.h != natural {
@@ -647,15 +658,30 @@ impl<'a> Layout<'a> {
         // What is left of a height can go above the content.
         let free = frag.h - ay - inside.h;
         let down = match s.align_content {
+            Place::Normal if s.inside > 0 && free > 0.0 => free / 2.0,
             Place::Center if free > 0.0 => free / 2.0,
             Place::End | Place::FlexEnd if free > 0.0 => free,
             _ => 0.0,
         };
-        let down = if matches!(s.display, Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot) { down } else { 0.0 };
+        let down = match s.display {
+            Display::Block | Display::ListItem | Display::InlineBlock | Display::FlowRoot => down,
+            // The row can add more of the same.
+            Display::Cell => match s.vertical_align {
+                VerticalAlign::Middle => free.max(0.0) / 2.0,
+                VerticalAlign::Bottom => free.max(0.0),
+                _ => 0.0,
+            },
+            _ => 0.0,
+        };
         for c in frag.children.iter_mut() {
             c.move_by(corner.0, corner.1 + down);
         }
-        shift(out, first, 0.0, down);
+        shift(out, first + legend.as_ref().map_or(0, |l| l.2), 0.0, down);
+        if let Some((f, ..)) = legend {
+            let mut all = std::mem::take(&mut frag.children).into_vec();
+            all.insert(0, f);
+            frag.children = all.into();
+        }
         frag.base = inside.base.map(|b| b + corner.1 + down);
         frag.last = inside.last.map(|b| b + corner.1 + down);
         if b.marker.is_some() {
@@ -668,6 +694,22 @@ impl<'a> Layout<'a> {
         self.relative(&mut frag, space);
         self.depth.set(self.depth.get() - 1);
         (frag, left)
+    }
+
+    /// The legend of a group at its place, how much higher it is than the border that it stands on, and how many things
+    /// in it still wait for their place.
+    fn legend(&self, id: BoxId, group: &Style, w: f32, border: [f32; 4], padding: [f32; 4], out: &mut Out) -> (Frag, f32, usize) {
+        let s = self.style(id);
+        let m = |n: usize| s.margin[n].of(Some(w));
+        let first = out.len();
+        let mut f = self.alone(id, &Space::shrink(w, None), out);
+        f.x = border[3] + padding[3] + self.across(group, m(3), m(1), f.w, w);
+        // Its middle and that of the border are one line, and what goes over at the top makes the group higher.
+        let over = (m(0).unwrap_or(0.0) + (f.h - border[0]) / 2.0).max(0.0);
+        f.y = over + (border[0] - f.h) / 2.0;
+        shift(out, first, f.x, f.y);
+        let low = (f.y + f.h + m(2).unwrap_or(0.0)).max(over + border[0]);
+        (f, (low - border[0]).max(0.0), out.len() - first)
     }
 
     /// A table with its captions, which stand outside of its border.

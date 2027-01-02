@@ -147,7 +147,7 @@ mod tests {
     #[test]
     fn words_are_found_over_lines() {
         let items = vec![text(0.0, 20.0, "The Roman", None, true), text(0.0, 40.0, "Empire", None, false), text(0.0, 70.0, "cba", Some("\u{5d0}\u{5d1}\u{5d2}"), false)];
-        let scene = Scene { w: 0.0, h: 0.0, canvas: [0; 4], items, links: Vec::new(), done: true, boxes: 0, nodes: 0 };
+        let scene = Scene { w: 0.0, h: 0.0, canvas: [0; 4], items, links: Vec::new(), apart: Vec::new(), done: true, boxes: 0, nodes: 0 };
         let w = Words::of(&scene);
         assert_eq!(w.text(0..w.len()), "The Roman Empire\n\u{5d0}\u{5d1}\u{5d2}");
         let found = w.find("roman empire");

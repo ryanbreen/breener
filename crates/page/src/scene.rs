@@ -28,8 +28,19 @@ wire! {
         End = 8,
         /// Whoever clicks here goes there. It is the place in the list of addresses.
         Link { at: Rect, to: u32 } = 9,
-        /// A click here changes something in the page, which has this number there.
-        Press { at: Rect, what: u32 } = 10,
+        /// A click here means something in the page, which has this number there. OWN says that the page wants all that
+        /// the mouse does here, as in a field for text, and that nothing is chosen by it.
+        Press { at: Rect, what: u32, own: bool, look: Look } = 10,
+        /// The line where the next letter comes. The window lets it blink.
+        Caret { at: Rect, color: Color } = 11,
+    }
+}
+wire! {
+    /// How the mouse looks over something.
+    enum Look {
+        Arrow = 0,
+        Hand = 1,
+        Text = 2,
     }
 }
 wire! {
@@ -73,6 +84,9 @@ wire! {
         canvas: Color,
         items: Vec<Item>,
         links: Vec<Arc<str>>,
+        /// The links that are not like most: 1 for one that opens beside the page, and 2 for one whose page does not
+        /// learn where the reader came from.
+        apart: Vec<(u32, u8)>,
         /// Whether nothing more is on its way.
         done: bool,
         /// How many boxes and elements there are, for the figures.
@@ -100,12 +114,56 @@ wire! {
     }
 }
 wire! {
+    enum Move {
+        Move = 0,
+        Down = 1,
+        Up = 2,
+        Leave = 3,
+    }
+}
+wire! {
+    /// The keys that are held: shift, control, alt, and the one of the system.
+    struct Held {
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+        logo: bool,
+    }
+}
+wire! {
+    /// What is done with the text of a field by a menu or by its keys.
+    enum Edit {
+        Copy = 0,
+        Cut = 1,
+        Delete = 2,
+        All = 3,
+        Undo = 4,
+        Redo = 5,
+    }
+}
+wire! {
+    /// A file that somebody chose. Its bytes stay with the window, under this number.
+    struct File {
+        id: u32,
+        name: String,
+        kind: String,
+        size: u64,
+    }
+}
+wire! {
+    /// A part of what a form sends.
+    enum Piece {
+        Bytes { bytes: Bytes } = 0,
+        File { id: u32 } = 1,
+    }
+}
+wire! {
     /// What the window says to a page.
     enum ToPage {
         Open { url: String, view: View } = 0,
         View { view: View } = 1,
-        /// How far down the page is, so that it has the pictures there ready.
-        Scroll { y: f32 } = 2,
+        /// Which part of the page is seen, so that it has the pictures there ready.
+        Scroll { x: f32, y: f32 } = 2,
         /// The answer to a `Fetch`: where it came from in the end, its state, and its type.
         Head { id: u32, url: String, status: u16, kind: String } = 3,
         Body { id: u32, part: Bytes } = 4,
@@ -113,8 +171,28 @@ wire! {
         Font { number: u16, bytes: Option<Bytes> } = 6,
         /// Go to a place in the page by its name.
         Anchor { name: String } = 7,
-        /// There was a click on a `Press`.
-        Press { what: u32 } = 9,
+        /// A key that went down, with its name as scripts know it, or the letters that it writes.
+        Key { down: bool, key: String, code: String, held: Held, again: bool } = 12,
+        /// Somebody looks at the page, and its window has the keyboard, or not any more.
+        Seen { shown: bool, focus: bool } = 13,
+        /// A part of the page was scrolled.
+        Part { id: u32, to: (f32, f32) } = 14,
+        /// Somebody pastes this.
+        Insert { text: String } = 17,
+        /// What the mouse does over a `Press`, at a place as the list of things to draw has it. MANY is 2 for the second
+        /// of two clicks. What is pressed goes on until `Up`, and that one names what is under the mouse then.
+        Touch { what: u32, on: Move, at: (f32, f32), many: u8, held: Held } = 20,
+        /// What an input method has not finished yet, and where its caret is in it.
+        Marked { text: String, at: u32 } = 21,
+        /// The Tab key came from the window into the page, or back into it.
+        Enter { back: bool } = 22,
+        Files { what: u32, files: Vec<File> } = 23,
+        Do { what: Edit } = 24,
+        /// A name and a password that somebody wants to have in the form of this field. TO is where they were told that the
+        /// form goes, and it gets nothing if it goes elsewhere by now.
+        Fill { what: u32, to: String, name: String, password: String } = 25,
+        /// What the page said with `Kept` when somebody was here before.
+        Back { fields: Bytes } = 26,
     }
 }
 wire! {
@@ -131,6 +209,33 @@ wire! {
         ScrollTo { y: f32 } = 7,
         /// How long the parts of the work took, in microseconds: HTML, styles, boxes with their places, and the list.
         Times { parts: [u32; 4] } = 8,
+        /// What the page wants to hear of: the mouse over what can be pressed, and every key because a field has the
+        /// keyboard. WRITES says that it has a text in it, and WHAT is its number.
+        Hears { pointer: bool, field: bool, writes: bool, what: u32 } = 9,
+        /// A link was opened by the keyboard.
+        Go { url: String, aside: bool, quiet: bool } = 10,
+        /// A part of the page scrolls to a place.
+        PartTo { id: u32, to: (f32, f32) } = 14,
+        /// The answer to each key: whether the page did something with it. If not, the window does what it does alone.
+        Taken { taken: bool } = 17,
+        Copy { text: String } = 19,
+        /// Somebody chooses files for a field, of these types.
+        Pick { what: u32, many: bool, accept: String } = 20,
+        /// The Tab key went out of the page at its end, or at its start.
+        Leave { back: bool } = 21,
+        /// A form goes out. Its type and its parts are there if it is sent with `POST`. QUIET says that the next page
+        /// does not learn where it came from. KEEP is a name with a password that somebody wrote, and SECRET says that there
+        /// was a field for one.
+        Submit { url: String, post: Option<(String, Vec<Piece>)>, target: String, quiet: bool, keep: Option<(String, String)>, secret: bool } = 22,
+        /// The keyboard came to the field AT, which is the one for a password, WHAT, or the one for the name with it. The
+        /// form goes to the address TO, and SEEN says that the field for the password is drawn so that a person sees it.
+        Asks { at: u32, what: u32, to: String, seen: bool } = 23,
+        /// How much the page wants others to learn of its address.
+        Policy { text: String } = 24,
+        /// The page asks for a password. It comes before the page is complete.
+        Secret {} = 25,
+        /// What somebody wrote into the page, for when they come back to it. Only a page reads that.
+        Kept { fields: Bytes } = 26,
     }
 }
 

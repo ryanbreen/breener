@@ -5,7 +5,7 @@
 use crate::damage::{self, Chance};
 use breener::browser::Options;
 use breener::script::Play;
-use breener_page::scene::{FromPage, Item, Layer, Scene, Text, ToPage, Want};
+use breener_page::scene::{FromPage, Item, Layer, Look, Piece, Scene, Text, ToPage, Want};
 use breener_wire::{pack, receive, Bytes};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -215,7 +215,7 @@ impl Stage {
     }
     fn open(&mut self, url: &str) {
         let url = breener_url::typed(url);
-        self.step("opening a tab", |p| p.window.b.open(url, true));
+        self.step("opening a tab", |p| p.window.b.open(url, true, false));
     }
     /// Show this page, which lies beside this program.
     fn show(&mut self, html: &str) -> Said {
@@ -641,7 +641,11 @@ fn by_chance(s: &mut Stage, kind: &str, seed: u64) -> Said {
     s.shown += u64::from(s.play.window.b.tab().is_some_and(|t| !t.scene.items.is_empty()));
     for _ in 0..1 + c.below(4) {
         let (x, y) = (c.below(1180), 60 + c.below(740));
-        let line = match c.below(12) {
+        let line = match c.below(16) {
+            12 => "type a 1".into(),
+            13 => format!("key {}", c.one(&["tab", "shift+tab", "enter", "space", "down", "up", "backspace", "cmd+a", "cmd+x", "cmd+v", "cmd+z", "cmd+shift+z"])),
+            14 => "key tab".into(),
+            15 => format!("marked {}", c.one(&["", "e", "\u{3042}\u{3044}"])),
             0..=3 => format!("click {x} {y}"),
             4 => format!("double {x} {y}"),
             5 => format!("drag {x} {y} {} {}", c.below(1180), 60 + c.below(740)),
@@ -684,7 +688,7 @@ pub fn page(seed: u64) -> String {
             7..=30 => 40,
             _ => 1 + c.below(4),
         };
-        let kind = c.below(12);
+        let kind = c.below(15);
         let (w, h, a, b) = (c.one(SIZES), c.one(SIZES), c.one(SIZES), c.one(SIZES));
         let place = c.one(&["", "position:absolute;top:0;", "position:fixed;left:1px;top:1px;", "position:absolute;left:-90px;top:-90px;", "float:left;", "transform:translate(20px,-33000000px);", "opacity:.5;"]);
         for n in 0..many {
@@ -700,6 +704,11 @@ pub fn page(seed: u64) -> String {
                 7 => format!("<div style='{place}width:{w}px;height:{h}px;border:{a}px {} {color};border-radius:{b}px'></div>", c.one(&["solid", "dashed", "dotted", "double", "groove"])),
                 8 => format!("<div style='{place}width:{w}px;height:{h}px;background:url(x.png) {a}px {b}px/{}px {}px'></div>", c.one(SIZES), c.one(SIZES)),
                 9 => format!("<div style='{place}width:{w}px;height:{h}px;overflow:hidden;border-radius:{a}px'><a href='http://a.invalid/{n}' style='display:block;height:{b}px'>x</a>"),
+                12 => format!("<form action=http://a.invalid/{n}><{} {} style='{place}width:{w}px;height:{h}px;font-size:{a}px;padding:{b}px' size={a} rows={h} cols={w} maxlength={b} min={a} max={b} step={w} value='{}'></form>",
+                    c.one(&["textarea", "button", "input", "input type=number", "input type=range", "input type=date", "input type=color", "input type=checkbox", "input type=file", "input type=password", "input type=search", "input type=week"]),
+                    c.one(&["autofocus", "required", "disabled", "readonly", "multiple"]), c.one(&["1", "2027-W01", "2027-01-02", "1e308", "-9999999999999999999", "#aabbcc", ""])),
+                13 => format!("<select {} size={a} style='{place}width:{w}px;height:{h}px;font-size:{b}px'>{}</select>", c.one(&["autofocus", "multiple", ""]), "<option>A choice<optgroup label=x><option selected>b</optgroup>".repeat(1 + [c.below(9), c.below(9), c.below(9000)][c.below(40) / 19])),
+                14 => format!("<fieldset style='{place}width:{w}px;border:{a}px solid {color}'><legend style='margin:{b}px;font-size:{h}px'>x</legend><meter min={a} max={b} value={w} style='width:{h}px'></meter><progress max={a} value={b}></progress><details open><summary>s</summary>x"),
                 10 => format!("<div style='{place}width:0;height:0;border:{a}px solid transparent;border-bottom:{b}px solid {color}'></div>"),
                 _ => format!("<div style='{place}margin:{a}px;padding:{b}px;transform:{}({}{});background:{color}'>a", c.one(&["rotate", "scale", "translate"]), c.one(SIZES), ""),
             };
@@ -758,7 +767,7 @@ fn ask_twice(url: &str) {
             break;
         }
     }
-    let _ = say(FromPage::Scene { scene: Scene { w: 901.0, h: 900.0, canvas: [255; 4], items: Vec::new(), links: Vec::new(), done: true, boxes: 1, nodes: 1 } });
+    let _ = say(FromPage::Scene { scene: Scene { w: 901.0, h: 900.0, canvas: [255; 4], items: Vec::new(), links: Vec::new(), apart: Vec::new(), done: true, boxes: 1, nodes: 1 } });
     let _ = say(fetch()) && say(fetch());
     while let Ok(Some(_)) = receive::<ToPage>(&mut input) {}
 }
@@ -784,7 +793,7 @@ fn speak(kind: &str, seed: u64) {
         "font" => {
             say(&pack(&FromPage::OwnFont { number: 60_000, bytes: Bytes(std::fs::read("font.ttf").unwrap_or_default()) }));
             let text = Text { x: 9.0, y: 99.0, w: 200.0, size: 20.0, font: 60_000, bold: false, slant: false, color: [0, 0, 0, 255], spacing: 0.0, pinned: Vec::new(), shown: "AVAVAV To We".into(), says: None, blank: false };
-            say(&pack(&FromPage::Scene { scene: Scene { w: 900.0, h: 900.0, canvas: [255; 4], items: vec![Item::Text { text }], links: Vec::new(), done: true, boxes: 1, nodes: 1 } }));
+            say(&pack(&FromPage::Scene { scene: Scene { w: 900.0, h: 900.0, canvas: [255; 4], items: vec![Item::Text { text }], links: Vec::new(), apart: Vec::new(), done: true, boxes: 1, nodes: 1 } }));
         }
         "ask" => {
             for (id, name) in ["127.0.0.1", "localhost", "[::1]", "0.0.0.0", "127.1"].iter().enumerate() {
@@ -844,7 +853,7 @@ fn color(c: &mut Chance) -> [u8; 4] {
     [n[0], n[1], n[2], alpha]
 }
 fn item(c: &mut Chance) -> Item {
-    match c.below(14) {
+    match c.below(15) {
         0 => Item::Rect { at: four(c), color: color(c) },
         1 => Item::Round { at: four(c), radius: four(c), color: color(c) },
         2 => Item::Ring { at: four(c), radius: four(c), width: four(c), color: color(c) },
@@ -866,7 +875,8 @@ fn item(c: &mut Chance) -> Item {
         },
         11 => Item::End,
         12 => Item::Link { at: four(c), to: c.below(6) as u32 },
-        _ => Item::Press { at: four(c), what: c.next() as u32 },
+        13 => Item::Caret { at: four(c), color: color(c) },
+        _ => Item::Press { at: four(c), what: if c.is(70) { c.below(9) as u32 } else { c.next() as u32 }, own: c.is(50), look: [Look::Arrow, Look::Hand, Look::Text][c.below(3)].clone() },
     }
 }
 fn scene(c: &mut Chance) -> Scene {
@@ -878,9 +888,37 @@ fn scene(c: &mut Chance) -> Scene {
         items.extend(some.into_iter().cycle().take(times));
     }
     let links = (0..c.below(6)).map(|_| c.one(&["http://a.invalid/", "file:///etc/hosts", "file:///dev/zero", "#x", "", "javascript:x", "http://127.0.0.1:9/", "nonsense", "http://a.invalid:99999/"]).into()).collect();
-    Scene { w: number(c), h: number(c), canvas: color(c), items, links, done: c.is(30), boxes: c.next() as u32, nodes: 0 }
+    let apart = (0..c.below(4)).map(|_| (c.below(9) as u32, c.next() as u8)).collect();
+    Scene { w: number(c), h: number(c), canvas: color(c), items, links, apart, done: c.is(30), boxes: c.next() as u32, nodes: 0 }
+}
+/// What a page says about its fields.
+fn of_a_form(c: &mut Chance) -> FromPage {
+    let url = c.one(&["http://a.invalid/", "http://127.0.0.1:9/", "file:///etc/hosts", "nonsense", "", "data:text/html,x", "https://a.invalid/?x"]).to_owned();
+    let long = |c: &mut Chance| c.one(damage::WORDS).repeat(1 + if c.is(5) { c.below(200_000) } else { c.below(9) });
+    match c.below(14) {
+        0..=3 => FromPage::Hears { pointer: c.is(50), field: c.is(80), writes: c.is(50), what: c.below(9) as u32 },
+        4 => FromPage::Go { url, aside: c.is(50), quiet: c.is(50) },
+        5 => FromPage::PartTo { id: c.below(5) as u32, to: (number(c), number(c)) },
+        6 => FromPage::Taken { taken: c.is(50) },
+        7 => FromPage::Copy { text: long(c) },
+        8 => FromPage::Pick { what: c.below(9) as u32, many: c.is(50), accept: long(c) },
+        9 => FromPage::Leave { back: c.is(50) },
+        10 => FromPage::Asks { at: c.below(9) as u32, what: c.below(9) as u32, to: long(c), seen: c.is(50) },
+        11 => match c.below(3) {
+            0 => FromPage::Secret {},
+            1 => FromPage::Policy { text: long(c) },
+            _ => FromPage::Kept { fields: Bytes(long(c).into_bytes()) },
+        },
+        _ => {
+            let pieces = (0..c.below(4)).map(|_| if c.is(50) { Piece::File { id: c.next() as u32 } } else { Piece::Bytes { bytes: Bytes(long(c).into_bytes()) } }).collect();
+            FromPage::Submit { url, post: c.is(70).then(|| (long(c), pieces)), target: c.one(&["", "_blank", "x", "_top"]).into(), quiet: c.is(50), keep: c.is(50).then(|| (long(c), long(c))), secret: c.is(50) }
+        }
+    }
 }
 fn message(c: &mut Chance) -> FromPage {
+    if c.is(25) {
+        return of_a_form(c);
+    }
     match c.below(20) {
         0..=5 => FromPage::Scene { scene: scene(c) },
         6..=9 => {

@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 breener-css = { path = "../css" }
 breener-dom = { path = "../dom" }
+breener-form = { path = "../form" }
 breener-text = { path = "../text" }
 
 [dev-dependencies]

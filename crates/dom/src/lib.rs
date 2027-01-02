@@ -46,6 +46,32 @@ pub struct Attr {
     pub value: Box<str>,
 }
 
+/// What an element has besides its attributes, once a person or a script gave it that. breener-form reads and writes it.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct State {
+    /// What a field says now.
+    pub value: Option<Box<str>>,
+    /// A person wrote that, and no script.
+    pub written: bool,
+    pub checked: Option<bool>,
+    pub indeterminate: bool,
+    /// Where the text of a field is chosen, in characters.
+    pub chosen: Option<(u32, u32)>,
+    /// The form that was open where the page wrote the field, which need not be around it.
+    pub form: Option<NodeId>,
+    /// Somebody wrote here, and went on or tried to send it. Only then is a field called wrong.
+    pub tried: bool,
+    pub files: Vec<Picked>,
+}
+/// A file that a person chose for a field. Its bytes stay with the window, under this number.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Picked {
+    pub id: u32,
+    pub name: Box<str>,
+    pub kind: Box<str>,
+    pub size: u64,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Element {
     pub ns: Ns,
@@ -53,8 +79,16 @@ pub struct Element {
     pub attrs: Vec<Attr>,
     /// The fragment that holds what a `template` has.
     pub contents: Option<NodeId>,
+    pub state: Option<Box<State>>,
 }
 impl Element {
+    pub fn state(&mut self) -> &mut State {
+        self.state.get_or_insert_with(Box::default)
+    }
+    /// Whether a box or a round button is ticked, by hand or as the page said at first.
+    pub fn is_checked(&self) -> bool {
+        self.state.as_ref().and_then(|s| s.checked).unwrap_or_else(|| self.attr(a::CHECKED).is_some())
+    }
     pub fn attr(&self, name: Atom) -> Option<&str> {
         self.attrs.iter().find(|at| at.name == name && at.ns == AttrNs::None).map(|at| &*at.value)
     }
@@ -153,7 +187,7 @@ impl Document {
     }
     pub fn element(&mut self, ns: Ns, name: Atom, attrs: Vec<Attr>) -> NodeId {
         let contents = (ns == Ns::Html && name == a::TEMPLATE).then(|| self.create(Kind::Fragment));
-        self.create(Kind::Element(Box::new(Element { ns, name, attrs, contents })))
+        self.create(Kind::Element(Box::new(Element { ns, name, attrs, contents, state: None })))
     }
 
     fn at(&self, id: NodeId) -> &Node {

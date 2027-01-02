@@ -2,7 +2,7 @@
 //! and `about` needs them.
 
 mod site;
-pub use site::registered;
+pub use site::{is_ending, registered, shown_origin};
 
 use std::fmt;
 
@@ -46,6 +46,12 @@ const PATH: &[u8] = b"\"#<>?^`{}";
 const QUERY: &[u8] = b"\"#<>'";
 const FRAGMENT: &[u8] = b"\"<>`";
 
+/// Any text as a part of an address, with all of its signs as `%` and two digits.
+pub fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    escape(text, b"\"#<>?`{}%/:;@[\\]^|$&+,'", &mut out);
+    out
+}
 /// The text behind `%` signs.
 pub fn unescape(text: &str) -> Vec<u8> {
     let b = text.as_bytes();

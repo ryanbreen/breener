@@ -1,6 +1,6 @@
 //! Lines: text and what stands in it, cut where the lines end, and put into the order in which it is seen.
 
-use crate::tree::{BoxId, Item, Kind, Run};
+use crate::tree::{BoxId, Item, Kind, Run, What as Shown};
 use crate::{flow::Floats, shift, Frag, Layout, Out, Piece, Placed, Space, Text};
 use breener_css::style::*;
 use breener_css::Style;
@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum What {
+pub(crate) enum What {
     Word,
     /// A blank, and whether it goes away at the ends of a line.
     Blank(bool),
@@ -27,26 +27,26 @@ enum What {
 }
 /// A part of a run that no line cuts, except in need.
 #[derive(Clone, Copy, Debug)]
-struct Bit {
-    what: What,
-    id: BoxId,
-    from: u32,
-    to: u32,
-    w: f32,
-    face: Face,
-    size: f32,
-    level: u8,
+pub(crate) struct Bit {
+    pub what: What,
+    pub id: BoxId,
+    pub from: u32,
+    pub to: u32,
+    pub w: f32,
+    pub face: Face,
+    pub size: f32,
+    pub level: u8,
     /// Whether a line may end before this, and with which bit the next line would start then.
-    ends: Break,
-    at: u32,
+    pub ends: Break,
+    pub at: u32,
 }
 /// A run with the forms and the widths of its characters. None of it hangs on the width of the lines.
 pub(crate) struct Shaped {
-    bits: Vec<Bit>,
-    chars: Vec<char>,
-    adv: Vec<f32>,
+    pub bits: Vec<Bit>,
+    pub chars: Vec<char>,
+    pub adv: Vec<f32>,
     /// Whether any of it runs from right to left, and whether the lines do.
-    bidi: bool,
+    pub bidi: bool,
     /// Whether there is anything that makes a line.
     pub seen: bool,
 }
@@ -88,7 +88,7 @@ enum Kid {
     Placed(BoxId, usize, f32),
 }
 struct Node {
-    id: BoxId,
+    pub id: BoxId,
     parent: usize,
     kids: Vec<Kid>,
     open: bool,
@@ -143,6 +143,8 @@ impl Layout<'_> {
             LineHeight::Times(n) => n * s.font_size,
             LineHeight::Px(px) => px,
         };
+        // A field that somebody writes in cuts off no letters.
+        let line = if s.inside == 2 { line.max(m.ascent + m.descent + m.gap) } else { line };
         let above = m.ascent + ((line - m.ascent - m.descent) / 2.0).floor();
         Rise { up: m.ascent, down: m.descent, above, below: line - above, x: m.x }
     }
@@ -170,7 +172,7 @@ impl Layout<'_> {
         self.runs.borrow_mut().insert(key, out.clone());
         out
     }
-    fn shape_now(&self, block: BoxId, run: &Run) -> Shaped {
+    pub(crate) fn shape_now(&self, block: BoxId, run: &Run) -> Shaped {
         let base = u8::from(self.style(block).is_rtl());
         // Which box each character is in.
         let mut owners: Vec<BoxId> = vec![block; run.text.len()];
@@ -503,7 +505,7 @@ impl Layout<'_> {
     }
 
     /// How far apart the stops are. They are the same for all the text in a BLOCK.
-    fn tab(&self, id: BoxId, block: BoxId) -> f32 {
+    pub(crate) fn tab(&self, id: BoxId, block: BoxId) -> f32 {
         let (n, pixels) = self.style(id).tab_size;
         let s = self.style(block);
         if pixels {
@@ -1094,8 +1096,10 @@ impl Layout<'_> {
             let style = self.style(l.bit.id);
             let (mt, mb) = (style.margin[0].or_zero(w), style.margin[2].or_zero(w));
             let whole = f.h + mt + mb;
-            let scrolls = style.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
+            let scrolls = style.inside == 0 && style.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
             let up = match (f.last, scrolls, &self.tree[l.bit.id].kind) {
+                // A box to tick stands on the line of the text, and the margin below it hangs under that.
+                (_, _, Kind::Replaced(r)) if r.what == Shown::Control && r.natural.width == r.natural.height => whole - mb,
                 (_, _, Kind::Replaced(_)) => whole,
                 (Some(b), false, _) => mt + if matches!(style.display, Display::InlineTable | Display::InlineFlex | Display::InlineGrid) { f.base.unwrap_or(b) } else { b },
                 _ => whole,
@@ -1316,8 +1320,18 @@ impl Drawn<'_, '_> {
     }
 
     fn text(&self, l: &Leaf) -> Text {
-        let b = &l.bit;
-        let chars = &self.shaped.chars[b.from as usize..b.to as usize];
+        let end = if l.hyphen { self.layout.hyphen(l.bit.id) } else { "" };
+        Text { blank: l.blank, ..self.layout.spell(&self.shaped.chars, &l.bit, end, l.dots) }
+    }
+}
+
+impl Layout<'_> {
+    /// What is drawn for a bit, and what it says.
+    pub(crate) fn spelled(&self, chars: &[char], b: &Bit) -> Text {
+        self.spell(chars, b, "", false)
+    }
+    fn spell(&self, chars: &[char], b: &Bit, end: &str, dots: bool) -> Text {
+        let chars = &chars[b.from as usize..b.to as usize];
         let mut shown = String::with_capacity(chars.len());
         if b.what == What::Tab {
             shown.push(' ');
@@ -1328,16 +1342,14 @@ impl Drawn<'_, '_> {
         } else {
             shown.extend(chars.iter().filter(|c| !breener_text::is_invisible(**c)));
         }
-        if l.hyphen {
-            shown.push_str(self.layout.hyphen(b.id));
-        }
-        if l.dots {
+        shown.push_str(end);
+        if dots {
             shown.push('\u{2026}');
         }
-        let changed = b.level % 2 == 1 || l.hyphen || chars.iter().any(|c| breener_text::is_invisible(*c) || *c as u32 >= 0xfb50);
+        let changed = b.level % 2 == 1 || !end.is_empty() || chars.iter().any(|c| breener_text::is_invisible(*c) || *c as u32 >= 0xfb50);
         let says = changed.then(|| chars.iter().filter(|c| !breener_text::is_invisible(**c)).collect::<String>().into());
-        let spacing = self.layout.style(b.id).letter_spacing;
-        let pinned = self.layout.fonts.pinned(b.face, b.size, spacing, &shown);
-        Text { shown: shown.into(), says, face: b.face, size: b.size, spacing, pinned, blank: l.blank }
+        let spacing = self.style(b.id).letter_spacing;
+        let pinned = self.fonts.pinned(b.face, b.size, spacing, &shown);
+        Text { shown: shown.into(), says, face: b.face, size: b.size, spacing, pinned, blank: false }
     }
 }

@@ -8,7 +8,21 @@ use breengel::{InputState, Phase, Theme};
 use libbui::{Key, KeyInput};
 use libgfx::surface::{Format, Surface};
 use libimg::png::Image;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// A clipboard of the script's own, so that the one of the system stays as it is.
+struct Board(Mutex<Option<String>>);
+impl libbui::clipboard::Clipboard for Board {
+    fn get(&self) -> Option<String> {
+        self.0.lock().ok()?.clone()
+    }
+    fn set(&self, text: &str) -> bool {
+        self.0.lock().map(|mut t| *t = Some(text.to_owned())).is_ok()
+    }
+}
+static OWN: Board = Board(Mutex::new(None));
+static BOARD: &dyn libbui::clipboard::Clipboard = &OWN;
 
 type Failed = Box<dyn std::error::Error>;
 
@@ -25,6 +39,8 @@ fn named(name: &str) -> Option<Key> {
         "tab" => Key::Tab,
         "space" => Key::Space,
         "backspace" => Key::Backspace,
+        "delete" => Key::Delete,
+        "insert" => Key::Insert,
         "pageup" => Key::PageUp,
         "pagedown" => Key::PageDown,
         _ => return None,
@@ -88,8 +104,11 @@ impl Play {
     /// get yet is there in a later one.
     fn run(&mut self, most: u64, mut until: impl FnMut(&Window) -> bool) {
         let start = Instant::now();
+        // The timers that bring something: open tabs are written down, and folders are read.
+        self.send(&UiEvent::Timer { id: 5, missed: 0 });
         while start.elapsed() < Duration::from_millis(most) && !until(&self.window) {
             std::thread::sleep(Duration::from_millis(8));
+            self.send(&UiEvent::Timer { id: 6, missed: 0 });
             self.poll();
             if let Err(e) = self.draw() {
                 eprintln!("breener: {e}");
@@ -99,9 +118,17 @@ impl Play {
     fn write(&mut self, path: &str) -> Result<(), Failed> {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let Self { window, surface, .. } = self;
-        surface.batch(|fb| window.draw(fb, Theme::active()));
-        let mut pixels = vec![0; w * h * 4];
-        surface.read(&mut pixels, w * 4).map_err(|e| format!("reading the picture back: {e}"))?;
+        // A window draws the letters that it has, and the others as soon as they are ready.
+        let (mut pixels, mut before) = (vec![0; w * h * 4], Vec::new());
+        for _ in 0..100 {
+            surface.batch(|fb| window.draw(fb, Theme::active()));
+            surface.read(&mut pixels, w * 4).map_err(|e| format!("reading the picture back: {e}"))?;
+            if pixels == before {
+                break;
+            }
+            before.clone_from(&pixels);
+            std::thread::sleep(Duration::from_millis(40));
+        }
         pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
         let image = Image { width: self.size.0, height: self.size.1, pixels };
         std::fs::write(path, libimg_encode::encode(&image).map_err(|e| format!("{e:?}"))?)?;
@@ -116,6 +143,12 @@ impl Play {
                 self.run(30_000, |w| w.b.tab().is_none_or(|t| !t.loading));
                 self.run(100, |_| false);
             }
+            ("theme", _) => {
+                if !Theme::select(rest) {
+                    return Err(format!("there is no theme {rest:?}").into());
+                }
+                self.send(&UiEvent::Layout);
+            }
             ("rest", [n]) => self.run(*n as u64, |_| false),
             ("move", [x, y]) => self.pointer(*x, *y, false),
             ("click", [x, y]) => {
@@ -123,6 +156,13 @@ impl Play {
                 self.pointer(*x, *y, false);
                 self.pointer(*x, *y, true);
                 self.pointer(*x, *y, false);
+                // Nobody does the next thing before they see something of this one.
+                self.run(60, |_| false);
+            }
+            // The middle of a text on the page.
+            ("press", _) => {
+                let (x, y) = self.window.spot(rest).ok_or_else(|| format!("the page does not say {rest:?}"))?;
+                self.line(&format!("click {x} {y}"))?;
             }
             ("double", [x, y]) => {
                 self.time += 1000;
@@ -130,6 +170,13 @@ impl Play {
                     self.pointer(*x, *y, down);
                 }
             }
+            ("down" | "up", [x, y]) => {
+                self.time += 1000;
+                self.pointer(*x, *y, self.held);
+                self.pointer(*x, *y, word == "down");
+            }
+            ("marked", _) => self.send(&UiEvent::Marked { text: rest, selected: (rest.len(), rest.len()) }),
+            ("say", _) => println!("{}", self.window.says(rest)),
             ("menu", [x, y]) => self.send(&UiEvent::SecondaryPress { x: *x, y: *y }),
             ("drag", [x0, y0, x1, y1]) => {
                 self.time += 1000;
@@ -156,6 +203,7 @@ impl Play {
                 let mut k = named(last).map_or_else(|| KeyInput::text(last), KeyInput::new);
                 k = k.with_modifiers(parts.contains(&"shift"), parts.contains(&"ctrl"), parts.contains(&"alt"), parts.contains(&"cmd"));
                 self.send(&UiEvent::Key(k));
+                self.run(30, |_| false);
             }
             ("shot", _) => self.write(rest)?,
             ("" | "#", _) => {}
@@ -167,7 +215,9 @@ impl Play {
 
 pub fn run(path: &str, options: Options, addresses: &[String]) -> Result<(), Failed> {
     let script = std::fs::read_to_string(path)?;
+    libbui::clipboard::connect(&BOARD);
     let mut play = Play::new(options, addresses, None)?;
+    play.window.keep_passwords(Box::new(crate::vault::InMemory::default()));
     for line in script.lines() {
         play.line(line.trim())?;
     }
