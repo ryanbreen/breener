@@ -50,8 +50,8 @@ Next to the table stand lists with one entry for each place:
   the boxes that CSS adds.
 - **Fragments.** Where each box stands, as a tree with places that count from the parent. Lines and words are fragments as well.
 
-**One change.** Today a change makes styles, boxes, and places anew for the whole page, which takes between 10 ms and
-220 ms on the twenty pages of [tests.md](tests.md), and only what arrives from the network, or a part that is opened, causes one. The next step has three marks on each node: *style* (its own or one below), *boxes* (its
+**One change.** Today a change makes styles, boxes, and places anew for the whole page, which takes between 3 ms and
+250 ms on the twenty pages of [tests.md](tests.md) on Breenix, and only what arrives from the network, or a part that is opened, causes one. The next step has three marks on each node: *style* (its own or one below), *boxes* (its
 children must be made again), and *places*. A changed class marks the elements that a rule with that class can reach, which the
 cascade already knows from its index by class, name, and tag. Layout asks each box with the same room again and gets the old
 fragment back; flex and grid boxes already work with such a memory (`Layout::again`), whose copies share their fragments, and blocks will. Fragments count from their

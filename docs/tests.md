@@ -50,12 +50,12 @@ Those that were not run need scripts, or else paper, somebody's hands, or settin
 Each page is made from a number, so what goes wrong once can be made again: broken tags, wrong nesting, values that are far too large, tables and grids
 in each other, and broken sheets, pictures, and addresses in them.
 
-- 1,009,765 pages were made and laid out while this was written, with the code of the moment, and the last ones with the code of this commit. None ended in a panic or
-  went on for ever. The slowest took four seconds.
+- 1,081,479 pages were made and laid out while this was written, each with the code of the moment, and the last 71,714 with the layout of this commit. None
+  ended in a panic or went on for ever. The slowest took 4.1 seconds.
 - 88 pictures (PNG, JPEG, GIF, WebP, and SVG) were damaged 1,500 times each, 132,000 files in all. No panic, and the slowest took
   1.2 seconds.
 - Twenty-two kinds of page with something nested or repeated 100,000 times, from plain tags to grids, tables, selectors, `calc()`, and formulas: all of them
-  end. Most take less than three seconds, tables and lists three to four, and buttons in buttons 15. None took more than 1.3 GB.
+  end, within four seconds and with at most 1.3 GB.
 
 ## Twenty pages
 
