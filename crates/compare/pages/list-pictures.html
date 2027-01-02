@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Pictures as the signs of lists</title>
+<style>
+body { font: 16px/1.2 Helvetica, sans-serif; margin: 16px; }
+ul { margin: 0 0 12px; background: #eef; }
+.small { list-style-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'%3E%3Crect width='8' height='8' fill='red'/%3E%3C/svg%3E"); }
+.tall { list-style-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='24'%3E%3Crect width='10' height='24' fill='green'/%3E%3C/svg%3E"); }
+.big ::marker { font-size: 30px; color: teal; }
+.in { list-style-position: inside; }
+</style>
+<ul class="small"><li>A small picture<li>of two lines<br>here is the second<li></ul>
+<ul class="tall"><li>A tall picture<li>of two lines<br>here is the second<li></ul>
+<ul class="tall" dir="rtl"><li>From the right<li>of two lines<br>here is the second</ul>
+<ul class="tall in"><li>A picture inside<li>of two lines<br>here is the second</ul>
+<ul class="big"><li>A large sign<li>of two lines<br>here is the second</ul>

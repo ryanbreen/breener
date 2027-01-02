@@ -580,6 +580,7 @@ impl Layout<'_> {
         let mut atoms: HashMap<BoxId, (Frag, Out)> = HashMap::new();
         let mut carry: Vec<BoxId> = Vec::new();
         let (mut i, mut y) = (0, 0.0f32);
+        let marked = self.tree[block].marker.as_ref().filter(|_| first).map(|m| self.marked(m));
         // Floats before this bit have their place.
         let mut done = 0;
         let mut waiting: Vec<(Frag, Out)> = Vec::new();
@@ -732,7 +733,7 @@ impl Layout<'_> {
                     y = floats.lower_from(at.1, y);
                     continue;
                 }
-                let line = self.line(block, &shaped, &bits[i..end], &carry, (w, h), (l, room + less, indent), forced || end == bits.len(), most == Some(all.count + 1) && end < bits.len(), &atoms, strut);
+                let line = self.line(block, &shaped, &bits[i..end], &carry, (w, h), (l, room + less, indent), forced || end == bits.len(), most == Some(all.count + 1) && end < bits.len(), &atoms, strut, marked.filter(|_| all.count == 0));
                 // A line that became higher than it was thought to be can meet a float further down.
                 let Some((mut frag, mut own)) = line else { break (end, forced, None) };
                 if frag.h > guess && tries < 3 {
@@ -812,7 +813,7 @@ impl Layout<'_> {
     /// One line. None if there is nothing in it that anybody sees.
     #[allow(clippy::too_many_arguments)]
     fn line(&self, block: BoxId, shaped: &Shaped, bits: &[Bit], carry: &[BoxId], (w, h): (f32, Option<f32>), (left, room, indent): (f32, f32, f32), last: bool, clamped: bool,
-        atoms: &HashMap<BoxId, (Frag, Out)>, strut: Rise) -> Option<(Frag, Out)> {
+        atoms: &HashMap<BoxId, (Frag, Out)>, strut: Rise, marked: Option<Rise>) -> Option<(Frag, Out)> {
         let s = self.style(block);
         let quirks = self.quirks == Quirks::Yes;
         let node = |id, parent, open, place, rise| Node { id, parent, kids: Vec::new(), open, close: false, x0: f32::INFINITY, x1: f32::NEG_INFINITY, parts: Vec::new(), place, group: 0, base: 0.0, rise };
@@ -1094,6 +1095,9 @@ impl Layout<'_> {
         };
         if counts(0, &nodes) {
             add(&mut groups, 0, -strut.above, strut.below);
+        }
+        if let Some(m) = marked {
+            add(&mut groups, 0, -m.above, m.below);
         }
         for n in 1..nodes.len() {
             let (parent, rise, style) = (nodes[n].parent, nodes[n].rise, self.style(nodes[n].id));

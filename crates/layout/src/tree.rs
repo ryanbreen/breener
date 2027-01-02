@@ -92,7 +92,8 @@ pub struct LBox {
 #[derive(Clone, Debug)]
 pub struct Marker {
     pub text: Vec<char>,
-    pub image: Option<Rc<str>>,
+    /// The box of a picture in its place.
+    pub image: Option<BoxId>,
     pub style: Rc<Style>,
 }
 
@@ -923,6 +924,12 @@ impl<'a> Builder<'a> {
             f.run.items.push(Item::Open(p, true));
             if let Some(u) = image {
                 self.picture(f, u, p);
+                if let Some(Item::Atom(own)) = f.run.items.last() {
+                    let own = &mut self.boxes[*own as usize];
+                    let mut look = (*own.style).clone();
+                    look.margin[if look.is_rtl() { 3 } else { 1 }] = breener_css::Len::Px(crate::flow::BESIDE);
+                    own.style = Rc::new(look);
+                }
             }
             if let (ListStyle::Name(name), Content::Normal) = (&c.style.list_style, &self.style(p).content) {
                 if matches!(&**name, "disclosure-open" | "disclosure-closed") {
@@ -943,6 +950,12 @@ impl<'a> Builder<'a> {
             f.blank = false;
             return;
         }
+        let image = image.map(|u| {
+            let natural = (self.src.natural)(&u).unwrap_or_default();
+            // One without a size of its own is as large as a letter.
+            let natural = if natural == Natural::default() { Natural { width: Some(style.font_size), height: Some(style.font_size), ratio: None } } else { natural };
+            self.add(None, Rc::new(style.anonymous(Display::InlineBlock)), Kind::Replaced(Replaced { what: What::Image(u), natural }), f.id)
+        });
         self.boxes[f.id as usize].marker = Some(Marker { text, image, style });
     }
 

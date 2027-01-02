@@ -258,10 +258,27 @@ impl<'a> Layout<'a> {
         let mut out = Out::new();
         let space = Space { fixed: (Some(self.window.0), Some(self.window.1)), ..Space::new(self.window.0, Some(self.window.1)) };
         let mut root = self.boxed(0, &space, None, &mut out).0;
+        if self.quirks == Quirks::Yes {
+            self.fill(&mut root);
+        }
         // What is placed in nothing nearer is placed in the window.
         root.h = root.h.max(self.window.1);
         self.place_all(&mut root, out, (0.0, 0.0, self.window.0, self.window.1));
         root
+    }
+
+    /// In the old mode the document and its body are at least as high as the window.
+    fn fill(&self, root: &mut Frag) {
+        let free = |s: &Style| s.height.is_auto() && s.float == Float::None && !s.is_placed() && s.display == Display::Block;
+        let window = self.window.1;
+        let Some(html) = root.children.iter_mut().find(|f| matches!(f.piece, Piece::Box) && free(self.style(f.id))) else { return };
+        let more = window - html.h;
+        if more > 0.0 {
+            html.h += more;
+            if let Some(body) = html.children.iter_mut().rfind(|f| matches!(f.piece, Piece::Box) && f.h > 0.0).filter(|f| free(self.style(f.id))) {
+                body.h += more;
+            }
+        }
     }
 
     fn style(&self, id: BoxId) -> &'a Style {

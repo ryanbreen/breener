@@ -1,10 +1,14 @@
 //! Blocks one below the other, the margins between them, floats beside them, and columns.
 
-use crate::tree::{BoxId, Child, Kind};
+use crate::inline::Rise;
+use crate::tree::{BoxId, Child, Kind, Marker};
 use crate::{Frag, Inside, Layout, Out, Piece, Placed, Space, Text};
 use breener_css::style::*;
 use breener_css::Len;
 use breener_text::Spec;
+
+/// How far a picture that is the sign of a list's item stands from it.
+pub(crate) const BESIDE: f32 = 7.0;
 
 /// Margins that meet: the largest one, and the one that is furthest below nothing.
 #[derive(Clone, Copy, Default, Debug)]
@@ -394,15 +398,30 @@ impl Layout<'_> {
         (min, max.max(floats))
     }
 
+    /// How high the sign of a list's item makes the line that it stands beside.
+    pub(crate) fn marked(&self, m: &Marker) -> Rise {
+        let rise = self.rise(&m.style);
+        match m.image {
+            Some(image) => Rise { above: self.alone(image, &Space::shrink(0.0, None), &mut Out::new()).h, below: 0.0, ..rise },
+            None => rise,
+        }
+    }
     /// Put the sign of a list's item beside its first line.
     pub(crate) fn put_marker(&self, frag: &mut Frag) {
         let Some(m) = &self.tree[frag.id].marker else { return };
         let s = self.style(frag.id);
-        let rise = self.rise(&m.style);
-        let base = frag.base.unwrap_or(frag.border[0] + frag.padding[0] + rise.above);
+        let rise = self.marked(m);
+        let own = self.rise(s);
+        let base = frag.base.unwrap_or(frag.border[0] + frag.padding[0] + rise.above.max(own.above));
         if frag.base.is_none() {
-            frag.h = frag.h.max(base + rise.below);
+            frag.h = frag.h.max(base + rise.below.max(own.below));
             frag.base = Some(base);
+        }
+        if let Some(image) = m.image {
+            let mut f = self.alone(image, &Space::shrink(frag.w, None), &mut Out::new());
+            (f.x, f.y) = (if s.is_rtl() { frag.w - frag.border[1] - frag.padding[1] + BESIDE } else { frag.border[3] + frag.padding[3] - f.w - BESIDE }, base - f.h);
+            frag.children.insert(0, f);
+            return;
         }
         let spec = Spec::of(&m.style);
         let Some(first) = self.fonts.first(&spec) else { return };

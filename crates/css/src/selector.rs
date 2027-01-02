@@ -59,6 +59,8 @@ pub enum Part {
     Root,
     Scope,
     Empty,
+    /// Nothing that anybody sees is before this in its parent, or after it. For the sheet of old pages.
+    Edge { last: bool },
     Link,
     Target,
     TargetWithin,
@@ -333,6 +335,8 @@ impl Reader {
                     "root" => plain(Part::Root),
                     "scope" => plain(Part::Scope),
                     "empty" => plain(Part::Empty),
+                    "-breener-first" => plain(Part::Edge { last: false }),
+                    "-breener-last" => plain(Part::Edge { last: true }),
                     "first-child" => nth(1, false, false),
                     "last-child" => nth(1, true, false),
                     "first-of-type" => nth(1, false, true),
@@ -611,6 +615,11 @@ impl<'a> Matcher<'a> {
                 if *a == 0 { off == 0 } else { off % a == 0 && off / a >= 0 }
             }
             Part::Root | Part::Scope => self.doc.parent(id) == Some(self.doc.root()),
+            Part::Edge { last } => {
+                let all = self.doc.parent(id).into_iter().flat_map(|p| self.doc.children(p));
+                let seen = |n: NodeId| self.seen(n, 0);
+                if *last { !all.skip_while(|n| *n != id).skip(1).any(seen) } else { !all.take_while(|n| *n != id).any(seen) }
+            }
             Part::Empty => !self.doc.children(id).any(|n| match self.doc.kind(n) {
                 Kind::Text(t) => !t.is_empty(),
                 Kind::Element(_) => true,
@@ -690,7 +699,21 @@ impl<'a> Matcher<'a> {
         n
     }
 
-    fn disabled(&self, id: NodeId, e: &Element) -> bool {
+    /// Whether anybody can see something of a node.
+    fn seen(&self, n: NodeId, depth: u32) -> bool {
+        match self.doc.kind(n) {
+            Kind::Text(t) => !t.trim_ascii().is_empty(),
+            Kind::Element(e) => match &*e.name.to_string() {
+                "base" | "link" | "meta" | "nextid" | "script" | "style" | "template" | "title" if e.ns == Ns::Html => false,
+                "a" | "center" | "div" | "font" | "footer" | "header" | "nav" | "section" | "span" if e.ns == Ns::Html && depth < 8 => {
+                    self.doc.children(n).any(|n| self.seen(n, depth + 1))
+                }
+                _ => true,
+            },
+            _ => false,
+        }
+    }
+        fn disabled(&self, id: NodeId, e: &Element) -> bool {
         e.attr(a::DISABLED).is_some()
             || e.name == a::OPTION && self.up(id).is_some_and(|p| self.doc.is(p, a::OPTGROUP) && self.doc.el(p).is_some_and(|p| p.attr(a::DISABLED).is_some()))
             || e.name != a::OPTION && self.doc.ancestors(id).any(|n| self.doc.is(n, a::FIELDSET) && self.doc.el(n).is_some_and(|e| e.attr(a::DISABLED).is_some()))
