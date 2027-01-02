@@ -199,7 +199,7 @@ fn paint(p: &mut Painter, popup: &Popup, field: Rect, seen: Rect, stays: bool, d
                 // The longest by their letters, since to measure ten thousand takes long.
                 let mut long: Vec<&Row> = rows.iter().collect();
                 long.sort_by_key(|r| std::cmp::Reverse(r.text.chars().count() + r.note.chars().count()));
-                let wide = long.iter().take(8).map(|r| measure(p, &r.text, 13.0) + if r.note.is_empty() { 0.0 } else { measure(p, &r.note, 11.0) + 16.0 }).fold(0.0, f32::max);
+                let wide = long.iter().take(8).map(|r| measure(p, &r.text, 13.0) + if r.deep { 12.0 } else { 0.0 } + if r.note.is_empty() { 0.0 } else { measure(p, &r.note, 11.0) + 16.0 }).fold(0.0, f32::max);
                 let high = rows.len() as f32 * ROW + 2.0 * EDGE;
                 let own = place(field, seen, ((wide + 36.0).max(field[2]), high.min(seen[3] * 0.6).max(ROW + 2.0 * EDGE)));
                 let own = p.snapped(own[0], own[1], own[2], own[3]);

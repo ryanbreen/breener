@@ -744,6 +744,10 @@ impl Browser {
         if !matches!(&m, ToPage::Touch { on: breener_page::scene::Move::Move | breener_page::scene::Move::Leave, .. }) {
             t.now.touched = Some(Instant::now());
         }
+        // The next key is for whatever has the keyboard then, which the page says a moment later.
+        if matches!(&m, ToPage::Touch { on: breener_page::scene::Move::Down, what, .. } if *what != 0) || matches!(m, ToPage::Enter { .. }) {
+            t.now.hears.field = true;
+        }
         if let ToPage::Do { what: Edit::Copy | Edit::Cut } = m {
             t.now.copies += 1;
         }

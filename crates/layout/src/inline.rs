@@ -1,6 +1,6 @@
 //! Lines: text and what stands in it, cut where the lines end, and put into the order in which it is seen.
 
-use crate::tree::{BoxId, Item, Kind, Run};
+use crate::tree::{BoxId, Item, Kind, Run, What as Shown};
 use crate::{flow::Floats, shift, Frag, Layout, Out, Piece, Placed, Space, Text};
 use breener_css::style::*;
 use breener_css::Style;
@@ -1096,6 +1096,8 @@ impl Layout<'_> {
             let whole = f.h + mt + mb;
             let scrolls = style.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip));
             let up = match (f.last, scrolls, &self.tree[l.bit.id].kind) {
+                // A box to tick stands on the line of the text, and the margin below it hangs under that.
+                (_, _, Kind::Replaced(r)) if r.what == Shown::Control && r.natural.width == r.natural.height => whole - mb,
                 (_, _, Kind::Replaced(_)) => whole,
                 (Some(b), false, _) => mt + if matches!(style.display, Display::InlineTable | Display::InlineFlex | Display::InlineGrid) { f.base.unwrap_or(b) } else { b },
                 _ => whole,

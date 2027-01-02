@@ -81,9 +81,17 @@ impl Play {
     fn write(&mut self, path: &str) -> Result<(), Failed> {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let Self { window, surface, .. } = self;
-        surface.batch(|fb| window.draw(fb, Theme::active()));
-        let mut pixels = vec![0; w * h * 4];
-        surface.read(&mut pixels, w * 4).map_err(|e| format!("reading the picture back: {e}"))?;
+        // A window draws the letters that it has, and the others as soon as they are ready.
+        let (mut pixels, mut before) = (vec![0; w * h * 4], Vec::new());
+        for _ in 0..100 {
+            surface.batch(|fb| window.draw(fb, Theme::active()));
+            surface.read(&mut pixels, w * 4).map_err(|e| format!("reading the picture back: {e}"))?;
+            if pixels == before {
+                break;
+            }
+            before.clone_from(&pixels);
+            std::thread::sleep(Duration::from_millis(40));
+        }
         pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
         let image = Image { width: self.size.0, height: self.size.1, pixels };
         std::fs::write(path, libimg_encode::encode(&image).map_err(|e| format!("{e:?}"))?)?;
@@ -105,6 +113,8 @@ impl Play {
                 self.pointer(*x, *y, false);
                 self.pointer(*x, *y, true);
                 self.pointer(*x, *y, false);
+                // Nobody does the next thing before they see something of this one.
+                self.run(60, |_| false);
             }
             ("double", [x, y]) => {
                 self.time += 1000;
@@ -145,6 +155,7 @@ impl Play {
                 let mut k = named(last).map_or_else(|| KeyInput::text(last), KeyInput::new);
                 k = k.with_modifiers(parts.contains(&"shift"), parts.contains(&"ctrl"), parts.contains(&"alt"), parts.contains(&"cmd"));
                 self.send(&UiEvent::Key(k));
+                self.run(30, |_| false);
             }
             ("shot", _) => self.write(rest)?,
             ("" | "#", _) => {}

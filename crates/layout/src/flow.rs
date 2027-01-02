@@ -194,6 +194,7 @@ impl Layout<'_> {
                     }
                     continue;
                 }
+                Child::Block(b) if self.tree[id].legend == Some(*b) => continue,
                 Child::Block(b) => *b,
             };
             let s = self.style(b);
@@ -276,7 +277,7 @@ impl Layout<'_> {
     }
 
     /// Where a box stands across, by its margins. None for one that is `auto`.
-    fn across(&self, parent: &breener_css::Style, left: Option<f32>, right: Option<f32>, own: f32, w: f32) -> f32 {
+    pub(crate) fn across(&self, parent: &breener_css::Style, left: Option<f32>, right: Option<f32>, own: f32, w: f32) -> f32 {
         let free = w - own - left.unwrap_or(0.0) - right.unwrap_or(0.0);
         match (left, right) {
             (None, None) => if free > 0.0 { free / 2.0 } else if parent.is_rtl() { free } else { 0.0 },

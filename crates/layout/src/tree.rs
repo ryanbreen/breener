@@ -82,6 +82,9 @@ pub struct LBox {
     pub parent: BoxId,
     /// How many columns and rows a cell spans, or a column.
     pub span: (u32, u32),
+    /// Whether this is a `fieldset`, and the legend that stands on its upper border.
+    pub group: bool,
+    pub legend: Option<BoxId>,
 }
 #[derive(Clone, Debug)]
 pub struct Marker {
@@ -156,6 +159,16 @@ pub fn build(src: &Source) -> Option<Tree> {
     b.element(&mut f, html, computed);
     let children = b.finish(f);
     b.boxes[0].children = children;
+    for n in 0..b.boxes.len() {
+        let is = |id: usize, name| b.boxes[id].node.is_some_and(|n| src.doc.is(n, name));
+        if is(n, a::FIELDSET) && matches!(b.boxes[n].kind, Kind::Box) {
+            let first = b.boxes[n].children.iter().find_map(|c| match c {
+                Child::Block(c) if is(*c as usize, a::LEGEND) => Some(*c).filter(|c| { let s = b.style(*c); !s.is_placed() && s.float == Float::None }),
+                _ => None,
+            });
+            (b.boxes[n].group, b.boxes[n].legend) = (true, first);
+        }
+    }
     Some(Tree { boxes: b.boxes })
 }
 
@@ -174,7 +187,7 @@ fn blank(c: char) -> bool {
 
 impl<'a> Builder<'a> {
     fn add(&mut self, node: Option<NodeId>, style: Rc<Style>, kind: Kind, parent: BoxId) -> BoxId {
-        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, hint: None, parent, span: (1, 1) });
+        self.boxes.push(LBox { node, style, kind, children: Vec::new(), marker: None, hint: None, parent, span: (1, 1), group: false, legend: None });
         (self.boxes.len() - 1) as BoxId
     }
     fn style(&self, id: BoxId) -> &Rc<Style> {

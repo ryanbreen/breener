@@ -855,7 +855,14 @@ impl<'a> Painter<'a> {
             return;
         }
         if s.visibility == Visibility::Visible && !(s.display == Display::Cell && s.empty_cells == EmptyCells::Hide && s.border_collapse == BorderCollapse::Separate && f.children.is_empty()) {
-            let at = self.snapped(x, y, f.w, f.h);
+            // The border of a group runs through the middle of its legend, and not behind it.
+            let legend = self.tree[f.id].legend.and_then(|l| f.children.iter().find(|c| c.id == l)).map(|l| {
+                let m = |n: usize| self.style(l.id).margin[n].of(Some(f.w)).unwrap_or(0.0);
+                let (top, high) = (l.y - m(0), l.h + m(0) + m(2));
+                ([x + l.x - m(3), y + top, l.w + m(1) + m(3), high], (top + (high - f.border[0]) / 2.0).max(0.0))
+            });
+            let down = legend.map_or(0.0, |l| l.1);
+            let at = self.snapped(x, y + down, f.w, f.h - down);
             let mut r = self.radii(s, f.w, f.h);
             if matches!(self.tree[f.id].kind, Kind::Inline) {
                 if !f.ends.0 {
@@ -936,8 +943,19 @@ impl<'a> Painter<'a> {
                 let radius = [r[0] - edge[3].max(edge[0]), r[1] - edge[1].max(edge[0]), r[2] - edge[1].max(edge[2]), r[3] - edge[3].max(edge[2])].map(|n| n.max(0.0));
                 self.inset(sh, pad, radius, sh.color.with(s.color), env.fade);
             }
-            if f.edges.is_none() {
-                self.border(s, at, f.border, r, env.fade);
+            match legend {
+                _ if f.edges.is_some() => {}
+                Some((l, _)) if f.border[0] > 0.0 => {
+                    let (x0, x1, y1) = (at[0] - 1.0, at[0] + at[2] + 1.0, at[1] + at[3] + 1.0);
+                    let l = self.snapped(l[0], l[1], l[2], l[3]);
+                    let (left, right, low) = (l[0].max(x0), (l[0] + l[2]).min(x1), l[1] + l[3]);
+                    for part in [[x0, y - 1.0, left - x0, y1 - y + 1.0], [right, y - 1.0, x1 - right, y1 - y + 1.0], [left, low, right - left, y1 - low]] {
+                        if part[2] > 0.0 && part[3] > 0.0 {
+                            self.inside(&[Layer::Clip { at: part, radius: [0.0; 4] }], |p| p.border(s, at, f.border, r, env.fade));
+                        }
+                    }
+                }
+                _ => self.border(s, at, f.border, r, env.fade),
             }
             if s.outline_style != BorderStyle::None && s.outline_width > 0.0 {
                 let d = s.outline_width + s.outline_offset;

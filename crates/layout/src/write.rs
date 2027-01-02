@@ -34,7 +34,7 @@ pub struct Written {
 
 /// One paragraph without any new line in it, in rows no wider than ROOM.
 pub fn write(fonts: &Fonts, style: &Rc<Style>, text: &[char], room: Option<f32>) -> Written {
-    let own = LBox { node: None, style: style.clone(), kind: Kind::Box, children: Vec::new(), marker: None, hint: None, parent: 0, span: (1, 1) };
+    let own = LBox { node: None, style: style.clone(), kind: Kind::Box, children: Vec::new(), marker: None, hint: None, parent: 0, span: (1, 1), group: false, legend: None };
     let tree = Tree { boxes: vec![own] };
     let layout = Layout::new(&tree, fonts, (0.0, 0.0), Quirks::No);
     let rise = layout.rise(style);

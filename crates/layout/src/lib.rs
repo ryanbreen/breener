@@ -272,7 +272,7 @@ impl<'a> Layout<'a> {
         matches!(b.kind, Kind::Replaced(_)) || s.float != Float::None || s.is_placed() || !matches!(s.display, Display::Block | Display::ListItem)
             || s.overflow.iter().any(|o| !matches!(o, Overflow::Visible | Overflow::Clip)) || s.column_count.is_some() || s.column_width.is_some()
             // The margins in the root of the document end at it.
-            || s.column_span || b.parent == id || b.parent == 0
+            || s.column_span || b.parent == id || b.parent == 0 || b.group
             || matches!(self.style(b.parent).display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
             || !matches!(s.align_content, Place::Normal)
     }
@@ -597,8 +597,14 @@ impl<'a> Layout<'a> {
         let inner_h = height.filter(|_| !(space.vague && plain)).map(|h| (h - ay).max(0.0))
             // A box that nobody wrote is not there for a height in percent.
             .or(space.h.filter(|_| b.node.is_none() && s.display == Display::Block && !space.vague));
-        let corner = (border[3] + padding[3], border[0] + padding[0]);
+        let mut corner = (border[3] + padding[3], border[0] + padding[0]);
         let first = out.len();
+        // A legend makes the room of the upper border as high as itself.
+        let legend = b.legend.filter(|_| plain).map(|l| self.legend(l, s, inner_w, border, padding, out));
+        let more = legend.as_ref().map_or(0.0, |l| l.1);
+        corner.1 += more;
+        let ay = ay + more;
+        let inner_h = inner_h.map(|h| (h - more).max(0.0));
         let mut left = below;
         let inside = match s.display {
             Display::Table | Display::InlineTable => self.table(id, inner_w, inner_h, &mut *out),
@@ -626,7 +632,7 @@ impl<'a> Layout<'a> {
                 }
             }
         };
-        shift(out, first, corner.0, corner.1);
+        shift(out, first + legend.as_ref().map_or(0, |l| l.2), corner.0, corner.1);
         if let Some(w) = inside.w {
             frag.w = w + ax;
         }
@@ -657,7 +663,12 @@ impl<'a> Layout<'a> {
         for c in frag.children.iter_mut() {
             c.move_by(corner.0, corner.1 + down);
         }
-        shift(out, first, 0.0, down);
+        shift(out, first + legend.as_ref().map_or(0, |l| l.2), 0.0, down);
+        if let Some((f, ..)) = legend {
+            let mut all = std::mem::take(&mut frag.children).into_vec();
+            all.insert(0, f);
+            frag.children = all.into();
+        }
         frag.base = inside.base.map(|b| b + corner.1 + down);
         frag.last = inside.last.map(|b| b + corner.1 + down);
         if b.marker.is_some() {
@@ -670,6 +681,20 @@ impl<'a> Layout<'a> {
         self.relative(&mut frag, space);
         self.depth.set(self.depth.get() - 1);
         (frag, left)
+    }
+
+    /// The legend of a group at its place, how much higher it is than the border that it stands on, and how many things
+    /// in it still wait for their place.
+    fn legend(&self, id: BoxId, group: &Style, w: f32, border: [f32; 4], padding: [f32; 4], out: &mut Out) -> (Frag, f32, usize) {
+        let s = self.style(id);
+        let m = |n: usize| s.margin[n].of(Some(w));
+        let first = out.len();
+        let mut f = self.alone(id, &Space::shrink(w, None), out);
+        let (top, high) = (m(0).unwrap_or(0.0), f.h + m(0).unwrap_or(0.0) + m(2).unwrap_or(0.0));
+        f.x = border[3] + padding[3] + self.across(group, m(3), m(1), f.w, w);
+        f.y = top + ((border[0] - high) / 2.0).max(0.0);
+        shift(out, first, f.x, f.y);
+        (f, (high - border[0]).max(0.0), out.len() - first)
     }
 
     /// A table with its captions, which stand outside of its border.
