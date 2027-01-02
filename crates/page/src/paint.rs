@@ -6,7 +6,7 @@ use breener_css::style::*;
 use breener_css::{Len, Rgba, Style};
 use breener_dom::{a, Document, NodeId};
 use crate::press::target;
-use breener_layout::{BoxId, Edge, Frag, Kind, Natural, Piece, Replaced, Tree, What};
+use breener_layout::{BoxId, Dot, Edge, Frag, Kind, Natural, Piece, Replaced, Tree, What};
 use breener_text::{Face, Fonts, Spec, COLOR};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -227,7 +227,7 @@ pub fn corner(tree: &Tree, f: &Frag, x: f32, y: f32) -> (f32, f32) {
 
 fn is_context(s: &Style) -> bool {
     s.opacity < 1.0 || !s.transform.is_empty() || s.translate.is_some() || s.rotate != 0.0 || s.scale != (1.0, 1.0) || !s.filter.is_empty() || s.isolation == Isolation::Isolate || matches!(s.position, Position::Fixed | Position::Sticky)
-        || s.z_index.is_some()
+        || s.z_index.is_some() || s.contain != (false, false)
 }
 
 impl<'a> Painter<'a> {
@@ -1292,6 +1292,18 @@ impl<'a> Painter<'a> {
             }
             What::Swatch(color) => {
                 self.rect(room, *color, env.fade);
+                return;
+            }
+            What::Dot(kind) => {
+                let (d, color) = (room[3], rgba(s.color, env.fade));
+                let at = [room[0], room[1], d, d];
+                // The middle of the line of a circle is at the edge of its room.
+                let round = [at[0] - 0.5, at[1] - 0.5, d + 1.0, d + 1.0];
+                match kind {
+                    Dot::Disc => self.items.push(Item::Round { at, radius: [d / 2.0; 4], color }),
+                    Dot::Circle => self.items.push(Item::Ring { at: round, radius: [d / 2.0 + 0.5; 4], width: [1.0; 4], color }),
+                    Dot::Square => self.rect(at, s.color, env.fade),
+                }
                 return;
             }
             What::Turn { open } => {

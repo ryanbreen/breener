@@ -481,6 +481,7 @@ properties! {
     TransformOrigin "transform-origin" no [transform_origin]
     BoxShadow "box-shadow" no [shadows]
     Isolation "isolation" no [isolation]
+    Contain "contain" no [contain]
     Clip "clip" no [clip]
     ClipPath "clip-path" no [clip_path]
     Content "content" no [content]
@@ -687,6 +688,8 @@ pub struct Style {
     pub transform_origin: (Len, Len),
     pub shadows: Rc<[Shadow]>,
     pub isolation: Isolation,
+    /// What `contain` keeps in the box: its layout, and what it paints.
+    pub contain: (bool, bool),
     /// The old `clip: rect()`: top, right, bottom, and left.
     pub clip: Option<[Len; 4]>,
     /// `inset()` of `clip-path`, the one shape that is known.
@@ -875,6 +878,7 @@ impl Style {
             transform_origin: (Len::Part(0.5), Len::Part(0.5)),
             shadows: Rc::new([]),
             isolation: Isolation::Auto,
+            contain: (false, false),
             clip: None,
             clip_path: None,
             content: Content::Normal,

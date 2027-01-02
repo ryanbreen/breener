@@ -42,6 +42,14 @@ pub enum What {
     Bar(f32),
     /// The sign beside the summary of details.
     Turn { open: bool },
+    /// The sign of a list's item: a disc, a circle, or a square.
+    Dot(Dot),
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Dot {
+    Disc,
+    Circle,
+    Square,
 }
 
 #[derive(Clone, Debug)]
@@ -391,13 +399,34 @@ impl<'a> Builder<'a> {
             while here.is_some_and(|n| !doc.is(n, a::SUMMARY)) {
                 here = here.and_then(|n| doc.next(n));
             }
+            if here.is_none() {
+                self.summary(f, parent, false);
+            }
             here.into_iter().for_each(|n| self.node(f, n));
             return;
+        }
+        if doc.is(parent, a::DETAILS) && !doc.children(parent).any(|n| doc.is(n, a::SUMMARY)) {
+            self.summary(f, parent, true);
         }
         while let Some(n) = here {
             self.node(f, n);
             here = doc.next(n);
         }
+    }
+    /// The line of details that have no summary of their own.
+    fn summary(&mut self, f: &mut Filling, n: NodeId, open: bool) {
+        let around = self.style(f.id);
+        let mut look = around.anonymous(Display::ListItem);
+        look.list_style = ListStyle::Name(if open { "disclosure-open" } else { "disclosure-closed" }.into());
+        look.list_position = ListPosition::Inside;
+        let style = Rc::new(look);
+        let own = self.add(None, style.clone(), Kind::Box, f.id);
+        let mut inside = Filling::new(own);
+        self.marker(&mut inside, n, &Computed { style, pseudos: Rc::new([]) });
+        self.text(&mut inside, "Details", own);
+        let children = self.finish(inside);
+        self.boxes[own as usize].children = children;
+        self.place(f, own);
     }
     fn node(&mut self, f: &mut Filling, n: NodeId) {
         match self.src.doc.kind(n) {
@@ -669,6 +698,8 @@ impl<'a> Builder<'a> {
         self.pseudo(&mut inside, n, c, Pseudo::Before);
         if e.is(a::SELECT) && !is_list(e) {
             self.choice(&mut inside, n, c);
+        } else if let Some(alt) = e.attr(a::ALT).filter(|_| e.is(a::IMG)) {
+            self.text(&mut inside, alt, own);
         } else if e.is(a::INPUT) && e.attr(a::TYPE).is_some_and(|t| t.eq_ignore_ascii_case("file")) {
             let mut look = c.style.anonymous(Display::InlineBlock);
             (look.border_width, look.border_style) = ([1.0; 4], [BorderStyle::Solid; 4]);
@@ -915,6 +946,7 @@ impl<'a> Builder<'a> {
         let style = own.cloned().unwrap_or_else(|| Rc::new(c.style.anonymous(Display::Inline)));
         let mut text: Vec<char> = Vec::new();
         let mut image = None;
+        let mut dot = None;
         match &style.content {
             Content::None => return,
             Content::Parts(parts) => text.extend(self.content(n, parts, &style).0.chars()),
@@ -923,11 +955,14 @@ impl<'a> Builder<'a> {
                 _ => match &c.style.list_style {
                     ListStyle::None => return,
                     ListStyle::Text(t) => text.extend(t.chars()),
+                    ListStyle::Name(name) if matches!(&**name, "disc" | "circle" | "square") => {
+                        dot = Some(match &**name { "disc" => Dot::Disc, "circle" => Dot::Circle, _ => Dot::Square });
+                    }
                     ListStyle::Name(name) => text.extend(marker_text(name, self.counters.get("list-item"), true).chars()),
                 },
             },
         }
-        if text.is_empty() && image.is_none() {
+        if text.is_empty() && image.is_none() && dot.is_none() {
             return;
         }
         if c.style.list_position == ListPosition::Inside {
@@ -936,6 +971,11 @@ impl<'a> Builder<'a> {
             let p = self.add(None, Rc::new(own), Kind::Inline, f.id);
             self.boxes[p as usize].made = true;
             f.run.items.push(Item::Open(p, true));
+            if let Some(d) = dot {
+                let own = self.add(None, Rc::new(self.style(p).anonymous(Display::InlineBlock)), Kind::Replaced(Replaced { what: What::Dot(d), natural: Natural::default() }), p);
+                f.run.items.push(Item::Atom(own));
+                f.run.text.push('\u{fffc}');
+            }
             if let Some(u) = image {
                 self.picture(f, u, p);
                 if let Some(Item::Atom(own)) = f.run.items.last() {
@@ -969,7 +1009,9 @@ impl<'a> Builder<'a> {
             // One without a size of its own is as large as a letter.
             let natural = if natural == Natural::default() { Natural { width: Some(style.font_size), height: Some(style.font_size), ratio: None } } else { natural };
             self.add(None, Rc::new(style.anonymous(Display::InlineBlock)), Kind::Replaced(Replaced { what: What::Image(u), natural }), f.id)
-        });
+        }).or_else(|| dot.map(|d| {
+            self.add(None, Rc::new(style.anonymous(Display::InlineBlock)), Kind::Replaced(Replaced { what: What::Dot(d), natural: Natural::default() }), f.id)
+        }));
         self.boxes[f.id as usize].marker = Some(Marker { text, image, style });
     }
 
@@ -1184,7 +1226,7 @@ impl<'a> Builder<'a> {
                 let missing = found.as_ref().is_none_or(|r| r.natural == Natural::default());
                 // A picture that is not there shows its text in its place.
                 let alt = e.attr(a::ALT).is_some_and(|t| !t.is_empty());
-                if missing && alt && e.attr(a::WIDTH).is_none() && s.width.is_auto() && s.height.is_auto() {
+                if missing && alt && e.attr(a::WIDTH).is_none() && s.height.is_auto() && s.aspect_ratio.is_none() {
                     return None;
                 }
                 found.or(Some(Replaced { what: What::Image("".into()), natural: Natural::default() }))

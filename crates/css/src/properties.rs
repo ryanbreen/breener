@@ -883,6 +883,20 @@ fn try_set(s: &mut Style, parent: &Style, prop: Prop, t: &[Token], c: &Context) 
         }
         P::BoxShadow => s.shadows = if w == Some("none") { Rc::new([]) } else { each(t, |t| shadow(t, c))? },
         P::Isolation => s.isolation = read!(Isolation),
+        P::Contain => {
+            let mut out = (false, false);
+            for word in t.iter().filter(|t| !matches!(t, Token::Space)) {
+                let Token::Ident(word) = word else { return None };
+                match &*word.to_ascii_lowercase() {
+                    "content" | "strict" => out = (true, true),
+                    "layout" => out.0 = true,
+                    "paint" => out.1 = true,
+                    "none" | "style" | "size" | "inline-size" => {}
+                    _ => return None,
+                }
+            }
+            s.contain = out;
+        }
         P::Clip => s.clip = if w == Some("auto") { None } else {
             let ("rect", inside) = function(t)? else { return None };
             let all = if inside.contains(&Token::Comma) { commas(inside) } else { words(inside) };

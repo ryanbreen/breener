@@ -1133,6 +1133,10 @@ impl Layout<'_> {
             let up = match (f.last, scrolls, &self.tree[l.bit.id].kind) {
                 // What stands for a mark of a form stands on the line itself.
                 (_, _, Kind::Replaced(crate::tree::Replaced { what: crate::tree::What::Check { .. } | crate::tree::What::Bar(_) | crate::tree::What::Swatch(_), .. })) => whole - mb,
+                (_, _, Kind::Replaced(crate::tree::Replaced { what: crate::tree::What::Dot(_), .. })) => {
+                    let (up, _) = self.dot(style);
+                    up - self.dot_top(up)
+                }
                 (_, _, Kind::Replaced(_)) => whole,
                 // Only a box of blocks stands on its lower edge when it cuts what is in it.
                 (last, _, _) if f.base.or(last).is_some() && matches!(style.display, Display::InlineTable | Display::InlineFlex | Display::InlineGrid) => mt + f.base.or(last).unwrap_or(0.0),

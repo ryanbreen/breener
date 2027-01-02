@@ -398,12 +398,25 @@ impl Layout<'_> {
         (min, max.max(floats))
     }
 
+    /// Whether a box is a disc, a circle, or a square beside a list's item.
+    fn is_dot(&self, id: BoxId) -> bool {
+        matches!(self.tree[id].kind, Kind::Replaced(crate::Replaced { what: crate::What::Dot(_), .. }))
+    }
+    /// How high the letters beside such a sign are, and how large the sign is, as other browsers have them.
+    pub(crate) fn dot(&self, s: &Style) -> (f32, f32) {
+        let up = self.rise(s).up;
+        (up, (((up * 2.0 / 3.0).floor() + 1.0) / 2.0).floor().max(1.0))
+    }
+    /// How far below the top of the letters it begins.
+    pub(crate) fn dot_top(&self, up: f32) -> f32 {
+        ((up - (up * 2.0 / 3.0).floor()) * 1.5).floor()
+    }
     /// How high the sign of a list's item makes the line that it stands beside.
     pub(crate) fn marked(&self, m: &Marker) -> Rise {
         let rise = self.rise(&m.style);
         match m.image {
-            Some(image) => Rise { above: self.alone(image, &Space::shrink(0.0, None), &mut Out::new()).h, below: 0.0, ..rise },
-            None => rise,
+            Some(image) if !self.is_dot(image) => Rise { above: self.alone(image, &Space::shrink(0.0, None), &mut Out::new()).h, below: 0.0, ..rise },
+            _ => rise,
         }
     }
     /// Put the sign of a list's item beside its first line.
@@ -416,6 +429,15 @@ impl Layout<'_> {
         if frag.base.is_none() {
             frag.h = frag.h.max(base + rise.below.max(own.below));
             frag.base = Some(base);
+        }
+        if let Some(image) = m.image.filter(|i| self.is_dot(*i)) {
+            let (up, wide) = self.dot(&m.style);
+            let thirds = (up * 2.0 / 3.0).floor();
+            let mut f = self.alone(image, &Space::shrink(frag.w, None), &mut Out::new());
+            (f.w, f.y) = (wide, base - up + self.dot_top(up));
+            f.x = if s.is_rtl() { frag.w - frag.border[1] - frag.padding[1] + thirds + BESIDE - wide } else { frag.border[3] + frag.padding[3] - thirds - BESIDE };
+            frag.children.insert(0, f);
+            return;
         }
         if let Some(image) = m.image {
             let mut f = self.alone(image, &Space::shrink(frag.w, None), &mut Out::new());

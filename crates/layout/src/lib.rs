@@ -16,7 +16,7 @@ mod tree;
 pub use flow::Floats;
 pub use math::{LINE, ROOT};
 pub use images::{choose, svg_size, Natural};
-pub use tree::{build, is_list, BoxId, Child, Item, Kind, LBox, Marker, Replaced, Run, Source, Tree, What};
+pub use tree::{Dot, build, is_list, BoxId, Child, Item, Kind, LBox, Marker, Replaced, Run, Source, Tree, What};
 
 use breener_css::style::*;
 use breener_css::{Len, Style};
@@ -294,14 +294,14 @@ impl<'a> Layout<'a> {
             // The margins in the root of the document end at it.
             || s.column_span || b.parent == id || b.parent == 0
             || matches!(self.style(b.parent).display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
-            || !matches!(s.align_content, Place::Normal)
+            || !matches!(s.align_content, Place::Normal) || s.contain != (false, false)
     }
     /// Whether what is placed inside a box is placed by it.
     fn holds_placed(s: &Style) -> bool {
         s.position != Position::Static || Self::holds_fixed(s)
     }
     fn holds_fixed(s: &Style) -> bool {
-        !s.transform.is_empty() || s.translate.is_some() || s.rotate != 0.0 || s.scale != (1.0, 1.0) || !s.filter.is_empty()
+        !s.transform.is_empty() || s.translate.is_some() || s.rotate != 0.0 || s.scale != (1.0, 1.0) || !s.filter.is_empty() || s.contain != (false, false)
     }
 
     fn edges(&self, id: BoxId, w: f32) -> ([f32; 4], [f32; 4]) {
@@ -364,7 +364,12 @@ impl<'a> Layout<'a> {
         let s = self.style(id);
         let (border, padding) = self.edges(id, space.w);
         let (ax, ay) = (border[1] + border[3] + padding[1] + padding[3], border[0] + border[2] + padding[0] + padding[2]);
-        let n = r.natural;
+        let mut n = r.natural;
+        if let What::Dot(_) = r.what {
+            // As wide as the room that it takes in a line, and as high as it is.
+            let (up, wide) = self.dot(s);
+            n = images::Natural { width: Some(up), height: Some(wide), ratio: None };
+        }
         let ratio = match s.aspect_ratio {
             Some((own, true)) => n.ratio().or(Some(own)),
             Some((own, false)) => Some(own),

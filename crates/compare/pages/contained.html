@@ -1,0 +1,12 @@
+<!doctype html><meta charset=utf-8><title>What keeps to itself</title>
+<style>body{font:16px/1.4 Helvetica;margin:20px}.b{background:#dce8f4;margin:0 0 12px;width:400px}.b p{margin:14px 0}.c{contain:content}.l{contain:layout}.p{contain:paint;height:40px}.a{position:absolute;right:0;top:0;width:60px;height:24px;background:#e0a040}.w{width:460px;background:#9cc59c;margin:0}
+ul{margin:0 0 12px}.sq{list-style:square}.ci{list-style:circle}li{font-size:20px}</style>
+<div class=b><p>The space of this paragraph goes through its box.</div>
+<div class="b c"><p>The space of this one stays inside.</div>
+<div class="b l"><p>And of this one.<span class=a></span></div>
+<div class="b p"><div class=w>This one is wider than its box, and is cut where the box ends, on the right and below. Some more words for a second line, and a third.</div></div>
+<details open><p>Details without a summary have one all the same.</details>
+<details><p>Not to be seen.</details>
+<details open class=l><summary>Details with one</summary><p>And their text.</details>
+<div style="display:table-cell;min-height:90px;background:#eed">A cell is as high as what is in it.</div><p>A picture that is not there: <img src=missing.png alt="its text">, and one more: <img src=missing.png alt="as a block" style="display:block;width:120px">
+<ul><li>Disc</ul><ul class=ci><li>Circle</ul><ul class=sq><li>Square</ul>

@@ -790,6 +790,11 @@ fn adjust(s: &mut Style, container: Display, root: bool) {
     if s.old_box && s.line_clamp.is_some() {
         s.display = if s.display == Display::InlineFlex { Display::InlineBlock } else { Display::FlowRoot };
     }
+    if s.contain.1 {
+        for o in s.overflow.iter_mut().filter(|o| **o == Overflow::Visible) {
+            *o = Overflow::Clip;
+        }
+    }
     if s.container != Container::No && s.display == Display::Block {
         s.display = Display::FlowRoot;
     }
@@ -797,6 +802,10 @@ fn adjust(s: &mut Style, container: Display, root: bool) {
     if s.display != Display::None && s.display != Display::Contents && (root || item || s.is_placed() || s.float != Float::None) {
         s.in_line = s.display.is_inline();
         s.display = s.display.blockified();
+    }
+    // The standard leaves open what these do to a cell, and other browsers do nothing with them.
+    if s.display == Display::Cell {
+        (s.min_height, s.max_height) = (crate::Len::Auto, crate::Len::None);
     }
     if root && s.display == Display::Contents {
         s.display = Display::Block;
