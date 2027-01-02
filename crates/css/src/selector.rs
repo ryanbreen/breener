@@ -765,6 +765,8 @@ impl<'a> Matcher<'a> {
 /// Whether a letter runs from the right, or None for what has no direction. By blocks, as Unicode sets them aside.
 fn strong(c: char) -> Option<bool> {
     match c {
+        '\u{200f}' => Some(true),
+        '\u{200e}' => Some(false),
         '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefe}' | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}' => {
             c.is_alphabetic().then_some(true)
         }

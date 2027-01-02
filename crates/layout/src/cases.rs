@@ -22,7 +22,7 @@ pub fn change(text: &str, how: TextTransform, lang: &str) -> Option<String> {
                 match c {
                     'i' if starts && turkic => out.push('\u{130}'),
                     'i' if starts && all.next_if_eq(&'j').is_some() => out.push_str("IJ"),
-                    _ if starts => out.extend(c.to_uppercase()),
+                    _ if starts => out.extend(title(c)),
                     _ => out.push(c),
                 }
             }
@@ -30,6 +30,23 @@ pub fn change(text: &str, how: TextTransform, lang: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// A letter at the start of a word. Where one sign stands for two letters only the first of them is large.
+pub fn title(c: char) -> impl Iterator<Item = char> {
+    let one = match c as u32 {
+        n @ 0x1c4..=0x1cc => Some(0x1c5 + (n - 0x1c4) / 3 * 3),
+        0x1f1..=0x1f3 => Some(0x1f2),
+        n @ 0x1f80..=0x1faf => Some(n | 8),
+        0x1fb3 => Some(0x1fbc),
+        0x1fc3 => Some(0x1fcc),
+        0x1ff3 => Some(0x1ffc),
+        _ => None,
+    }.and_then(char::from_u32);
+    let mut large = c.to_uppercase();
+    let first = one.or_else(|| large.next());
+    // A letter that becomes two, such as the German one, has a small second one.
+    first.into_iter().chain(large.filter(move |_| one.is_none()).flat_map(char::to_lowercase))
 }
 
 /// Greek in large letters has no accents. Two vowels that an accent kept apart get two dots for that.

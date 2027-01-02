@@ -199,7 +199,7 @@ impl Layout<'_> {
         let base = if self.style(block).unicode_bidi == UnicodeBidi::Plaintext { bidi::first_level(&run.text).unwrap_or(base) } else { base };
         let asks = forced || run.items.iter().any(|i| matches!(i, Item::Open(id, _) if self.style(*id).unicode_bidi != UnicodeBidi::Normal));
         let two_ways = base == 1 || bidi::needed(&run.text) || asks && run.items.iter().any(|i| matches!(i, Item::Open(id, _) if self.style(*id).is_rtl()));
-        let levels = if two_ways { self.levels(run, base, if forced { Some(if self.style(block).is_rtl() { '\u{202e}' } else { '\u{202d}' }) } else { None }) } else { Vec::new() };
+        let levels = if two_ways { self.levels(run, base, self.style(block).unicode_bidi == UnicodeBidi::Plaintext, if forced { Some(if self.style(block).is_rtl() { '\u{202e}' } else { '\u{202d}' }) } else { None }) } else { Vec::new() };
         let mut out = Shaped { bits: Vec::new(), chars: run.text.clone(), adv: vec![0.0; run.text.len()], bidi: two_ways, seen: false };
         let bit = |what, id, from, to| Bit { what, id, from, to, w: 0.0, face: Face::default(), size: 0.0, level: base, ends: Break::No, at: 0 };
         let mut at_char = 0u32;
@@ -344,7 +344,7 @@ impl Layout<'_> {
             let (face, size) = looks[n - from];
             let own = level(n);
             let mut end = n + 1;
-            while end < to && ends[end] == Break::No && kind(out.chars[end]) == what && looks[end - from] == (face, size) && what != What::Newline && what != What::Tab
+            while end < to && ends[end] == Break::No && kind(out.chars[end]) == what && looks[end - from] == (face, size) && (out.chars[end - 1] != '\u{a0}' || s.word_spacing == 0.0) && what != What::Newline && what != What::Tab
                 && (level(end) == own || level(end).is_none() || own.is_none())
             {
                 end += 1;
@@ -368,10 +368,11 @@ impl Layout<'_> {
     }
 
     /// The level of each character, where `direction` and `unicode-bidi` stand for the signs of Unicode.
-    fn levels(&self, run: &Run, base: u8, forced: Option<char>) -> Vec<u8> {
+    fn levels(&self, run: &Run, base: u8, plain: bool, forced: Option<char>) -> Vec<u8> {
         let mut text: Vec<char> = forced.into_iter().collect();
         let mut places: Vec<usize> = Vec::new();
         let mut atom = 0;
+        let mut open: Vec<BoxId> = Vec::new();
         let signs = |id: BoxId, open: bool| -> &'static [char] {
             let s = self.style(id);
             let rtl = s.is_rtl();
@@ -389,12 +390,22 @@ impl Layout<'_> {
         };
         for i in &run.items {
             match *i {
-                Item::Open(id, _) => text.extend(signs(id, true)),
-                Item::Close(id, _) => text.extend(signs(id, false)),
+                Item::Open(id, _) => {
+                    open.push(id);
+                    text.extend(signs(id, true));
+                }
+                Item::Close(id, _) => {
+                    open.pop();
+                    text.extend(signs(id, false));
+                }
                 Item::Text(from, to, _) => {
                     for n in from..to {
                         places.push(text.len());
                         text.push(run.text[n as usize]);
+                        if run.text[n as usize] == '\n' {
+                            text.extend(forced);
+                            open.iter().for_each(|o| text.extend(signs(*o, true)));
+                        }
                     }
                     atom = to;
                 }
@@ -406,11 +417,16 @@ impl Layout<'_> {
                 Item::Br(_) => {
                     text.push('\u{2029}');
                     text.extend(forced);
+                    open.iter().for_each(|o| text.extend(signs(*o, true)));
                 }
                 _ => {}
             }
         }
-        let all = bidi::levels(&text, base);
+        // Each paragraph stands for itself, and what is open goes on in the next one.
+        let mut all = Vec::with_capacity(text.len());
+        for part in text.split_inclusive(|c| matches!(c, '\n' | '\u{2029}')) {
+            all.extend(bidi::levels(part, if plain { bidi::first_level(part).unwrap_or(base) } else { base }));
+        }
         places.iter().map(|&p| all[p]).collect()
     }
 
@@ -863,7 +879,8 @@ impl Layout<'_> {
             }
         }
         // Blanks that stay but hang over the end.
-        let hang: f32 = leaves.iter().rev().take_while(|l| l.bit.what == What::Blank(false) && l.trail == 0.0 && self.style(l.bit.id).wrap != Wrap::NoWrap).map(|l| l.w).sum();
+        let hangs = leaves.iter().rev().take_while(|l| l.bit.what == What::Blank(false) && l.trail == 0.0 && self.style(l.bit.id).wrap != Wrap::NoWrap).count();
+        let hang: f32 = leaves[leaves.len() - hangs..].iter().map(|l| l.w).sum();
         // At the end of a paragraph only what does not fit hangs.
         let hang = if last { hang.min((wide - room).max(0.0)) } else { hang };
         let mut free = room - (wide - hang);
@@ -879,7 +896,14 @@ impl Layout<'_> {
             }
             free = (room - leaves.iter().map(|l| l.lead + l.w + l.trail).sum::<f32>() - indent).max(0.0);
         }
-        let rtl = s.is_rtl();
+        let rtl = if s.unicode_bidi == UnicodeBidi::Plaintext && shaped.bidi {
+            let at = bits.first().map_or(0, |b| b.from as usize).min(shaped.chars.len());
+            let from = shaped.chars[..at].iter().rposition(|c| *c == '\n').map_or(0, |n| n + 1);
+            let to = shaped.chars[at..].iter().position(|c| *c == '\n').map_or(shaped.chars.len(), |n| at + n);
+            bidi::first_level(&shaped.chars[from..to]).map_or(s.is_rtl(), |l| l % 2 == 1)
+        } else {
+            s.is_rtl()
+        };
         let align = match (last, s.text_align_last, s.text_align) {
             (true, TextAlignLast::Auto, TextAlign::Justify) => TextAlign::Start,
             (_, TextAlignLast::Auto, TextAlign::JustifyAll) | (false, _, TextAlign::JustifyAll) => TextAlign::Justify,
@@ -893,10 +917,11 @@ impl Layout<'_> {
         };
         let mut stretched = false;
         if align == TextAlign::Justify && free > 0.0 {
-            let blanks = leaves.iter().filter(|l| matches!(l.bit.what, What::Blank(_))).count();
+            let inside = leaves.len() - if hang > 0.0 { hangs } else { 0 };
+            let blanks = leaves[..inside].iter().filter(|l| matches!(l.bit.what, What::Blank(_))).count();
             if blanks > 0 {
                 let add = free / blanks as f32;
-                leaves.iter_mut().filter(|l| matches!(l.bit.what, What::Blank(_))).for_each(|l| l.w += add);
+                leaves[..inside].iter_mut().filter(|l| matches!(l.bit.what, What::Blank(_))).for_each(|l| l.w += add);
                 stretched = true;
                 free = 0.0;
             }
@@ -909,8 +934,12 @@ impl Layout<'_> {
             TextAlign::End => if rtl { 0.0 } else { over },
             TextAlign::Start | TextAlign::Justify | TextAlign::JustifyAll => if rtl { free } else { 0.0 },
         };
+        if shaped.bidi {
+            // Blanks at the end of a line go in the direction of the paragraph (UAX 9, rule L1).
+            leaves.iter_mut().rev().take_while(|l| matches!(l.bit.what, What::Blank(_))).for_each(|l| l.bit.level = u8::from(rtl));
+        }
         let order: Vec<usize> = if shaped.bidi { bidi::order(&leaves.iter().map(|l| l.bit.level).collect::<Vec<_>>()) } else { (0..leaves.len()).collect() };
-        let mut x = start + if rtl { 0.0 } else { indent };
+        let mut x = start + if rtl { -hang } else { indent };
         // Where each leaf is seen, and the leaves of each box as they are seen.
         let mut seen = vec![0; leaves.len()];
         order.iter().enumerate().for_each(|(at, &n)| seen[n] = at);

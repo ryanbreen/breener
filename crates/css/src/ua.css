@@ -111,8 +111,9 @@ input, button, select, textarea { -breener-control: yes; }
 input, button, select { align-content: center; }
 input { white-space: pre; overflow: clip; }
 input, select, button, textarea {
-  font: 13.333px sans-serif; color: CanvasText; background-color: Canvas; border: 1px solid #8f8f9d; border-radius: 3px; padding: 1px 2px; box-sizing: border-box;
+  font: 13.333px sans-serif; color: CanvasText; background-color: Canvas; border: 1px solid #8f8f9d; border-radius: 3px; padding: 1px 2px;
 }
+input:is([type=radio i], [type=checkbox i], [type=reset i], [type=button i], [type=submit i], [type=color i], [type=search i]), select, button { box-sizing: border-box; }
 input:is([type=reset i], [type=button i], [type=submit i]), button { text-align: center; padding: 1px 6px; background-color: ButtonFace; cursor: default; }
 input:is([type=image i], [type=checkbox i], [type=radio i], [type=range i], [type=file i], [type=color i]) { border: none; padding: 0; background: none; }
 input:is([type=checkbox i], [type=radio i]) { margin: 3px 3px 3px 4px; }

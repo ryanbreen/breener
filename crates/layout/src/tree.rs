@@ -772,7 +772,7 @@ impl<'a> Builder<'a> {
                 TextTransform::None => f.run.text.push(c),
                 TextTransform::Uppercase => f.run.text.extend(c.to_uppercase()),
                 TextTransform::Lowercase => f.run.text.extend(c.to_lowercase()),
-                TextTransform::Capitalize if word && breener_text::is_word(c) => f.run.text.extend(c.to_uppercase()),
+                TextTransform::Capitalize if word && breener_text::is_word(c) => f.run.text.extend(crate::cases::title(c)),
                 TextTransform::Capitalize => f.run.text.push(c),
                 TextTransform::FullWidth => f.run.text.push(match c {
                     '!'..='~' => char::from_u32(c as u32 + 0xfee0).unwrap_or(c),
