@@ -1323,10 +1323,41 @@
   $.constants(EventSource, { CONNECTING: 0, OPEN: 1, CLOSED: 2 });
   handlers(EventSource, ['open', 'message', 'error']);
 
+  // Points of a picture (HTML, section 8.11). Nothing draws them yet.
+  class ImageData {
+    #width; #height; #data; #space; #format;
+    constructor(first, width, height, settings) {
+      need(arguments, 2, 'ImageData');
+      const given = ArrayBuffer.isView(first), data = given ? first : null;
+      if (!given) [settings, height, width] = [height, width, first];
+      const [w, h] = [width >>> 0, height === undefined ? undefined : height >>> 0];
+      if (w === 0 || h === 0 || !given && h === undefined) fail('IndexSizeError', 'a picture has a width and a height');
+      if (given && (data.length === 0 || data.length % 4)) fail('InvalidStateError', 'a point has four numbers');
+      if (given && (data.length / 4 % w || h !== undefined && data.length !== 4 * w * h)) fail('IndexSizeError', 'the numbers do not fill the picture');
+      const high = h ?? data.length / 4 / w;
+      if (!given && 4 * w * high > 1 << 28) throw new RangeError('the picture is too large');
+      this.#width = w; this.#height = high;
+      this.#space = settings?.colorSpace ?? 'srgb'; this.#format = settings?.pixelFormat ?? 'rgba-unorm8';
+      this.#data = data ?? new Uint8ClampedArray(4 * w * high);
+    }
+    get width() { return this.#width; }
+    get height() { return this.#height; }
+    get data() { return this.#data; }
+    get colorSpace() { return this.#space; }
+    get pixelFormat() { return this.#format; }
+  }
+  face(ImageData);
+
+  // For workers.
+  $.near = near;
+  $.made = made;
+  $.ask = ask;
+  $.bytesOf = b => $.bytes(D(b).bytes);
   // What a copy of these is.
   $.early = v => {
     if (v instanceof File) return new File([v], v.name, { type: v.type, lastModified: v.lastModified });
     if (v instanceof Blob) return new Blob([v], { type: v.type });
+    if (v instanceof ImageData) return new ImageData(v.data.slice(), v.width, v.height);
     for (const name of ['DOMPoint', 'DOMPointReadOnly', 'DOMRect', 'DOMRectReadOnly']) {
       const C = global[name];
       if (Object.getPrototypeOf(v) === C.prototype) return name.startsWith('DOMPoint') ? new C(v.x, v.y, v.z, v.w) : new C(v.x, v.y, v.width, v.height);

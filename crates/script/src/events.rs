@@ -509,6 +509,15 @@ impl Cx<'_> {
     }
 
     /// Tell the page, and then the console, of an exception that nobody caught.
+    /// An error of a script from another origin that did not allow us to tell more (HTML, section 8.1.4.6).
+    pub fn report_hidden(&mut self, error: Value) {
+        let text = self.vm.describe(error);
+        let own = [("message", self.vm.text("Script error.")), ("filename", self.vm.text("")), ("error", Value::Null)];
+        if self.fire(Target::Window, i::ERROR_EVENT, "error", Mark { cancelable: true, ..Mark::default() }, &own) {
+            self.w.scripts.borrow_mut().errors += 1;
+            self.w.say(format!("error: {text}"));
+        }
+    }
     pub fn report(&mut self, error: Value) {
         let w = self.w.clone();
         let text = self.vm.describe(error);
@@ -519,7 +528,7 @@ impl Cx<'_> {
             w.scripts.borrow_mut().reporting = true;
             let own = [
                 ("message", self.vm.text(format!("Uncaught {first}"))),
-                ("filename", self.vm.text(file)),
+                ("filename", self.vm.text(&*file)),
                 ("lineno", f64::from(line).into()),
                 ("colno", f64::from(column).into()),
                 ("error", error),
@@ -531,6 +540,10 @@ impl Cx<'_> {
             }
         }
         w.scripts.borrow_mut().errors += 1;
+        if w.role.borrow().is_some() {
+            w.errands.borrow_mut().push(crate::worker::Errand::Failed { message: format!("Uncaught {first}"), file, line, column });
+            return;
+        }
         w.say(format!("error: {text}{}", if text.contains(&at) || at.is_empty() { String::new() } else { format!(" at {at}") }));
     }
 }

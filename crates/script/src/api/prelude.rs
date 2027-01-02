@@ -4,6 +4,7 @@ use crate::bind::{class, number, Cx, Give};
 use crate::events::{new_target, Target};
 use crate::href::Record;
 use crate::scripts::{Load, LoadKind};
+use crate::worker::Errand;
 use breener_dom::NodeId;
 use breener_html::encoding::{Decoder, Encoding};
 use bu_js::{Call, NativeFn, Res, Value, Vm};
@@ -17,6 +18,7 @@ pub const FUNCTIONS: &[(&str, NativeFn)] = &[
     ("handler", handler), ("setHandler", set_handler), ("decodeBody", decode_body), ("bytes", bytes), ("pageSize", page_size),
     ("go", go), ("readDocument", read_document), ("write", write), ("box", box_of), ("upgrade", upgrade), ("supports", supports),
     ("iterators", iterators), ("latin", latin), ("internalsOf", internals_of), ("userAgent", user_agent), ("fixBase", fix_base), ("isPage", is_page), ("isDark", is_dark),
+    ("workerName", worker_name), ("workerUrl", worker_url), ("workerModule", worker_module), ("startWorker", start_worker), ("send", send), ("endWorker", end_worker), ("forget", forget), ("runText", run_text),
 ];
 
 macro_rules! host {
@@ -240,7 +242,54 @@ host!(digest, cx, c, {
 host!(refuses, cx, c, {
     let t = text(cx, c, 0)?;
     let Some(u) = breener_url::Url::parse(&t) else { return Ok(true.into()) };
-    Ok((!cx.w.scripts.borrow().policy.allows_connection(&u)).into())
+    let what = maybe(cx, c, 1)?;
+    let s = cx.w.scripts.borrow();
+    let allows = match what.as_deref() {
+        Some("worker") => s.policy.allows_worker(&u),
+        Some("script") => s.policy.allows_script(&u, None, false),
+        _ => s.policy.allows_connection(&u),
+    };
+    Ok((!allows).into())
+});
+// Workers.
+host!(worker_name, cx, _c, {
+    let name = cx.w.role.borrow().as_ref().map(|r| r.name.clone());
+    Ok(name.map_or(Value::Null, |n| cx.vm.text(n)))
+});
+host!(worker_url, cx, _c, {
+    let url = cx.w.url().to_string();
+    Ok(cx.vm.text(url))
+});
+host!(worker_module, cx, _c, Ok(cx.w.role.borrow().as_ref().is_some_and(|r| r.module).into()));
+host!(start_worker, cx, c, {
+    let (url, text, name) = (text(cx, c, 0)?, text(cx, c, 1)?, text(cx, c, 2)?);
+    let module = matches!(c.arg(cx.vm, 3), Value::Bool(true));
+    Ok(f64::from(cx.w.start_worker(url, text, name, module)).into())
+});
+host!(send, cx, c, {
+    let to = c.arg(cx.vm, 0);
+    let to = cx.whole::<u32>(to)?;
+    let t = text(cx, c, 1)?;
+    let list = { let v = c.arg(cx.vm, 2); cx.vm.list_of(v)? };
+    let buffers = list.into_iter().map(|b| data(cx, b)).collect();
+    cx.w.errands.borrow_mut().push(Errand::Send { to, text: t, buffers });
+    Ok(Value::Undefined)
+});
+host!(end_worker, cx, c, {
+    let id = c.arg(cx.vm, 0);
+    let id = cx.whole::<u32>(id)?;
+    cx.w.errands.borrow_mut().push(Errand::End(id));
+    Ok(Value::Undefined)
+});
+host!(forget, cx, c, {
+    let name = text(cx, c, 0)?;
+    let global = cx.vm.global();
+    cx.vm.forget(global, &name);
+    Ok(Value::Undefined)
+});
+host!(run_text, cx, c, {
+    let (name, t) = (text(cx, c, 0)?, text(cx, c, 1)?);
+    cx.vm.run_text_inside(&name, &t)
 });
 // The offset of a named zone at a time, in milliseconds, and its short name. Null for a zone that nobody knows.
 host!(zone, cx, c, {

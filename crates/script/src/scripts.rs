@@ -98,6 +98,8 @@ pub struct Scripts {
     pub reporting: bool,
     pub errors: u32,
     started: HashSet<NodeId>,
+    /// Scripts of other origins that do not say that their errors may be told.
+    strangers: HashSet<String>,
     /// Elements that the parser did not make, whose scripts do not wait for one another unless they say so.
     pub by_script: HashSet<NodeId>,
     texts: HashMap<NodeId, Text>,
@@ -232,6 +234,7 @@ pub enum Pause { Go, Wait }
 pub struct Engine {
     pub vm: Vm,
     pub w: Rc<World>,
+    pub(crate) workers: crate::worker::Workers,
 }
 
 fn random() -> u64 {
@@ -246,6 +249,8 @@ impl Engine {
         crate::api::list::answer(&mut vm);
         let world = w.clone();
         vm.on_collect(Rc::new(move |live, waiting| world.reach(live, waiting)));
+        // For a worker, which keeps the language and loses what belongs to a document.
+        let language = w.role.borrow().is_some().then(|| vm.run_script("", "Object.getOwnPropertyNames(globalThis)").ok()).flatten().map(|v| vm.keep(v));
         let mut faces: Vec<(ObjId, ObjId)> = Vec::new();
         for face in INTERFACES {
             let above = face.parent.map(|p| faces[p as usize]);
@@ -269,22 +274,28 @@ impl Engine {
         let named = vm.new_outside(class::GLOBALS, 0, above.unwrap_or(window));
         vm.set_prototype(window, named);
         *w.faces.borrow_mut() = faces;
-        let mut own = Self { vm, w };
+        let mut own = Self { vm, w, workers: crate::worker::Workers::default() };
         own.window_members();
-        own.prelude();
+        own.prelude(language);
         own
     }
     /// The members of a window are its own, and functions of it work without it.
     fn window_members(&mut self) {
         let global = self.vm.global();
         self.vm.define_members(global, INTERFACES[i::WINDOW as usize].members);
-        for name in ["window", "self", "frames", "parent", "top"] {
+        let names: &[&str] = if self.w.role.borrow().is_some() { &["self"] } else { &["window", "self", "frames", "parent", "top"] };
+        for name in names {
             self.vm.define_visible(global, name, global.into());
         }
     }
-    fn prelude(&mut self) {
+    fn prelude(&mut self, language: Option<Handle>) {
         let host = self.vm.new_object();
         let keep = self.vm.keep(host.into());
+        if let Some(h) = language {
+            let v = self.vm.kept(&h);
+            self.vm.define(host, "language", v);
+            self.vm.release(h);
+        }
         for (name, f) in crate::api::prelude::FUNCTIONS {
             let own = self.vm.function_with(*f, 0, vec![]);
             self.vm.define(host, name, own.into());
@@ -388,6 +399,7 @@ impl Engine {
             self.task(|cx| cx.call_out(f, &[]));
             self.vm.release(h);
         }
+        self.serve();
         let s = self.w.scripts.borrow();
         let fires = !s.parsing && self.w.ready.get() == 1 && s.deferred.is_empty() && !s.opened;
         drop(s);
@@ -430,7 +442,9 @@ impl Engine {
         !self.w.scripts.borrow().tasks.is_empty()
     }
     pub fn loads(&self) -> Vec<Load> {
-        std::mem::take(&mut self.w.scripts.borrow_mut().loads)
+        let mut all = std::mem::take(&mut self.w.scripts.borrow_mut().loads);
+        all.extend(self.worker_loads());
+        all
     }
 
     /// How long until something has to run. None for as long as nothing happens.
@@ -439,13 +453,15 @@ impl Engine {
         if !s.tasks.is_empty() {
             return Some(Duration::ZERO);
         }
-        s.timers.keys().next().map(|(at, _)| at.saturating_duration_since(Instant::now()))
+        let own = s.timers.keys().next().map(|(at, _)| at.saturating_duration_since(Instant::now()));
+        own.into_iter().chain(self.workers_due()).min()
     }
     pub fn wants_frame(&self) -> bool {
         !self.w.scripts.borrow().frames.is_empty()
     }
     pub fn run_timers(&mut self) {
         let now = Instant::now();
+        self.run_worker_timers();
         // Those that are due when this begins, and no more: between them others want their turn.
         let due: Vec<(Instant, u32)> = self.w.scripts.borrow().timers.keys().take_while(|(at, _)| *at <= now).copied().take(50).collect();
         for key in due {
@@ -508,11 +524,17 @@ impl Engine {
         out
     }
     pub fn loaded(&mut self, id: u32, r: Loaded) {
+        if self.worker_loaded(id, &r) {
+            return;
+        }
         let Some(wait) = self.w.scripts.borrow_mut().waits.remove(&id) else { return };
         match wait {
             Waits::Script(n) => {
                 let good = r.error.is_none() && (200..300).contains(&r.status) && !is_bad_kind(&r);
                 let charset = self.w.scripts.borrow().charset(&self.w, n);
+                if r.kind == "opaque" {
+                    self.w.scripts.borrow_mut().strangers.insert(r.url.clone());
+                }
                 let text = if good { Text::Here(crate::policy::text_of(&r, charset.as_deref()).into(), r.url.clone()) } else { Text::Failed };
                 if !good {
                     self.w.say(format!("error: the script {} did not come: {}", r.url, r.error.clone().unwrap_or_else(|| r.status.to_string())));
@@ -563,6 +585,7 @@ const PRELUDE: &[(&str, &str)] = &[
     ("breener:dom.js", include_str!("prelude/dom.js")),
     ("breener:intl.js", include_str!("prelude/intl.js")),
     ("breener:frames.js", include_str!("prelude/frames.js")),
+    ("breener:worker.js", include_str!("prelude/worker.js")),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -581,6 +604,13 @@ pub enum Waiting {
 impl Scripts {
     fn charset(&self, w: &World, n: NodeId) -> Option<String> {
         w.doc.borrow().el(n).and_then(|e| e.attr(a::CHARSET)).map(str::to_owned)
+    }
+    pub fn begin_at(&mut self, n: u32) {
+        self.last = n;
+    }
+    /// The requests that are under way.
+    pub fn waiting(&self) -> Vec<u32> {
+        self.waits.keys().copied().collect()
     }
     fn next(&mut self, wait: Waits) -> u32 {
         self.last += 1;
@@ -643,7 +673,8 @@ impl Cx<'_> {
             let sort = match &*kind {
                 "module" => Sort::Module,
                 "importmap" => Sort::Map,
-                k if is_script_kind(k) => Sort::Classic,
+                // A word of the old attribute counts only as it stands.
+                k if is_script_kind(k) && k.trim_end() == k => Sort::Classic,
                 _ => return,
             };
             (text, src, sort, attr("async").is_some(), attr("defer").is_some(), attr("nonce"), attr("nomodule").is_some(), !by_parser && !w.scripts.borrow().by_script.contains(&n))
@@ -775,7 +806,11 @@ impl Cx<'_> {
                 let was = std::mem::replace(&mut w.scripts.borrow_mut().current, Some(n).filter(|_| !in_shadow));
                 let done = if self.vm.open_calls() == 0 { self.vm.run_script(&url, &*text) } else { self.vm.run_text_inside(&url, &text) };
                 if let Err(e) = done {
-                    self.report(e);
+                    if w.scripts.borrow_mut().strangers.contains(&*url) {
+                        self.report_hidden(e);
+                    } else {
+                        self.report(e);
+                    }
                 }
                 // What waits for the end of the script still sees that it is the current one.
                 self.after_callback();
@@ -944,6 +979,14 @@ impl Cx<'_> {
                 }
             }
         }
+    }
+    /// A module whose text is here already, and what it needs is not.
+    pub fn start_module(&mut self, url: &str, text: String) {
+        let url: Rc<str> = url.into();
+        self.module_text(&url, text.into(), None);
+        let done = self.vm.new_promise();
+        let name = url.to_string();
+        self.import(&name, &name, done);
     }
     /// `import(name)`.
     fn import(&mut self, name: &str, asker: &str, promise: ObjId) {

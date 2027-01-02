@@ -204,6 +204,11 @@ pub struct World {
     policy: RefCell<String>,
     /// How a script gets something while everything else stands still.
     pub waiter: RefCell<Option<Waiter>>,
+    /// The number of the last worker, and how many there are now.
+    pub workers: Cell<(u32, usize)>,
+    pub errands: RefCell<Vec<crate::worker::Errand>>,
+    /// What this is, if it is a worker.
+    pub role: RefCell<Option<crate::worker::Role>>,
     pub modified: RefCell<String>,
     /// Nobody sees the page now, or its window does not have the keyboard.
     pub hidden: Cell<bool>,
@@ -284,6 +289,9 @@ impl World {
             referrer: RefCell::default(),
             policy: RefCell::default(),
             waiter: RefCell::default(),
+            workers: Cell::default(),
+            errands: RefCell::default(),
+            role: RefCell::default(),
             modified: RefCell::default(),
             hidden: Cell::default(),
             away: Cell::default(),
@@ -300,7 +308,7 @@ impl World {
         self.cdata.borrow().contains(&n)
     }
     pub fn origin(&self) -> crate::policy::Origin {
-        crate::policy::Origin::of(&self.url())
+        self.role.borrow().as_ref().map_or_else(|| crate::policy::Origin::of(&self.url()), |r| r.origin.clone())
     }
     /// Whether any element has this as its ID or its name.
     pub fn has_name(&self, doc: &Document, name: &str) -> bool {

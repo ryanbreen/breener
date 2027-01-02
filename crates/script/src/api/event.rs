@@ -162,6 +162,22 @@ pub fn ui_event_init_ui_event(cx: &mut Cx, me: u64, kind: String, bubbles: bool,
     let kind = cx.vm.text(kind);
     init(cx, me, &[kind, bubbles.into(), cancelable.into(), view, f64::from(detail).into()], &["view", "detail"], true)
 }
+#[allow(clippy::too_many_arguments)]
+pub fn keyboard_event_init_keyboard_event(cx: &mut Cx, me: u64, kind: String, bubbles: bool, cancelable: bool, view: Value, key: String, location: u32, ctrl: bool, alt: bool, shift: bool, meta: bool) -> Res<()> {
+    let (kind, key) = (cx.vm.text(kind), cx.vm.text(key));
+    let all = [kind, bubbles.into(), cancelable.into(), view, key, f64::from(location).into(), ctrl.into(), alt.into(), shift.into(), meta.into()];
+    init(cx, me, &all, &["view", "key", "location", "ctrlKey", "altKey", "shiftKey", "metaKey"], false)
+}
+#[allow(clippy::too_many_arguments)]
+pub fn mouse_event_init_mouse_event(
+    cx: &mut Cx, me: u64, kind: String, bubbles: bool, cancelable: bool, view: Value, detail: i32, sx: i32, sy: i32, x: i32, y: i32,
+    ctrl: bool, alt: bool, shift: bool, meta: bool, button: i32, related: Value,
+) -> Res<()> {
+    let kind = cx.vm.text(kind);
+    let n = |n: i32| f64::from(n).into();
+    let all = [kind, bubbles.into(), cancelable.into(), view, n(detail), n(sx), n(sy), n(x), n(y), ctrl.into(), alt.into(), shift.into(), meta.into(), n(button), related];
+    init(cx, me, &all, &["view", "detail", "screenX", "screenY", "clientX", "clientY", "ctrlKey", "altKey", "shiftKey", "metaKey", "button", "relatedTarget"], true)
+}
 
 // Where the pointer is.
 

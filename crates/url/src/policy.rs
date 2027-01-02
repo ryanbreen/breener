@@ -75,6 +75,9 @@ impl Policy {
             self.lists(v, url)
         })
     }
+    pub fn allows_worker(&self, url: &Url) -> bool {
+        self.every(&["worker-src", "child-src", "script-src", "default-src"], |v| self.lists(v, url))
+    }
     pub fn allows_connection(&self, url: &Url) -> bool {
         self.every(&["connect-src", "default-src"], |v| self.lists(v, url))
     }

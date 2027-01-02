@@ -22,6 +22,7 @@ pub mod policy;
 mod ranges;
 pub mod scripts;
 pub mod show;
+mod worker;
 pub mod world;
 
 pub use api::style;
